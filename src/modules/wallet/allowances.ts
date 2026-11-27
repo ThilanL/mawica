@@ -32,7 +32,7 @@ export type Interval = "MONTH" | "YEAR";
 
 export type Membership =
   | { source: "ACCOUNT_PLAN"; planKey: string; anchor: Date }
-  | { source: "SUBSCRIPTION"; planKey: PaidPlanKey; interval: Interval; subscriptionId: string; anchor: Date; paidThrough: Date; state: "ACTIVE" | "GRACE" };
+  | { source: "SUBSCRIPTION"; planKey: PaidPlanKey; interval: Interval; subscriptionId: string; anchor: Date; paidThrough: Date; state: "ACTIVE" | "GRACE"; graceEndsAt?: Date | null };
 
 export type AllocationRule = "free-m" | "plus-m" | "corp-m" | "corp-y";
 export type PlannedGrant = { unit: "TOTAL" | "PREMIUM"; amount: number; grantKey: string; validFrom: Date; validTo: Date; rule: AllocationRule };
@@ -41,20 +41,25 @@ export type AllowancePeriod = Period & { kind: "MONTH" | "SUBSCRIPTION_YEAR"; mo
 type AccountRef = { id: string; planKey: string; periodAnchor: Date };
 
 /**
- * The account's effective membership: a live paid subscription (sandbox only in E1; state ACTIVE or GRACE, with anchor and paid
- * coverage) wins; otherwise the account plan (Free, or a plan set by the internal wallet plan operation). One live subscription per account is
- * enforced by a partial unique index.
+ * The account's effective membership at `now`: a live paid subscription (sandbox only in E1) wins; otherwise the account plan (Free,
+ * or a plan set by the internal wallet plan operation). One live subscription per account is enforced by a partial unique index.
+ * Time-based lifecycle rules are applied HERE, at read time, so they hold even if the lifecycle sweep has not run yet (Phase 3C):
+ *  - GRACE is paid only while now < graceEndsAt (fixed 72 h); at the deadline the membership is Free (suspended) immediately;
+ *  - ACTIVE with cancellation scheduled is paid only while now < paidThrough; at the boundary it is Free (expired);
+ *  - ACTIVE past paidThrough without a verified renewal outcome stays paid but receives no allowance for the unpaid period
+ *    (approved 3B behaviour); the lifecycle reconciliation flags it if the outcome is overdue.
  */
-export async function resolveMembership(tx: Tx, account: AccountRef): Promise<Membership> {
-  const rows = await tx.$queryRaw<{ id: string; planKey: string; interval: Interval; billingAnchor: Date; paidThrough: Date; state: "ACTIVE" | "GRACE" }[]>`
-    SELECT id::text, "planKey", interval::text AS interval, "billingAnchor", "paidThrough", "entitlementState"::text AS state
+export async function resolveMembership(tx: Tx, account: AccountRef, now: Date): Promise<Membership> {
+  const rows = await tx.$queryRaw<{ id: string; planKey: string; interval: Interval; billingAnchor: Date; paidThrough: Date; state: "ACTIVE" | "GRACE"; graceEndsAt: Date | null; cancelAtPeriodEnd: boolean }[]>`
+    SELECT id::text, "planKey", interval::text AS interval, "billingAnchor", "paidThrough", "entitlementState"::text AS state, "graceEndsAt", "cancelAtPeriodEnd"
       FROM "BillingSubscription"
      WHERE "accountId" = ${account.id}::uuid AND livemode = false AND "entitlementState" IN ('ACTIVE','GRACE')
        AND "billingAnchor" IS NOT NULL AND "paidThrough" IS NOT NULL
      LIMIT 1`;
   const s = rows[0];
-  if (s && (s.planKey === "plus" || s.planKey === "corporate" || s.planKey === "unlimited")) {
-    return { source: "SUBSCRIPTION", planKey: s.planKey, interval: s.interval, subscriptionId: s.id, anchor: s.billingAnchor, paidThrough: s.paidThrough, state: s.state };
+  const lapsed = s && ((s.state === "GRACE" && (!s.graceEndsAt || now >= s.graceEndsAt)) || (s.state === "ACTIVE" && s.cancelAtPeriodEnd && now >= s.paidThrough));
+  if (s && !lapsed && (s.planKey === "plus" || s.planKey === "corporate" || s.planKey === "unlimited")) {
+    return { source: "SUBSCRIPTION", planKey: s.planKey, interval: s.interval, subscriptionId: s.id, anchor: s.billingAnchor, paidThrough: s.paidThrough, state: s.state, graceEndsAt: s.graceEndsAt };
   }
   return { source: "ACCOUNT_PLAN", planKey: account.planKey, anchor: account.periodAnchor };
 }
@@ -183,11 +188,18 @@ export type AllocationResult = { membership: Membership; period: AllowancePeriod
  * resolver.
  */
 export async function ensureAllowances(tx: Tx, account: AccountRef, now: Date): Promise<AllocationResult> {
-  const membership = await resolveMembership(tx, account);
+  const membership = await resolveMembership(tx, account, now);
   if (membership.source === "SUBSCRIPTION") {
     await expireOtherMembershipGrants(tx, account.id, now, "PLAN_PERIOD", "paid membership active");
     const planned = plannedSubscriptionGrants(membership, now);
-    const created = await ensureBuckets(tx, account.id, planned.map((g) => ({ unit: g.unit, source: "SUBSCRIPTION_PERIOD" as const, baseKey: g.grantKey, amount: g.amount, validFrom: g.validFrom, validTo: g.validTo, reason: `${g.rule} ${g.validFrom.toISOString().slice(0, 10)}` })), now);
+    let created = await ensureBuckets(tx, account.id, planned.map((g) => ({ unit: g.unit, source: "SUBSCRIPTION_PERIOD" as const, baseKey: g.grantKey, amount: g.amount, validFrom: g.validFrom, validTo: g.validTo, reason: `${g.rule} ${g.validFrom.toISOString().slice(0, 10)}` })), now);
+    // Grace (approved Option A): the UNUSED part of the last PAID period stays spendable until the fixed grace deadline. It is the
+    // same bucket (no duplicated balance): a reconciliation grant "<last period key>:r<n>" for exactly the unconsumed amount, valid
+    // until graceEndsAt. Nothing is granted for the unpaid period itself.
+    if (membership.state === "GRACE" && membership.graceEndsAt && now >= membership.paidThrough) {
+      const last = plannedSubscriptionGrants(membership, new Date(membership.paidThrough.getTime() - 1));
+      created += await ensureBuckets(tx, account.id, last.map((g) => ({ unit: g.unit, source: "SUBSCRIPTION_PERIOD" as const, baseKey: g.grantKey, amount: g.amount, validFrom: g.validFrom, validTo: membership.graceEndsAt!, reason: "grace: unused allowance of the last paid period" })), now);
+    }
     return { membership, period: subscriptionPeriod(membership, now), created };
   }
   await expireOtherMembershipGrants(tx, account.id, now, "SUBSCRIPTION_PERIOD", "paid membership not active");

@@ -4,6 +4,7 @@ import { PLAN_ENTITLEMENTS } from "@/modules/billing/catalogue";
 import { bucketState, freeBucket, plannedSubscriptionGrants, resolveMembership, subscriptionPeriod, type Membership } from "./allowances";
 import { intentRefFor } from "./engine";
 import { loadEntitlements } from "./entitlements";
+import { lifecycleSnapshot, type LifecycleSnapshot } from "@/modules/billing/lifecycle";
 import { periodFor } from "./periods";
 
 type Reader = Prisma.TransactionClient;
@@ -46,8 +47,10 @@ export type EntitlementSnapshot = {
     regular: { allowed: boolean; available: number | null; reason: RejectionReason | null };
     premium: { allowed: boolean; available: number | null; via: PremiumVia | null; reason: RejectionReason | null };
   };
-  /** Suspension-aware scheduled-delivery eligibility is Phase 3E; nothing is enforced from here yet. */
-  scheduledDelivery: "NOT_EVALUATED_UNTIL_PHASE_3E";
+  /** Mawica subscription lifecycle at `now` (time rules applied at read time; independent of Stripe's status mirror). */
+  lifecycle: LifecycleSnapshot;
+  /** ALL scheduled deliveries pause while a paid membership is suspended. Exposed here; enforced by the delivery worker in Phase 3E. */
+  scheduledDelivery: LifecycleSnapshot["scheduledDelivery"];
 };
 
 const sumBig = (v: bigint | null | undefined) => Number(v ?? 0);
@@ -57,7 +60,7 @@ const sumBig = (v: bigint | null | undefined) => Number(v ?? 0);
  */
 export async function resolveEntitlements(tx: Reader, accountId: string, now: Date, opts: { intentKey?: string } = {}): Promise<EntitlementSnapshot> {
   const account = await tx.creditAccount.findUniqueOrThrow({ where: { id: accountId }, select: { id: true, planKey: true, periodAnchor: true } });
-  const m = await resolveMembership(tx, account);
+  const m = await resolveMembership(tx, account, now);
 
   let period: EntitlementSnapshot["period"];
   let regular = 0, premium = 0, allocated = true, totalPerPeriod: number | null, premiumPerPeriod: number | null, unlimited = false;
@@ -83,6 +86,12 @@ export async function resolveEntitlements(tx: Reader, accountId: string, now: Da
       for (const g of planned) { // projected (what the allocator would add now), never written here
         const b = await bucketState(tx, accountId, g.grantKey, g.amount, now);
         if (b.toRestore > 0 && g.validFrom <= now && g.validTo > now) { allocated = false; if (g.unit === "TOTAL") regular += b.toRestore; else premium += b.toRestore; }
+      }
+      if (m.state === "GRACE" && m.graceEndsAt && now >= m.paidThrough) { // grace carry-over of the last paid period (projected if not yet written)
+        for (const g of plannedSubscriptionGrants(m, new Date(m.paidThrough.getTime() - 1))) {
+          const b = await bucketState(tx, accountId, g.grantKey, g.amount, now);
+          if (b.toRestore > 0) { allocated = false; if (g.unit === "TOTAL") regular += b.toRestore; else premium += b.toRestore; }
+        }
       }
     }
   } else {
@@ -130,6 +139,7 @@ export async function resolveEntitlements(tx: Reader, accountId: string, now: Da
   const premiumAvailable = unlimited ? null : allowancePremium + passes.general + passes.earmarkedForThisCard;
 
   const paid = m.source === "SUBSCRIPTION";
+  const lifecycle = await lifecycleSnapshot(tx, accountId, now);
   const planName = paid ? PLAN_ENTITLEMENTS[m.planKey].name : (await loadEntitlements(tx, account.planKey)).name;
   return {
     asOf: now.toISOString(),
@@ -150,6 +160,7 @@ export async function resolveEntitlements(tx: Reader, accountId: string, now: Da
       regular: unlimited ? { allowed: true, available: null, reason: null } : { allowed: regular > 0, available: regular, reason: regular > 0 ? null : "NO_REGULAR_ALLOWANCE" },
       premium: { allowed: via !== null, available: premiumAvailable, via, reason: via ? null : regular > 0 || passes.general > 0 ? "NO_PREMIUM_ENTITLEMENT" : "NO_REGULAR_ALLOWANCE" },
     },
-    scheduledDelivery: "NOT_EVALUATED_UNTIL_PHASE_3E",
+    lifecycle,
+    scheduledDelivery: lifecycle.scheduledDelivery,
   };
 }

@@ -70,6 +70,12 @@ async function subscriptionEntitlements(tx: Tx, m: Extract<Membership, { source:
  * A live paid subscription is allocated by allowances.ts (subscription anchor, paid coverage). Otherwise the account plan path is
  * exactly the pre-Phase-3B behaviour, with the Free reconciliation of P3-6 (allowances.ts) run first.
  */
+/** Re-runs allocation for an account after a membership change (used by the subscription lifecycle, in its transaction). */
+export async function reallocateAccount(tx: Tx, accountId: string, now: Date): Promise<PeriodInfo> {
+  const account = await tx.creditAccount.findUniqueOrThrow({ where: { id: accountId }, select: { id: true, planKey: true, periodAnchor: true } });
+  return ensurePeriodGrants(tx, account, now);
+}
+
 export async function ensurePeriodGrants(tx: Tx, account: AccountRef, now: Date): Promise<PeriodInfo> {
   const alloc = await ensureAllowances(tx, account, now);
   if (alloc.membership.source === "SUBSCRIPTION") {

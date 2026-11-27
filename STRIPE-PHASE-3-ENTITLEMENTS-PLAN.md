@@ -8,7 +8,7 @@
 | Authorised | Phase 3 **local** entitlement development and isolated local testing. **E1 is the only Stripe gate. E2 is NOT authorised.** |
 | Not authorised | Stripe products, prices, Checkout Sessions, subscriptions, payments, refunds, Dashboard changes, new write keys, live handlers wired to grants, purchasing, promo codes, trials, Azure, staging/production DBs, admin merges, unrelated fixes, commits/pushes without approval |
 | Sequencing | 3A → 3B → 3C → 3D → 3E → 3F → 3G, **one approved subphase at a time**. |
-| Progress | **3A committed** `ce9d4fd` (approved). **3B implemented and validated locally, not committed** (`STRIPE-PHASE-3B-MEMBERSHIP-ALLOWANCES-REPORT.md`). 3C–3G not started. |
+| Progress | **3A committed** `ce9d4fd`. **3B committed** `926cf7f`. **3C implemented and validated locally, not committed** (`STRIPE-PHASE-3C-SUBSCRIPTION-LIFECYCLE-REPORT.md`). 3D–3G not started. |
 
 ---
 
@@ -155,9 +155,10 @@ stateDiagram-v2
 | P3-4 | Monthly ↔ annual switch: new billing anchor = switch date (Stripe resets the cycle on interval change), with the current slice not double-granted | 3D |
 | P3-5 | Corporate transitions (monthly → annual mid-year: annual grant = 1,000 − already allocated this year) | 3D / Phase 5 |
 | P3-6 | Free allowance anchor after suspension, cancellation or return to Free: the account's **original Free anniversary**; never reset; no duplicate Free allowance per period; consumed Free allowance reconciled; cycling cannot add Free credits; passes and welcome rules preserved. | **[APPROVED] 27 Nov 2026**; implemented in 3B |
-| P3-9 | Corporate **interrupted billing / cycle reset**: does month *n* of the formula count by position in the subscription year (implemented, conservative: unpaid months get nothing, the cycle never restarts mid-year) or by number of paid months? Carryover within the year is NOT allowed (no rollover). | before Corporate activation (Phase 5) |
-| P3-10 | Scheduling horizon for Corporate and Unlimited (Plus keeps 12 months; Corporate/Unlimited currently get the Free 1-month default, so no unapproved benefit is granted) | before 3E / activation |
-| P3-11 | Paid period that becomes live again within the same period (e.g. recovery): the unconsumed part of THAT paid period is restored (the same bucket rule as P3-6), never more than the period's entitlement. 3C must confirm whether this is the intended recovery behaviour. | 3C |
+| P3-9 | Corporate monthly allocation: **fixed position within the subscription year**; no allocation for unpaid months; no mid-year cycle reset; no rollover; deterministic cumulative formula. | **[APPROVED] 27 Nov 2026** (as implemented in 3B) |
+| P3-10 | Scheduling horizon for Corporate and Unlimited: **temporary one-month horizon retained** (Plus keeps 12). Not approval of their final commercial scheduling benefit. | **[APPROVED as temporary] 27 Nov 2026**; final benefit still open before activation |
+| P3-11 | When an existing paid entitlement period becomes active again, restore **only its unused allowance** (total and premium sub-allowance), preserving the period identity, passes and history. A genuinely new paid period is granted exactly once. No expired historical allowances. | **[APPROVED] 27 Nov 2026**; implemented (3B bucket rule, 3C recovery paths) |
+| P3-12 (new, 3C) | An ACTIVE subscription past `paidThrough` with no verified renewal outcome keeps paid membership but gets **no allowance for the unpaid period** (approved 3B behaviour); reconciliation flags it after 48 h. Should Unlimited benefits pause after some window if no outcome ever arrives? | before Unlimited activation |
 | P3-7 | Retention periods for financial and audit records after deletion (legal) | 3F, before production |
 | P3-8 | Notification channel for "deliveries paused" (email delivery is off; in-app notice proposed) | 3E |
 

@@ -639,6 +639,12 @@ model BillingSubscription {
   /// Fixed 72-hour deadline from the first failed renewal payment of `graceInvoiceId`; never extended by retries.
   graceEndsAt          DateTime?               @db.Timestamptz(3)
   graceInvoiceId       String?                 @db.VarChar(255)
+  /// Phase 3C: occurredAt of the FIRST verified failed renewal of `graceInvoiceId` (Stripe's attempt time, not processing time).
+  /// graceEndsAt = graceStartedAt + 72 h, fixed (CHECK).
+  graceStartedAt       DateTime?               @db.Timestamptz(3)
+  /// Phase 3C: why an ENDED subscription ended (CANCELLED_AT_PERIOD_END, INITIAL_PAYMENT_FAILED, BILLING_ENDED, ACCOUNT_DELETED reserved for 3F).
+  endedReason          String?                 @db.VarChar(40)
+  endedAt              DateTime?               @db.Timestamptz(3)
   cancelAtPeriodEnd    Boolean                 @default(false)
   canceledAt           DateTime?               @db.Timestamptz(3)
   pendingPlanKey       String?                 @db.VarChar(40)
@@ -650,6 +656,7 @@ model BillingSubscription {
   createdAt            DateTime                @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime                @updatedAt @db.Timestamptz(3)
   payments             BillingPayment[]
+  lifecycleEvents      SubscriptionLifecycleEvent[]
 
   @@index([accountId, entitlementState])
   @@index([customerId])
@@ -826,4 +833,76 @@ model PremiumPassEvent {
   createdAt     DateTime             @default(now()) @db.Timestamptz(3)
 
   @@index([passId, createdAt])
+}
+
+// ============================ Subscription lifecycle (Stripe Phase 3C) ============================
+// BillingSubscription stays the ONE subscription record (E1). These tables add an append-only audit of verified billing facts and
+// lifecycle transitions, and a notification outbox of intents that are never sent in Phase 3C.
+
+enum SubscriptionLifecycleKind {
+  /// A verified billing fact was received (stored once per fact id, whatever its effect).
+  FACT_RECEIVED
+  ACTIVATED
+  PAYMENT_PENDING
+  INITIAL_PAYMENT_FAILED
+  RENEWED
+  RENEWAL_FAILED
+  GRACE_STARTED
+  SUSPENDED
+  RECOVERED
+  CANCELLATION_SCHEDULED
+  CANCELLATION_REVOKED
+  EXPIRED
+  ENDED
+  /// A fact that could not change state (older coverage, already-paid invoice, unknown cycle).
+  STALE_IGNORED
+}
+
+/// Append-only (trigger). `dedupeKey` makes every fact and every worker transition idempotent per subscription.
+model SubscriptionLifecycleEvent {
+  id             BigInt                    @id @default(autoincrement())
+  subscriptionId String                    @db.Uuid
+  subscription   BillingSubscription       @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  accountId      String                    @db.Uuid
+  kind           SubscriptionLifecycleKind
+  /// "fact:<fact id>" for billing facts, "<transition>:<scope>" for worker transitions (e.g. "suspend:<invoice>").
+  dedupeKey      String                    @db.VarChar(200)
+  fromState      String?                   @db.VarChar(20)
+  toState        String?                   @db.VarChar(20)
+  invoiceRef     String?                   @db.VarChar(255)
+  coveredFrom    DateTime?                 @db.Timestamptz(3)
+  coveredTo      DateTime?                 @db.Timestamptz(3)
+  /// When the fact happened at the billing provider (authoritative time), or the transition instant.
+  occurredAt     DateTime                  @db.Timestamptz(3)
+  recordedAt     DateTime                  @default(now()) @db.Timestamptz(3)
+  detail         String?                   @db.VarChar(120)
+
+  @@unique([subscriptionId, dedupeKey, kind])
+  @@index([accountId, occurredAt])
+}
+
+enum NotificationIntentKind {
+  SUBSCRIPTION_ACTIVATED
+  RENEWAL_SUCCEEDED
+  RENEWAL_PAYMENT_FAILED
+  GRACE_STARTED
+  MEMBERSHIP_SUSPENDED
+  PAYMENT_RECOVERED
+  CANCELLATION_SCHEDULED
+  MEMBERSHIP_EXPIRED
+}
+
+/// Outbox of customer notification INTENTS. Nothing reads or sends them in Phase 3C (no email/SMS/push). Unique dedupeKey: one
+/// intent per event, however often the cause is processed. No personal data: the account id is the only reference.
+model NotificationIntent {
+  id         String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId  String                 @db.Uuid
+  kind       NotificationIntentKind
+  dedupeKey  String                 @unique @db.VarChar(200)
+  subjectRef String?                @db.VarChar(255)
+  createdAt  DateTime               @default(now()) @db.Timestamptz(3)
+  /// Always NULL in Phase 3C: no channel delivers intents yet.
+  sentAt     DateTime?              @db.Timestamptz(3)
+
+  @@index([accountId, createdAt])
 }
