@@ -1,10 +1,11 @@
 import "server-only";
 import { Prisma } from "@/generated/prisma/client";
 import { PLAN_ENTITLEMENTS } from "@/modules/billing/catalogue";
-import { bucketState, freeBucket, plannedSubscriptionGrants, resolveMembership, subscriptionPeriod, type Membership } from "./allowances";
+import { bucketState, freeBucket, plannedSubscriptionGrants, plannedWithCarry, resolveMembership, subscriptionPeriod, type Membership } from "./allowances";
 import { intentRefFor } from "./engine";
 import { loadEntitlements } from "./entitlements";
 import { lifecycleSnapshot, type LifecycleSnapshot } from "@/modules/billing/lifecycle";
+import { openChangeView, type ChangeView } from "@/modules/billing/switching";
 import { periodFor } from "./periods";
 
 type Reader = Prisma.TransactionClient;
@@ -51,6 +52,8 @@ export type EntitlementSnapshot = {
   lifecycle: LifecycleSnapshot;
   /** ALL scheduled deliveries pause while a paid membership is suspended. Exposed here; enforced by the delivery worker in Phase 3E. */
   scheduledDelivery: LifecycleSnapshot["scheduledDelivery"];
+  /** Phase 3D: the open plan/interval change (awaiting verified settlement or scheduled for the renewal), if any. */
+  pendingChange: ChangeView | null;
 };
 
 const sumBig = (v: bigint | null | undefined) => Number(v ?? 0);
@@ -78,9 +81,10 @@ export async function resolveEntitlements(tx: Reader, accountId: string, now: Da
     if (unlimited) {
       totalPerPeriod = null; premiumPerPeriod = null;
     } else {
-      const planned = plannedSubscriptionGrants(m, now);
-      totalPerPeriod = planned.find((g) => g.unit === "TOTAL")?.amount ?? 0;
-      premiumPerPeriod = planned.find((g) => g.unit === "PREMIUM")?.amount ?? 0;
+      const nominal = plannedSubscriptionGrants(m, now);
+      totalPerPeriod = nominal.find((g) => g.unit === "TOTAL")?.amount ?? 0;
+      premiumPerPeriod = nominal.find((g) => g.unit === "PREMIUM")?.amount ?? 0;
+      const planned = await plannedWithCarry(tx, m, now); // P3-3 / P3-4: usage carried from the replaced plan or period is deducted
       const s = await activeSum(Prisma.sql`source = 'SUBSCRIPTION_PERIOD' AND "grantKey" LIKE ${`sub:${m.subscriptionId}:%`}`);
       regular = s.total; premium = s.premium;
       for (const g of planned) { // projected (what the allocator would add now), never written here
@@ -88,7 +92,7 @@ export async function resolveEntitlements(tx: Reader, accountId: string, now: Da
         if (b.toRestore > 0 && g.validFrom <= now && g.validTo > now) { allocated = false; if (g.unit === "TOTAL") regular += b.toRestore; else premium += b.toRestore; }
       }
       if (m.state === "GRACE" && m.graceEndsAt && now >= m.paidThrough) { // grace carry-over of the last paid period (projected if not yet written)
-        for (const g of plannedSubscriptionGrants(m, new Date(m.paidThrough.getTime() - 1))) {
+        for (const g of await plannedWithCarry(tx, m, new Date(m.paidThrough.getTime() - 1))) {
           const b = await bucketState(tx, accountId, g.grantKey, g.amount, now);
           if (b.toRestore > 0) { allocated = false; if (g.unit === "TOTAL") regular += b.toRestore; else premium += b.toRestore; }
         }
@@ -162,5 +166,6 @@ export async function resolveEntitlements(tx: Reader, accountId: string, now: Da
     },
     lifecycle,
     scheduledDelivery: lifecycle.scheduledDelivery,
+    pendingChange: lifecycle.subscriptionId ? await openChangeView(tx, lifecycle.subscriptionId) : null,
   };
 }

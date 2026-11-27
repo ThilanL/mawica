@@ -1,9 +1,9 @@
 import "server-only";
 import { db } from "@/lib/db";
-import type { Prisma } from "@/generated/prisma/client";
-import { reallocateAccount } from "@/modules/wallet/engine";
+import { audit, endGraceCarryOver, intent, isDate, lifecycleStateOf, lockSubscription, reallocate, setState, type LifecycleState, type SubRow, type Tx } from "./lifecycle-core";
+import { applyScheduledAtRenewal, failChange, onCancellationRevoked, onCancellationScheduled, onSubscriptionEnded, reconcileChanges, recordActivation, settleChange } from "./switching";
 
-type Tx = Prisma.TransactionClient;
+export { lifecycleStateOf, type LifecycleState } from "./lifecycle-core";
 
 /**
  * Subscription lifecycle (Stripe Phase 3C). Applies VERIFIED billing facts to the ONE subscription record (E1 BillingSubscription)
@@ -34,7 +34,7 @@ const GRACE_MS = GRACE_HOURS * 3_600_000;
 
 type Base = { factId: string; subscriptionRef: string; accountId: string; occurredAt: Date };
 export type VerifiedBillingFact = Base & (
-  | { kind: "PAYMENT_SUCCEEDED"; invoiceRef: string; billingReason: "CREATE" | "CYCLE"; coveredFrom: Date; coveredTo: Date }
+  | { kind: "PAYMENT_SUCCEEDED"; invoiceRef: string; billingReason: "CREATE" | "CYCLE"; coveredFrom: Date; coveredTo: Date; priceRef?: string }
   | { kind: "PAYMENT_PENDING"; invoiceRef: string }
   | { kind: "PAYMENT_FAILED"; invoiceRef: string; billingReason: "CREATE" | "CYCLE"; periodStart: Date }
   | { kind: "CANCELLATION_SCHEDULED" }
@@ -42,93 +42,33 @@ export type VerifiedBillingFact = Base & (
   | { kind: "ACCESS_SUSPENDED" }
   | { kind: "ACCESS_RESTORED" }
   | { kind: "SUBSCRIPTION_ENDED"; reason: "BILLING_ENDED" | "INITIAL_PAYMENT_FAILED" }
+  // Phase 3D: the verified outcome of an IMMEDIATE plan/interval change (proration invoice). Integer minor units, AUD only;
+  // positive = charge, negative = credit, 0 = no money moved. Never estimated locally.
+  | { kind: "CHANGE_SETTLED"; changeRef: string; invoiceRef: string; amountMinor: number; currency: string; coveredFrom: Date; coveredTo: Date; priceRef?: string }
+  | { kind: "CHANGE_PAYMENT_PENDING"; changeRef: string; invoiceRef: string }
+  | { kind: "CHANGE_PAYMENT_FAILED"; changeRef: string; invoiceRef: string }
 );
 
-export type LifecycleState = "PENDING" | "ACTIVE" | "CANCEL_SCHEDULED" | "GRACE" | "SUSPENDED" | "ENDED";
 export type FactOutcome = { outcome: "APPLIED" | "DUPLICATE" | "STALE"; state: LifecycleState; kinds: string[] };
 
 export class BillingFactRejectedError extends Error {
   constructor(public readonly code: "MALFORMED" | "UNKNOWN_SUBSCRIPTION" | "OWNERSHIP_MISMATCH" | "LIVE_MODE" | "UNSUPPORTED", message: string) { super(message); }
 }
 
-type SubRow = {
-  id: string; accountId: string; state: "PENDING" | "ACTIVE" | "GRACE" | "SUSPENDED" | "ENDED"; livemode: boolean;
-  billingAnchor: Date | null; paidThrough: Date | null; graceStartedAt: Date | null; graceEndsAt: Date | null; graceInvoiceId: string | null;
-  cancelAtPeriodEnd: boolean; lastStripeEventAt: Date | null;
-};
-
-const isDate = (d: unknown): d is Date => d instanceof Date && !Number.isNaN(d.getTime());
-
 function validate(f: VerifiedBillingFact): void {
-  const known = ["PAYMENT_SUCCEEDED", "PAYMENT_PENDING", "PAYMENT_FAILED", "CANCELLATION_SCHEDULED", "CANCELLATION_REVOKED", "ACCESS_SUSPENDED", "ACCESS_RESTORED", "SUBSCRIPTION_ENDED"];
+  const known = ["PAYMENT_SUCCEEDED", "PAYMENT_PENDING", "PAYMENT_FAILED", "CANCELLATION_SCHEDULED", "CANCELLATION_REVOKED", "ACCESS_SUSPENDED", "ACCESS_RESTORED", "SUBSCRIPTION_ENDED", "CHANGE_SETTLED", "CHANGE_PAYMENT_PENDING", "CHANGE_PAYMENT_FAILED"];
   if (!known.includes((f as { kind: string }).kind)) throw new BillingFactRejectedError("UNSUPPORTED", "Unsupported billing fact");
   if (!f.factId || f.factId.length > 150 || !/^sub_[A-Za-z0-9_]+$/.test(f.subscriptionRef) || !isDate(f.occurredAt)) throw new BillingFactRejectedError("MALFORMED", "Malformed billing fact");
   if ("invoiceRef" in f && !/^in_[A-Za-z0-9_]+$/.test(f.invoiceRef)) throw new BillingFactRejectedError("MALFORMED", "Malformed invoice reference");
   if (f.kind === "PAYMENT_SUCCEEDED" && (!isDate(f.coveredFrom) || !isDate(f.coveredTo) || f.coveredTo <= f.coveredFrom)) throw new BillingFactRejectedError("MALFORMED", "Invalid coverage");
   if (f.kind === "PAYMENT_FAILED" && !isDate(f.periodStart)) throw new BillingFactRejectedError("MALFORMED", "Invalid period");
-}
-
-export function lifecycleStateOf(s: Pick<SubRow, "state" | "cancelAtPeriodEnd" | "graceEndsAt" | "paidThrough">, now: Date): LifecycleState {
-  if (s.state === "GRACE") return s.graceEndsAt && now >= s.graceEndsAt ? "SUSPENDED" : "GRACE";
-  if (s.state === "ACTIVE" && s.cancelAtPeriodEnd) return s.paidThrough && now >= s.paidThrough ? "ENDED" : "CANCEL_SCHEDULED";
-  return s.state;
-}
-
-async function lockSubscription(tx: Tx, where: { ref?: string; id?: string }): Promise<SubRow | null> {
-  const rows = where.ref
-    ? await tx.$queryRaw<SubRow[]>`
-        SELECT id::text, "accountId"::text AS "accountId", "entitlementState"::text AS state, livemode, "billingAnchor", "paidThrough",
-               "graceStartedAt", "graceEndsAt", "graceInvoiceId", "cancelAtPeriodEnd", "lastStripeEventAt"
-          FROM "BillingSubscription" WHERE "stripeSubscriptionId" = ${where.ref} FOR UPDATE`
-    : await tx.$queryRaw<SubRow[]>`
-        SELECT id::text, "accountId"::text AS "accountId", "entitlementState"::text AS state, livemode, "billingAnchor", "paidThrough",
-               "graceStartedAt", "graceEndsAt", "graceInvoiceId", "cancelAtPeriodEnd", "lastStripeEventAt"
-          FROM "BillingSubscription" WHERE id = ${where.id}::uuid FOR UPDATE`;
-  return rows[0] ?? null;
-}
-
-async function audit(tx: Tx, s: SubRow, e: { kind: string; dedupeKey: string; from?: string | null; to?: string | null; invoiceRef?: string | null; coveredFrom?: Date | null; coveredTo?: Date | null; occurredAt: Date; detail?: string }): Promise<boolean> {
-  const n = await tx.$executeRaw`
-    INSERT INTO "SubscriptionLifecycleEvent" ("subscriptionId","accountId",kind,"dedupeKey","fromState","toState","invoiceRef","coveredFrom","coveredTo","occurredAt",detail)
-    VALUES (${s.id}::uuid, ${s.accountId}::uuid, ${e.kind}::"SubscriptionLifecycleKind", ${e.dedupeKey.slice(0, 200)}, ${e.from ?? null}, ${e.to ?? null}, ${e.invoiceRef ?? null},
-            ${e.coveredFrom ?? null}, ${e.coveredTo ?? null}, ${e.occurredAt}, ${e.detail?.slice(0, 120) ?? null})
-    ON CONFLICT ("subscriptionId","dedupeKey",kind) DO NOTHING`;
-  return n === 1;
-}
-
-async function intent(tx: Tx, accountId: string, kind: string, dedupeKey: string, subjectRef: string): Promise<void> {
-  await tx.$executeRaw`
-    INSERT INTO "NotificationIntent" ("accountId", kind, "dedupeKey", "subjectRef") VALUES (${accountId}::uuid, ${kind}::"NotificationIntentKind", ${dedupeKey.slice(0, 200)}, ${subjectRef.slice(0, 255)})
-    ON CONFLICT ("dedupeKey") DO NOTHING`;
-}
-
-async function reallocate(tx: Tx, accountId: string, now: Date): Promise<void> {
-  await reallocateAccount(tx, accountId, now);
-}
-
-/** Takes the grace carry-over (unused last-period allowance, valid until the old deadline) out of the balance once grace is over. */
-async function endGraceCarryOver(tx: Tx, s: SubRow, now: Date, reason: string): Promise<void> {
-  if (!s.graceEndsAt) return;
-  await tx.$executeRaw`
-    WITH due AS (SELECT id, remaining FROM "CreditGrant" WHERE "accountId" = ${s.accountId}::uuid AND source = 'SUBSCRIPTION_PERIOD'
-                  AND "grantKey" LIKE ${`sub:${s.id}:%`} AND "validTo" = ${s.graceEndsAt} AND remaining > 0 AND "validTo" > ${now} FOR UPDATE),
-    upd AS (UPDATE "CreditGrant" g SET remaining = 0 FROM due WHERE g.id = due.id RETURNING g.id AS id, due.remaining AS gone)
-    INSERT INTO "LedgerEntry" ("accountId","grantId",kind,delta,reason) SELECT ${s.accountId}::uuid, id, 'EXPIRE', -gone, ${reason} FROM upd`;
-}
-
-async function setState(tx: Tx, s: SubRow, data: Record<string, unknown>): Promise<void> {
-  const d = { state: s.state, paidThrough: s.paidThrough, billingAnchor: s.billingAnchor, graceStartedAt: s.graceStartedAt, graceEndsAt: s.graceEndsAt, graceInvoiceId: s.graceInvoiceId, cancelAtPeriodEnd: s.cancelAtPeriodEnd, lastStripeEventAt: s.lastStripeEventAt, ...data } as SubRow & { currentPeriodStart?: Date; currentPeriodEnd?: Date; endedReason?: string | null; endedAt?: Date | null; stripeStatus?: string };
-  await tx.billingSubscription.update({
-    where: { id: s.id },
-    data: {
-      entitlementState: d.state, paidThrough: d.paidThrough, billingAnchor: d.billingAnchor, graceStartedAt: d.graceStartedAt, graceEndsAt: d.graceEndsAt,
-      graceInvoiceId: d.graceInvoiceId, cancelAtPeriodEnd: d.cancelAtPeriodEnd, lastStripeEventAt: d.lastStripeEventAt,
-      ...(d.currentPeriodStart ? { currentPeriodStart: d.currentPeriodStart, currentPeriodEnd: d.currentPeriodEnd } : {}),
-      ...(d.endedReason !== undefined ? { endedReason: d.endedReason, endedAt: d.endedAt } : {}),
-      ...(d.stripeStatus ? { stripeStatus: d.stripeStatus } : {}),
-    },
-  });
-  Object.assign(s, d);
+  if ("priceRef" in f && f.priceRef !== undefined && !/^price_[A-Za-z0-9_]+$/.test(f.priceRef)) throw new BillingFactRejectedError("MALFORMED", "Malformed price reference");
+  if ("changeRef" in f && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(f.changeRef)) throw new BillingFactRejectedError("MALFORMED", "Malformed change reference");
+  if (f.kind === "CHANGE_SETTLED") {
+    if (!Number.isSafeInteger(f.amountMinor) || Math.abs(f.amountMinor) > 10_000_000) throw new BillingFactRejectedError("MALFORMED", "Settlement amount must be integer minor units");
+    if (f.currency !== "aud") throw new BillingFactRejectedError("MALFORMED", "Settlement currency must be AUD");
+    if (!isDate(f.coveredFrom) || !isDate(f.coveredTo) || f.coveredTo <= f.coveredFrom) throw new BillingFactRejectedError("MALFORMED", "Invalid coverage");
+  }
 }
 
 /**
@@ -159,6 +99,7 @@ export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Pr
           kinds.push("ACTIVATED");
           await audit(tx, s, { kind: "ACTIVATED", dedupeKey: `fact:${fact.factId}`, from, to: "ACTIVE", invoiceRef: fact.invoiceRef, coveredFrom: fact.coveredFrom, coveredTo: fact.coveredTo, occurredAt: fact.occurredAt });
           await intent(tx, s.accountId, "SUBSCRIPTION_ACTIVATED", `activated:${s.id}`, s.id);
+          await recordActivation(tx, s, fact.coveredFrom, fact.occurredAt, now); // P3-3: Free usage carried into the first paid period
           break;
         }
         if (alreadyCovered) return stale("coverage already recorded");
@@ -175,11 +116,13 @@ export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Pr
           kinds.push("RECOVERED");
           await audit(tx, s, { kind: "RECOVERED", dedupeKey: `fact:${fact.factId}`, from, to: "ACTIVE", invoiceRef: fact.invoiceRef, coveredFrom: fact.coveredFrom, coveredTo: fact.coveredTo, occurredAt: fact.occurredAt });
           await intent(tx, s.accountId, "PAYMENT_RECOVERED", `recovered:${fact.invoiceRef}`, s.id);
+          kinds.push(...await applyScheduledAtRenewal(tx, s, fact.coveredFrom, fact.occurredAt, fact.priceRef));
         } else {
           await setState(tx, s, { paidThrough: fact.coveredTo, currentPeriodStart: fact.coveredFrom, currentPeriodEnd: fact.coveredTo, stripeStatus: "active" });
           kinds.push("RENEWED");
           await audit(tx, s, { kind: "RENEWED", dedupeKey: `fact:${fact.factId}`, from, to: s.state, invoiceRef: fact.invoiceRef, coveredFrom: fact.coveredFrom, coveredTo: fact.coveredTo, occurredAt: fact.occurredAt });
           await intent(tx, s.accountId, "RENEWAL_SUCCEEDED", `renewed:${fact.invoiceRef}`, s.id);
+          kinds.push(...await applyScheduledAtRenewal(tx, s, fact.coveredFrom, fact.occurredAt, fact.priceRef));
         }
         break;
       }
@@ -230,6 +173,8 @@ export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Pr
         kinds.push(fact.kind);
         await audit(tx, s, { kind: fact.kind, dedupeKey: `fact:${fact.factId}`, from, to: from, occurredAt: fact.occurredAt });
         if (scheduled) await intent(tx, s.accountId, "CANCELLATION_SCHEDULED", `cancel_scheduled:${s.id}:${s.paidThrough?.toISOString() ?? "pending"}`, s.id);
+        if (scheduled) await onCancellationScheduled(tx, s, fact.occurredAt);
+        else await onCancellationRevoked(tx, s, fact.occurredAt);
         break;
       }
       case "ACCESS_SUSPENDED": {
@@ -255,6 +200,26 @@ export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Pr
         kinds.push("ENDED");
         await audit(tx, s, { kind: "ENDED", dedupeKey: `fact:${fact.factId}`, from, to: "ENDED", occurredAt: fact.occurredAt, detail: fact.reason });
         if (from !== "PENDING") await intent(tx, s.accountId, "MEMBERSHIP_EXPIRED", `expired:${s.id}`, s.id);
+        await onSubscriptionEnded(tx, s, fact.occurredAt, fact.reason);
+        break;
+      }
+      case "CHANGE_SETTLED": {
+        if (s.state === "ENDED") return stale("subscription has ended");
+        const r = await settleChange(tx, s, { factId: fact.factId, changeRef: fact.changeRef, invoiceRef: fact.invoiceRef, amountMinor: fact.amountMinor, currency: fact.currency, coveredFrom: fact.coveredFrom, coveredTo: fact.coveredTo, priceRef: fact.priceRef, occurredAt: fact.occurredAt }, now);
+        if (r.outcome === "STALE") return stale(`settlement for a change that is not awaiting settlement (${r.detail ?? ""})`.slice(0, 120));
+        kinds.push(...r.kinds);
+        break;
+      }
+      case "CHANGE_PAYMENT_PENDING": {
+        // Money not settled yet: the change keeps waiting; nothing is granted.
+        kinds.push("CHANGE_PAYMENT_PENDING");
+        await audit(tx, s, { kind: "PAYMENT_PENDING", dedupeKey: `fact:${fact.factId}`, from, to: from, invoiceRef: fact.invoiceRef, occurredAt: fact.occurredAt, detail: `change ${fact.changeRef} payment pending` });
+        break;
+      }
+      case "CHANGE_PAYMENT_FAILED": {
+        const r = await failChange(tx, s, fact.changeRef, fact.occurredAt);
+        if (r.outcome === "STALE") return stale("failure for a change that is not awaiting settlement");
+        kinds.push(...r.kinds);
         break;
       }
     }
@@ -284,6 +249,7 @@ export async function advanceLifecycle(subscriptionId: string, now: Date): Promi
       await setState(tx, s, { state: "ENDED", endedReason: "CANCELLED_AT_PERIOD_END", endedAt: s.paidThrough, stripeStatus: "canceled" });
       await audit(tx, s, { kind: "EXPIRED", dedupeKey: `expire:${s.id}`, from, to: "ENDED", occurredAt: s.paidThrough, detail: "cancelled at period end" });
       await intent(tx, s.accountId, "MEMBERSHIP_EXPIRED", `expired:${s.id}`, s.id);
+      await onSubscriptionEnded(tx, s, s.paidThrough, "CANCELLED_AT_PERIOD_END");
       await reallocate(tx, s.accountId, now);
     }
     return lifecycleStateOf(s, now);
@@ -306,8 +272,13 @@ export type LifecycleSnapshot = {
   stripeStatus: string | null;
   paidThrough: string | null;
   grace: { startedAt: string; endsAt: string; invoiceRef: string | null } | null;
-  /** Phase 3E input: ALL scheduled deliveries pause while a paid membership is suspended. Not enforced by the worker yet. */
-  scheduledDelivery: "ELIGIBLE" | "BLOCKED_SUSPENDED";
+  /**
+   * Phase 3E input: ALL scheduled deliveries pause while a paid membership is suspended; while a renewal outcome is missing (P3-12)
+   * paid-only deliveries are held until the renewal is reconciled. Not enforced by the worker yet.
+   */
+  scheduledDelivery: "ELIGIBLE" | "BLOCKED_SUSPENDED" | "HOLD_PENDING_RENEWAL";
+  /** P3-12: paid coverage ended without a verified renewal outcome; the customer has Free entitlements until it is reconciled. */
+  reconciliationRequired: boolean;
   /** Phase 3E input: set after a recovery so future schedules are revalidated and overdue ones need confirmation. */
   recoveredAt: string | null;
 };
@@ -319,18 +290,19 @@ export async function lifecycleSnapshot(tx: Tx, accountId: string, now: Date): P
            "graceStartedAt", "graceEndsAt", "graceInvoiceId", "cancelAtPeriodEnd", "lastStripeEventAt", "stripeStatus"
       FROM "BillingSubscription" WHERE "accountId" = ${accountId}::uuid AND livemode = false AND "entitlementState" <> 'ENDED'
      ORDER BY ("entitlementState" IN ('PENDING','ACTIVE','GRACE')) DESC, "updatedAt" DESC LIMIT 1`;
-  if (!s) return { subscriptionId: null, state: "NONE", stripeStatus: null, paidThrough: null, grace: null, scheduledDelivery: "ELIGIBLE", recoveredAt: null };
+  if (!s) return { subscriptionId: null, state: "NONE", stripeStatus: null, paidThrough: null, grace: null, scheduledDelivery: "ELIGIBLE", recoveredAt: null, reconciliationRequired: false };
   const state = lifecycleStateOf(s, now);
   const [rec] = await tx.$queryRaw<{ at: Date }[]>`SELECT MAX("occurredAt") AS at FROM "SubscriptionLifecycleEvent" WHERE "subscriptionId" = ${s.id}::uuid AND kind = 'RECOVERED'`;
   return {
     subscriptionId: s.id, state, stripeStatus: s.stripeStatus, paidThrough: s.paidThrough?.toISOString() ?? null,
     grace: s.graceStartedAt && s.graceEndsAt ? { startedAt: s.graceStartedAt.toISOString(), endsAt: s.graceEndsAt.toISOString(), invoiceRef: s.graceInvoiceId } : null,
-    scheduledDelivery: state === "SUSPENDED" ? "BLOCKED_SUSPENDED" : "ELIGIBLE",
+    scheduledDelivery: state === "SUSPENDED" ? "BLOCKED_SUSPENDED" : state === "RENEWAL_UNVERIFIED" ? "HOLD_PENDING_RENEWAL" : "ELIGIBLE",
     recoveredAt: rec?.at ? rec.at.toISOString() : null,
+    reconciliationRequired: state === "RENEWAL_UNVERIFIED",
   };
 }
 
-export type LifecycleDrift = { subscriptionId: string; problem: "SUSPENSION_DUE" | "EXPIRY_DUE" | "RENEWAL_OUTCOME_OVERDUE" | "ALLOWANCE_BEYOND_COVERAGE" | "PAID_GRANT_WHILE_NOT_PAID" };
+export type LifecycleDrift = { subscriptionId: string; problem: "SUSPENSION_DUE" | "EXPIRY_DUE" | "RENEWAL_OUTCOME_OVERDUE" | "ALLOWANCE_BEYOND_COVERAGE" | "PAID_GRANT_WHILE_NOT_PAID" | "SCHEDULED_CHANGE_OVERDUE" | "SETTLED_CHANGE_NOT_APPLIED" | "CHANGE_PLAN_MISMATCH" };
 
 /**
  * Lifecycle reconciliation (expected: no rows except due transitions the sweep has not run yet):
@@ -338,7 +310,9 @@ export type LifecycleDrift = { subscriptionId: string; problem: "SUSPENSION_DUE"
  *  - ACTIVE without a verified renewal outcome more than 48 h after paidThrough;
  *  - an allowance whose PERIOD (encoded in its grantKey) starts at/after paid coverage (never allowed; grace carry-overs belong to
  *    the last paid period, so they pass);
- *  - a still-spendable subscription grant while that subscription is not paid at `now` (fixed lazily at the next allocation).
+ *  - a still-spendable subscription grant while that subscription is not paid at `now` (fixed lazily at the next allocation);
+ *  - Phase 3D: a scheduled change more than 48 h past its boundary; verified money for a change that was not applied (refund /
+ *    review); the plan or interval of the subscription differs from its latest applied change.
  */
 export async function reconcileLifecycle(tx: Tx, now: Date, accountId?: string): Promise<LifecycleDrift[]> {
   const acc = accountId ?? null;
@@ -363,6 +337,7 @@ export async function reconcileLifecycle(tx: Tx, now: Date, accountId?: string):
         SELECT COUNT(*) AS n FROM "CreditGrant" WHERE "accountId" = ${s.accountId}::uuid AND "grantKey" LIKE ${`sub:${s.id}:%`} AND remaining > 0 AND "validTo" > ${now} AND "validFrom" <= ${now}`;
       if (Number(live.n) > 0) out.push({ subscriptionId: s.id, problem: "PAID_GRANT_WHILE_NOT_PAID" });
     }
+    for (const problem of await reconcileChanges(tx, s.id, now)) out.push({ subscriptionId: s.id, problem });
   }
   return out;
 }

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
-import { InsufficientCreditsError, intentRefFor, reconcile, reserveCredits } from "@/modules/wallet/engine";
+import { intentRefFor, reconcile, reserveCredits } from "@/modules/wallet/engine";
 import { ensureWallet } from "@/modules/wallet/wallet";
 import { grantPremiumPasses, reconcilePasses } from "@/modules/wallet/passes";
 import { resolveEntitlements } from "@/modules/wallet/resolver";
@@ -75,7 +75,7 @@ describe("initial activation", () => {
     expect(r).toMatchObject({ outcome: "APPLIED", state: "ACTIVE", kinds: ["ACTIVATED"] });
     expect(await subRow(c.sub.id)).toMatchObject({ entitlementState: "ACTIVE", billingAnchor: T0, paidThrough: P1, stripeStatus: "active" });
     expect((await subGrants(c.acc.id)).map((g) => g.amount).sort((a, b) => a - b)).toEqual([5, 50]);
-    expect(await events(c.sub.id)).toEqual(["FACT_RECEIVED", "ACTIVATED"]);
+    expect(await events(c.sub.id)).toEqual(["FACT_RECEIVED", "ACTIVATED", "CHANGE_APPLIED"]); // Phase 3D: the activation is recorded as an APPLIED change (P3-3 Free carry)
     expect((await intents(c.acc.id)).map((i) => i.kind)).toEqual(["SUBSCRIPTION_ACTIVATED"]);
     expect((await snap(c.acc.id, t(DAY))).membership).toMatchObject({ plan: "plus", paid: true });
   });
@@ -134,18 +134,23 @@ describe("renewals", () => {
     const Y1 = atMonth(T0, 12), Y2 = atMonth(T0, 24);
     await activate(c, Y1);
     for (let m = 0; m < 12; m++) await reserve(c.acc.id, new Date(atMonth(T0, m).getTime() + H));
-    await expect(reserve(c.acc.id, new Date(Y1.getTime() + H))).rejects.toBeInstanceOf(InsufficientCreditsError); // not yet renewed
+    await reserve(c.acc.id, new Date(Y1.getTime() + H)); // not yet renewed: P3-12 (Phase 3D) Free entitlements, no paid month
+    expect(await subGrants(c.acc.id)).toHaveLength(24);
+    expect((await snap(c.acc.id, new Date(Y1.getTime() + H))).membership).toMatchObject({ plan: "free", paid: false });
     await applyBillingFact(c.f.paid(Y1, Y2, Y1), new Date(Y1.getTime() + 2 * H));
     await reserve(c.acc.id, new Date(Y1.getTime() + 3 * H));
     const g = await subGrants(c.acc.id);
     expect(g).toHaveLength(26); // 12 months + month 1 of year 2, two grants each; never a year upfront
     expect(Math.max(...g.map((x) => x.validTo!.getTime()))).toBeLessThanOrEqual(Y2.getTime());
   });
-  it("an ACTIVE subscription past paid coverage without a verified outcome gets no allowance, and is flagged when overdue", async () => {
+  it("an ACTIVE subscription past paid coverage without a verified outcome gets no paid allowance (P3-12: Free), and is flagged when overdue", async () => {
     const c = await setup();
     await activate(c);
-    await expect(reserve(c.acc.id, new Date(P1.getTime() + H))).rejects.toBeInstanceOf(InsufficientCreditsError);
-    expect((await snap(c.acc.id, new Date(P1.getTime() + H))).period.covered).toBe(false);
+    await reserve(c.acc.id, new Date(P1.getTime() + H)); // Free entitlements (Phase 3D, P3-12), never the unpaid paid month
+    const s = await snap(c.acc.id, new Date(P1.getTime() + H));
+    expect(s.membership).toMatchObject({ plan: "free", paid: false });
+    expect(s.lifecycle).toMatchObject({ state: "RENEWAL_UNVERIFIED", reconciliationRequired: true, scheduledDelivery: "HOLD_PENDING_RENEWAL" });
+    expect((await subGrants(c.acc.id)).every((g) => g.validFrom < P1)).toBe(true);
     const drift = await db.$transaction((tx) => reconcileLifecycle(tx, new Date(P1.getTime() + 49 * H), c.acc.id));
     expect(drift).toEqual([{ subscriptionId: c.sub.id, problem: "RENEWAL_OUTCOME_OVERDUE" }]);
   });
@@ -345,7 +350,9 @@ describe("cancellation and expiry", () => {
     await applyBillingFact(c.f.status("CANCELLATION_REVOKED", t(6 * DAY)), t(6 * DAY));
     expect(await applyBillingFact(c.f.status("CANCELLATION_SCHEDULED", t(5.5 * DAY)), t(7 * DAY))).toMatchObject({ outcome: "STALE" });
     expect((await subRow(c.sub.id)).cancelAtPeriodEnd).toBe(false);
-    expect((await snap(c.acc.id, P1)).lifecycle.state).toBe("ACTIVE");
+    expect((await snap(c.acc.id, new Date(P1.getTime() - 1))).lifecycle.state).toBe("ACTIVE");
+    // Still renewing: at the boundary, without a verified renewal outcome, P3-12 (Phase 3D) applies — never a cancellation/expiry.
+    expect((await snap(c.acc.id, P1)).lifecycle.state).toBe("RENEWAL_UNVERIFIED");
   });
 });
 

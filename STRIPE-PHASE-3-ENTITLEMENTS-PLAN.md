@@ -8,7 +8,7 @@
 | Authorised | Phase 3 **local** entitlement development and isolated local testing. **E1 is the only Stripe gate. E2 is NOT authorised.** |
 | Not authorised | Stripe products, prices, Checkout Sessions, subscriptions, payments, refunds, Dashboard changes, new write keys, live handlers wired to grants, purchasing, promo codes, trials, Azure, staging/production DBs, admin merges, unrelated fixes, commits/pushes without approval |
 | Sequencing | 3A → 3B → 3C → 3D → 3E → 3F → 3G, **one approved subphase at a time**. |
-| Progress | **3A committed** `ce9d4fd`. **3B committed** `926cf7f`. **3C implemented and validated locally, not committed** (`STRIPE-PHASE-3C-SUBSCRIPTION-LIFECYCLE-REPORT.md`). 3D–3G not started. |
+| Progress | **3A committed** `ce9d4fd`. **3B committed** `926cf7f`. **3C committed** `3abe064`. **3D implemented and validated locally, not committed** (`STRIPE-PHASE-3D-SUBSCRIPTION-SWITCHING-REPORT.md`). 3E–3G not started. |
 
 ---
 
@@ -66,7 +66,7 @@ All items below are **[APPROVED]** by the owner on 27 Nov 2026 and extend `STRIP
 | **3A** | `GrantUnit` + `PREMIUM_PASS`; `LedgerKind` + `REFUND_HOLD` (Δ < 0), `REFUND_RELEASE` (Δ > 0), with the delta CHECK extended for the two new kinds only. New `PremiumPass` (one row per purchased pass: purchase reference, status, earmark, current hold, refund timestamps; transition trigger). New append-only `PremiumPassEvent` (audit trail with actor and evidence; trigger blocks UPDATE and DELETE). |
 | 3B | `Plan` rows `corporate`, `unlimited` (non-purchasable); unlimited entitlement keys; `GrantSource` + `SUBSCRIPTION_PERIOD`, `ORG_ALLOCATION`; `CreditReservation.entitlement` (`ALLOWANCE` \| `PASS` \| `UNLIMITED`) if needed for Unlimited sends |
 | 3C | `BillingSubscription.entitlementState` gains `CANCEL_SCHEDULED` / `CANCELLED` mapping (or a single documented mapping onto existing values); `MembershipTransition` audit table (append-only) |
-| 3D | Transition history reuses `MembershipTransition`; pending change fields already exist on `BillingSubscription` |
+| 3D | **As built:** new append-only-status table `SubscriptionChange` (durable change identity, settlement, anchor audit, carry), one-open-change partial unique index, CHECKs, transition trigger, and a narrow anchor-change exception in `billing_subscription_lifecycle_guard` (migration `20261128180000_subscription_switching`) |
 | 3E | `ScheduleStatus` + `PAUSED`; `pausedAt`, `pauseReason`; `requiresConfirmation` for overdue items; notification outbox rows (not sent) |
 | 3F | `RefundRequest` (requested → checked → approved/rejected → pending → completed/failed → reconciled; statutory flag with authoriser); `AccountDeletionRequest` (requested → billing cancel pending/confirmed → deliveries cancelled → obligations reconciled → anonymised → completed, with retry fields) |
 
@@ -151,14 +151,14 @@ stateDiagram-v2
 |---|---|---|
 | P3-1 | Statutory refund of a **used** pass: refund money with the card staying live (proposed), and who may authorise it | 3F (3A supports unused-pass refunds plus authorised statutory exceptions for unused passes beyond 14 days) |
 | P3-2 | Pass handling at account deletion: unused passes refunded automatically if within 14 days, otherwise forfeited unless statutory (proposed) | 3F |
-| P3-3 | Upgrade mid-period: prorated paid amount gives the new tier's allowance **minus already used in the period** (current `assignPlan` rule, proposed) | 3D |
-| P3-4 | Monthly ↔ annual switch: new billing anchor = switch date (Stripe resets the cycle on interval change), with the current slice not double-granted | 3D |
-| P3-5 | Corporate transitions (monthly → annual mid-year: annual grant = 1,000 − already allocated this year) | 3D / Phase 5 |
+| P3-3 | Upgrade mid-period: the new tier's allowance **minus membership usage already consumed in the same entitlement period** (passes and the welcome gift never count), applied only after verified settlement. **Free → paid:** Free sends used in the Free period containing the activation are deducted **once** from the first paid period (6 used → 44 of 50; premium sub-allowance untouched). | **[APPROVED] 27 Nov 2026**; implemented in 3D |
+| P3-4 | Monthly → annual: applied only after verified settlement; billing anchor reset to the **verified** new period start, old/new anchor recorded in the change and its audit event; usage of the replaced monthly period deducted from the first annual monthly allowance (no double grant). Annual → monthly: at the end of the paid year, anchor = verified renewal start. Same-interval changes keep the anchor. | **[APPROVED] 27 Nov 2026**; implemented in 3D |
+| P3-5 | Corporate transitions (monthly → annual mid-year: annual grant = 1,000 − already allocated this year) | **DEFERRED to Phase 5** (3D refuses Corporate switching in code and by a database CHECK) |
 | P3-6 | Free allowance anchor after suspension, cancellation or return to Free: the account's **original Free anniversary**; never reset; no duplicate Free allowance per period; consumed Free allowance reconciled; cycling cannot add Free credits; passes and welcome rules preserved. | **[APPROVED] 27 Nov 2026**; implemented in 3B |
 | P3-9 | Corporate monthly allocation: **fixed position within the subscription year**; no allocation for unpaid months; no mid-year cycle reset; no rollover; deterministic cumulative formula. | **[APPROVED] 27 Nov 2026** (as implemented in 3B) |
 | P3-10 | Scheduling horizon for Corporate and Unlimited: **temporary one-month horizon retained** (Plus keeps 12). Not approval of their final commercial scheduling benefit. | **[APPROVED as temporary] 27 Nov 2026**; final benefit still open before activation |
 | P3-11 | When an existing paid entitlement period becomes active again, restore **only its unused allowance** (total and premium sub-allowance), preserving the period identity, passes and history. A genuinely new paid period is granted exactly once. No expired historical allowances. | **[APPROVED] 27 Nov 2026**; implemented (3B bucket rule, 3C recovery paths) |
-| P3-12 (new, 3C) | An ACTIVE subscription past `paidThrough` with no verified renewal outcome keeps paid membership but gets **no allowance for the unpaid period** (approved 3B behaviour); reconciliation flags it after 48 h. Should Unlimited benefits pause after some window if no outcome ever arrives? | before Unlimited activation |
+| P3-12 | Fail closed: an ACTIVE subscription past `paidThrough` with no verified renewal outcome gives the customer **Free entitlements** (Free allowance on the original anniversary, no Unlimited, no paid allowance) until a verified outcome reconciles it; lifecycle state `RENEWAL_UNVERIFIED`, `reconciliationRequired`, scheduled deliveries `HOLD_PENDING_RENEWAL` (enforced in 3E); reconciliation flags it after 48 h. Delayed success restores the paid period (P3-11); delayed failure starts grace from the provider failure time. Switching is refused in this state. | **[APPROVED] 27 Nov 2026**; implemented in 3D |
 | P3-7 | Retention periods for financial and audit records after deletion (legal) | 3F, before production |
 | P3-8 | Notification channel for "deliveries paused" (email delivery is off; in-app notice proposed) | 3E |
 

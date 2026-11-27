@@ -46,8 +46,9 @@ type AccountRef = { id: string; planKey: string; periodAnchor: Date };
  * Time-based lifecycle rules are applied HERE, at read time, so they hold even if the lifecycle sweep has not run yet (Phase 3C):
  *  - GRACE is paid only while now < graceEndsAt (fixed 72 h); at the deadline the membership is Free (suspended) immediately;
  *  - ACTIVE with cancellation scheduled is paid only while now < paidThrough; at the boundary it is Free (expired);
- *  - ACTIVE past paidThrough without a verified renewal outcome stays paid but receives no allowance for the unpaid period
- *    (approved 3B behaviour); the lifecycle reconciliation flags it if the outcome is overdue.
+ *  - P3-12 (approved, fail-closed): ACTIVE past paidThrough WITHOUT a verified renewal outcome is NOT paid: Free entitlements apply
+ *    on the original anniversary until a verified outcome arrives (success → paid again; failure → grace from the provider's
+ *    original failure time). Nothing is fabricated; the lifecycle exposes RENEWAL_UNVERIFIED and flags it after 48 h.
  */
 export async function resolveMembership(tx: Tx, account: AccountRef, now: Date): Promise<Membership> {
   const rows = await tx.$queryRaw<{ id: string; planKey: string; interval: Interval; billingAnchor: Date; paidThrough: Date; state: "ACTIVE" | "GRACE"; graceEndsAt: Date | null; cancelAtPeriodEnd: boolean }[]>`
@@ -57,7 +58,7 @@ export async function resolveMembership(tx: Tx, account: AccountRef, now: Date):
        AND "billingAnchor" IS NOT NULL AND "paidThrough" IS NOT NULL
      LIMIT 1`;
   const s = rows[0];
-  const lapsed = s && ((s.state === "GRACE" && (!s.graceEndsAt || now >= s.graceEndsAt)) || (s.state === "ACTIVE" && s.cancelAtPeriodEnd && now >= s.paidThrough));
+  const lapsed = s && ((s.state === "GRACE" && (!s.graceEndsAt || now >= s.graceEndsAt)) || (s.state === "ACTIVE" && now >= s.paidThrough));
   if (s && !lapsed && (s.planKey === "plus" || s.planKey === "corporate" || s.planKey === "unlimited")) {
     return { source: "SUBSCRIPTION", planKey: s.planKey, interval: s.interval, subscriptionId: s.id, anchor: s.billingAnchor, paidThrough: s.paidThrough, state: s.state, graceEndsAt: s.graceEndsAt };
   }
@@ -180,6 +181,56 @@ export async function freeBucket(tx: Tx, account: AccountRef, now: Date): Promis
   return { unit: "TOTAL", source: "PLAN_PERIOD", baseKey, amount: ent.sendsTotal, validFrom: period.start, validTo: period.end, reason: baseKey, period };
 }
 
+export type Carry = { total: number; premium: number };
+
+/** P3-3 / P3-4: membership usage carried into ONE target period by applied subscription changes (deducted once from it). */
+export async function carryFor(tx: Tx, subscriptionId: string, periodStart: Date): Promise<Carry> {
+  const [row] = await tx.$queryRaw<{ total: bigint; premium: bigint }[]>`
+    SELECT COALESCE(SUM("carryTotal"), 0) AS total, COALESCE(SUM("carryPremium"), 0) AS premium FROM "SubscriptionChange"
+     WHERE "subscriptionId" = ${subscriptionId}::uuid AND status = 'APPLIED' AND "carryPeriodStart" = ${periodStart}`;
+  return { total: Number(row?.total ?? 0), premium: Number(row?.premium ?? 0) };
+}
+
+/** Planned grants for the period containing `at`, with the applicable carry deducted (never below zero). */
+export async function plannedWithCarry(tx: Tx, m: Extract<Membership, { source: "SUBSCRIPTION" }>, at: Date): Promise<PlannedGrant[]> {
+  const planned = plannedSubscriptionGrants(m, at);
+  if (!planned.length) return planned;
+  const c = await carryFor(tx, m.subscriptionId, planned[0].validFrom);
+  return planned.map((g) => ({ ...g, amount: Math.max(0, g.amount - (g.unit === "TOTAL" ? c.total : c.premium)) }));
+}
+
+/**
+ * Takes out of the balance every still-spendable subscription grant that no longer belongs to the account's CURRENT allowance
+ * buckets (another plan, an old period replaced by an interval change, another subscription). Compensating EXPIRE entries only.
+ * Only grants whose validity has started are touched: a grant for a later period is not spendable now and is never pre-expired.
+ */
+async function expireNonCurrentSubscriptionGrants(tx: Tx, accountId: string, now: Date, keepBases: string[], reason: string): Promise<number> {
+  return tx.$executeRaw`
+    WITH due AS (SELECT id, remaining FROM "CreditGrant"
+                  WHERE "accountId" = ${accountId}::uuid AND source = 'SUBSCRIPTION_PERIOD' AND remaining > 0 AND "validTo" > ${now} AND "validFrom" <= ${now}
+                    AND NOT (regexp_replace("grantKey", ':r[0-9]+$', '') = ANY(${keepBases}::text[])) FOR UPDATE),
+    upd AS (UPDATE "CreditGrant" g SET remaining = 0 FROM due WHERE g.id = due.id RETURNING g.id AS id, due.remaining AS gone)
+    INSERT INTO "LedgerEntry" ("accountId","grantId",kind,delta,reason) SELECT ${accountId}::uuid, id, 'EXPIRE', -gone, ${reason} FROM upd`;
+}
+
+/** Membership usage (RESERVE − RELEASE; EXPIRE is not usage) in the given allowance buckets. Pass redemptions never count. */
+export async function bucketsUsage(tx: Tx, accountId: string, buckets: PlannedGrant[], now: Date): Promise<Carry> {
+  let total = 0, premium = 0;
+  for (const b of buckets) {
+    const s = await bucketState(tx, accountId, b.grantKey, b.amount, now);
+    if (b.unit === "TOTAL") total += s.consumed; else premium += s.consumed;
+  }
+  return { total, premium };
+}
+
+/** Free sends consumed in the account's Free period (original anniversary) containing `at` (P3-3 activation carry). */
+export async function freeUsageAt(tx: Tx, accountId: string, at: Date, now: Date): Promise<number> {
+  const [acc] = await tx.$queryRaw<{ periodAnchor: Date }[]>`SELECT "periodAnchor" FROM "CreditAccount" WHERE id = ${accountId}::uuid`;
+  const ent = await loadEntitlements(tx, "free");
+  const period = periodFor(acc.periodAnchor, at, ent.periodMonths);
+  return (await bucketState(tx, accountId, `period:free:${period.start.toISOString()}:TOTAL`, ent.sendsTotal, now)).consumed;
+}
+
 export type AllocationResult = { membership: Membership; period: AllowancePeriod | Period; created: number };
 
 /**
@@ -191,13 +242,16 @@ export async function ensureAllowances(tx: Tx, account: AccountRef, now: Date): 
   const membership = await resolveMembership(tx, account, now);
   if (membership.source === "SUBSCRIPTION") {
     await expireOtherMembershipGrants(tx, account.id, now, "PLAN_PERIOD", "paid membership active");
-    const planned = plannedSubscriptionGrants(membership, now);
+    const planned = await plannedWithCarry(tx, membership, now);
+    const graceLast = membership.state === "GRACE" && membership.graceEndsAt && now >= membership.paidThrough
+      ? await plannedWithCarry(tx, membership, new Date(membership.paidThrough.getTime() - 1)) : [];
+    await expireNonCurrentSubscriptionGrants(tx, account.id, now, [...planned, ...graceLast].map((g) => g.grantKey), "not part of the current membership allowance");
     let created = await ensureBuckets(tx, account.id, planned.map((g) => ({ unit: g.unit, source: "SUBSCRIPTION_PERIOD" as const, baseKey: g.grantKey, amount: g.amount, validFrom: g.validFrom, validTo: g.validTo, reason: `${g.rule} ${g.validFrom.toISOString().slice(0, 10)}` })), now);
     // Grace (approved Option A): the UNUSED part of the last PAID period stays spendable until the fixed grace deadline. It is the
     // same bucket (no duplicated balance): a reconciliation grant "<last period key>:r<n>" for exactly the unconsumed amount, valid
     // until graceEndsAt. Nothing is granted for the unpaid period itself.
-    if (membership.state === "GRACE" && membership.graceEndsAt && now >= membership.paidThrough) {
-      const last = plannedSubscriptionGrants(membership, new Date(membership.paidThrough.getTime() - 1));
+    if (graceLast.length) {
+      const last = graceLast;
       created += await ensureBuckets(tx, account.id, last.map((g) => ({ unit: g.unit, source: "SUBSCRIPTION_PERIOD" as const, baseKey: g.grantKey, amount: g.amount, validFrom: g.validFrom, validTo: membership.graceEndsAt!, reason: "grace: unused allowance of the last paid period" })), now);
     }
     return { membership, period: subscriptionPeriod(membership, now), created };

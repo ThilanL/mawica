@@ -147,9 +147,12 @@ describe("Plus membership", () => {
     expect(subGrants.every((g) => (g.unit === "TOTAL" ? g.amount === 50 : g.amount === 5))).toBe(true);
     // At no point was more than one month's allowance granted ahead.
     expect(subGrants.filter((g) => g.validFrom <= T0).reduce((a, g) => a + g.amount, 0)).toBe(55);
-    // Month 13 is beyond the paid year: nothing is allocated (renewal not yet paid).
-    await expect(reserve(acc.id, new Date(atMonth(T0, 12).getTime() + 1000))).rejects.toBeInstanceOf(InsufficientCreditsError);
+    // Month 13 is beyond the paid year and no renewal outcome is verified: no paid allowance is allocated. P3-12 (Phase 3D,
+    // owner-approved fail-closed policy): the customer has FREE entitlements until the renewal is reconciled.
+    const m13 = new Date(atMonth(T0, 12).getTime() + 1000);
+    await reserve(acc.id, m13);
     expect((await grantsOf(acc.id)).filter((g) => g.source === "SUBSCRIPTION_PERIOD")).toHaveLength(24);
+    expect((await snap(acc.id, m13)).membership).toMatchObject({ plan: "free", paid: false });
     expect(subGrants.map((g) => g.grantKey)).toContain(`sub:${sub.id}:plus-m:${T0.toISOString()}:TOTAL`);
   });
 });
@@ -177,8 +180,11 @@ describe("Corporate membership (allocation mathematics only; not purchasable)", 
     await subscribe(acc.id, "corporate", "MONTH", T0, atMonth(T0, 1));
     await reserve(acc.id, T0);
     expect((await grantsOf(acc.id)).filter((x) => x.source === "SUBSCRIPTION_PERIOD").reduce((a, x) => a + x.amount, 0)).toBe(83 + 8);
-    await expect(reserve(acc.id, new Date(atMonth(T0, 1).getTime() + 1000))).rejects.toBeInstanceOf(InsufficientCreditsError); // month 2 not paid
-    expect((await snap(acc.id, new Date(atMonth(T0, 1).getTime() + 1000))).period.covered).toBe(false);
+    // Month 2 not paid (no verified outcome): no Corporate allowance; P3-12 (Phase 3D): Free entitlements meanwhile.
+    const m2 = new Date(atMonth(T0, 1).getTime() + 1000);
+    await reserve(acc.id, m2);
+    expect((await grantsOf(acc.id)).filter((x) => x.source === "SUBSCRIPTION_PERIOD").reduce((a, x) => a + x.amount, 0)).toBe(83 + 8);
+    expect((await snap(acc.id, m2)).membership).toMatchObject({ plan: "free", paid: false });
   });
   it("annual: 1,000 total incl. 100 premium for the paid subscription year; premium counts against both", async () => {
     const { acc } = await mkAccount();

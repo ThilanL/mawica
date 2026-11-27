@@ -657,6 +657,7 @@ model BillingSubscription {
   updatedAt            DateTime                @updatedAt @db.Timestamptz(3)
   payments             BillingPayment[]
   lifecycleEvents      SubscriptionLifecycleEvent[]
+  changes              SubscriptionChange[]
 
   @@index([accountId, entitlementState])
   @@index([customerId])
@@ -856,6 +857,13 @@ enum SubscriptionLifecycleKind {
   ENDED
   /// A fact that could not change state (older coverage, already-paid invoice, unknown cycle).
   STALE_IGNORED
+  /// Phase 3D: subscription switching (see SubscriptionChange).
+  CHANGE_REQUESTED
+  CHANGE_SCHEDULED
+  CHANGE_APPLIED
+  CHANGE_FAILED
+  CHANGE_CANCELLED
+  CHANGE_SUPERSEDED
 }
 
 /// Append-only (trigger). `dedupeKey` makes every fact and every worker transition idempotent per subscription.
@@ -905,4 +913,76 @@ model NotificationIntent {
   sentAt     DateTime?              @db.Timestamptz(3)
 
   @@index([accountId, createdAt])
+}
+
+// ============================ Subscription switching (Stripe Phase 3D) ============================
+// One row per requested membership change on the ONE subscription record. Holds the durable transition identity, its lifecycle,
+// the verified settlement reference (never card data) and the P3-3/P3-4 allowance carry that the allocator applies to exactly one
+// entitlement period. The lifecycle audit (SubscriptionLifecycleEvent) records every step.
+
+enum SubscriptionChangeKind {
+  /// Free → paid: the first verified payment of a new subscription (records the Free usage carried into its first period).
+  ACTIVATION
+  /// Same interval, higher tier (Plus → Unlimited): immediate after verified settlement, anchor kept.
+  UPGRADE
+  /// Same interval, lower tier (Unlimited → Plus): at the next renewal.
+  DOWNGRADE
+  /// Same tier, monthly → annual (immediate after settlement, new anchor) or annual → monthly (at the end of the paid term).
+  INTERVAL_CHANGE
+  /// Paid → Free: through a verified cancellation at the end of the paid period.
+  TO_FREE
+}
+
+enum SubscriptionChangeStatus {
+  REQUESTED
+  AWAITING_SETTLEMENT
+  SCHEDULED
+  APPLIED
+  FAILED
+  CANCELLED
+  SUPERSEDED
+}
+
+enum SettlementKind {
+  CHARGE
+  CREDIT
+  ZERO
+}
+
+model SubscriptionChange {
+  id                    String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  subscriptionId        String                   @db.Uuid
+  subscription          BillingSubscription      @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  accountId             String                   @db.Uuid
+  kind                  SubscriptionChangeKind
+  status                SubscriptionChangeStatus @default(REQUESTED)
+  /// Caller idempotency key (one change per key per subscription).
+  requestKey            String                   @db.VarChar(80)
+  fromPlan              String                   @db.VarChar(40)
+  fromInterval          BillingInterval
+  toPlan                String                   @db.VarChar(40)
+  toInterval            BillingInterval
+  /// IMMEDIATE (after verified settlement) or AT_RENEWAL (at effectiveAt = the paid-through boundary).
+  effectiveMode         String                   @db.VarChar(12)
+  effectiveAt           DateTime?                @db.Timestamptz(3)
+  /// Verified settlement (provider-authoritative, integer minor units, AUD only). No card data.
+  settlementFactId      String?                  @db.VarChar(150)
+  settlementInvoiceRef  String?                  @db.VarChar(255)
+  settlementKind        SettlementKind?
+  settlementAmountMinor Int?
+  settlementCurrency    String?                  @db.Char(3)
+  anchorBefore          DateTime?                @db.Timestamptz(3)
+  anchorAfter           DateTime?                @db.Timestamptz(3)
+  /// P3-3 / P3-4: membership usage carried into the target period (deducted from its allowance once).
+  carryTotal            Int                      @default(0)
+  carryPremium          Int                      @default(0)
+  carryPeriodStart      DateTime?                @db.Timestamptz(3)
+  failureReason         String?                  @db.VarChar(60)
+  appliedAt             DateTime?                @db.Timestamptz(3)
+  createdAt             DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime                 @updatedAt @db.Timestamptz(3)
+
+  @@unique([subscriptionId, requestKey])
+  @@index([accountId, createdAt])
+  @@index([subscriptionId, status])
 }
