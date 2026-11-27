@@ -1,0 +1,165 @@
+# Mawica: Stripe Phase 3, wallet, membership and entitlement architecture (plan)
+
+| | |
+|---|---|
+| Date | 27 November 2026 |
+| Baseline | `main` at `6a62b9f` (PR #28 merged; Stripe E1 foundation `c7a92e1`); 648/648 tests |
+| Branch | `feature/stripe-phase-3-entitlements` (from `main` after a fast-forward to `origin/main`; no upstream) |
+| Authorised | Phase 3 **local** entitlement development and isolated local testing. **E1 is the only Stripe gate. E2 is NOT authorised.** |
+| Not authorised | Stripe products, prices, Checkout Sessions, subscriptions, payments, refunds, Dashboard changes, new write keys, live handlers wired to grants, purchasing, promo codes, trials, Azure, staging/production DBs, admin merges, unrelated fixes, commits/pushes without approval |
+| Sequencing | 3A → 3B → 3C → 3D → 3E → 3F → 3G, **one approved subphase at a time**. This document covers the whole plan; only 3A is implemented now. |
+
+---
+
+## 1. Approved business decisions (added to the decision register)
+
+All items below are **[APPROVED]** by the owner on 27 Nov 2026 and extend `STRIPE-PHASE-1B-DECISIONS.md` §0.
+
+| Area | Decision |
+|---|---|
+| Refunds | Unused purchased premium passes: voluntary refund within **14 days of purchase**. Used passes: no automatic change-of-mind refund. Duplicate payments reconciled and refunded. Technical failures: restore the entitlement or refund, as appropriate. **Australian Consumer Law and statutory rights always prevail**; the 14-day window never restricts statutory remedies. Subscription refunds are assessed under policy and consumer law. |
+| Trials | No paid trials at launch. Free membership is the trial experience. No trial subscriptions. |
+| Promotional codes | Future feature; disabled at launch; no redemption or Stripe promo codes in Phase 3. |
+| Switching | Upgrades take effect immediately **after verified settlement** of the prorated amount. Downgrades take effect at the next renewal. Cancellation keeps paid benefits to the end of the paid period (except immediate deletion or another approved policy). No duplicate grants on tier changes; cycling must not create unearned credits. |
+| Account deletion | Allowed even with an active subscription.<br>**Billing:** cancel future billing; confirm the cancellation before irreversible deletion; prevent further scheduled charges.<br>**Deliveries:** cancel pending scheduled deliveries.<br>**Data:** keep only records needed for legal, financial, security and dispute purposes, and no unnecessary personal data.<br>**To document:** how unused passes and pending refunds are handled.<br>**Failure:** if billing cancellation fails, keep a recoverable deletion-pending state and retry safely. |
+| Scheduled cards | **Pause ALL scheduled deliveries** (regular, premium, 3D, AR) while a paid membership is suspended. Purchased passes and Free allowances do not bypass the pause.<br>**Preserve:** schedules, recipients and configuration.<br>**Notify** the customer.<br>**Paused deliveries** consume nothing.<br>**After recovery:** never auto-send overdue cards without explicit customer confirmation; future-dated schedules may resume after validation.<br>**No duplicate deliveries.** |
+| Pricing | Unchanged; the single source stays `src/modules/billing/catalogue.ts` (Free 10/month + welcome; Plus $10/$60, 50 incl. 5 premium monthly, annual gets monthly allocations; Corporate $20/$120, 1,000 incl. 100 yearly, cumulative 83/84 & 8/9; Unlimited $30/$180 explicit; Event $60/500; premium card $2.99). |
+
+---
+
+## 2. Existing architecture findings (read-only review)
+
+| Area | Finding | Consequence for Phase 3 |
+|---|---|---|
+| Wallet ledger | `CreditGrant.remaining` is changed only by conditional decrements on `FOR UPDATE` rows, protected by `CHECK (0 ≤ remaining ≤ amount)`. `LedgerEntry` is append-only (a trigger blocks UPDATE, DELETE and TRUNCATE), and `ledger_delta_by_kind` ties the delta sign to the kind. `reconcile()` proves `remaining = Σ delta`. | Reuse as-is. Passes become grants in this same ledger; refund holds and releases are new ledger kinds with signed deltas; nothing is rewritten. |
+| Grant idempotency | `@@unique([accountId, grantKey])` plus `grantCredit()` ON CONFLICT DO NOTHING | Pass grants are keyed `purchase:<orderId>:<n>`, so duplicate webhooks or retries are no-ops. |
+| Engine entry points | **Every** credit consumer goes through `reserveCredits` (publish `src/modules/wallet/publish.ts`, scheduling `src/modules/scheduling/service.ts:132`) and `settleReservation` (publish commit, scheduling cancel `:208`, delivery worker commit and release `src/modules/delivery/queue.ts:91/112/134`). | Pass redemption, holds, releases and commits are implemented once, in the engine, and every path inherits them. |
+| Premium rule today | A premium send = 1 TOTAL + 1 PREMIUM (period PREMIUM or the welcome gift), spent TOTAL → PREMIUM in a fixed order. With no TOTAL, the welcome gift is untouched (`InsufficientCreditsError("TOTAL")`). | Kept exactly as the allowance path. A pass path is added only when that path cannot be satisfied (approved: allowances first). |
+| Reservations | `CreditReservation` HELD → COMMITTED \| RELEASED (trigger); release restores only while the original grant is valid. | Passes never expire (`validTo` NULL), so a released held pass is always restored. |
+| Periods | `periodFor(anchor, now, months)` is pure UTC, clamps to month end and never drifts; Free is anchored on `CreditAccount.periodAnchor`; grants are lazy and idempotent. | 3B reuses `periodFor` with a subscription anchor (`BillingSubscription.billingAnchor`). |
+| Plans | `assignPlan` expires current-period PLAN_PERIOD grants and grants the new allowance **minus what was consumed this period**, so cycling cannot create credits. Only Free and Plus rows exist; `loadEntitlements` refuses unlimited and EVENT periods. | 3B/3D build on it; Corporate and Unlimited rows and unlimited support come in 3B. |
+| E1 billing tables | `BillingCustomer`, `BillingSubscription` (lifecycle fields already present: `entitlementState`, `paidThrough`, `graceEndsAt`, `graceInvoiceId`, pending change), `BillingOrder` (one-time orders, idempotency, intent fields), `BillingPayment`, `StripeEvent`; all `livemode = false` by CHECK. | Reused. `BillingOrder` is the purchase reference for passes. No second payment table. |
+| Scheduling and delivery | `ScheduledDelivery` with lease and fencing tokens; the worker claims due rows with SKIP LOCKED and commits the reservation in the same transaction as publishing. | 3E adds a suspension check **inside** the claim/publish transaction (not only at scheduling time) and a PAUSED path. |
+| Account deletion | Not implemented (`docs/release-gates.md` C); `releaseAllHeld` exists; `CreditAccount.userId` is SetNull. | 3F designs the deletion lifecycle with simulated billing adapters. |
+| Card tiers | Explicit server registry; six launch cards STANDARD, Lumi's Wish PREMIUM; golden tests exist (E1). | Preserved; re-asserted in every subphase. |
+
+---
+
+## 3. Proposed services (all server-only, `src/modules/wallet` / `src/modules/billing`)
+
+| Service | Subphase | Responsibility |
+|---|---|---|
+| `wallet/passes.ts` | 3A | Premium pass purchase grant, earmark (card-specific reservation) and release, refund hold / complete / fail, redemption reversal, authorised admin correction, refund eligibility, pass reconciliation |
+| `wallet/engine.ts` (extended) | 3A | Premium redemption order: earmarked pass for its card → allowance (TOTAL + PREMIUM) → general pass. Pass status kept in step with reserve, commit and release. |
+| `billing/entitlements.ts` (resolver) | 3B | One server-side answer: effective membership, lifecycle state, period, regular/premium allowance, passes, welcome, unlimited, grace, suspension, scheduled-delivery eligibility |
+| `billing/allocation.ts` (extended) | 3B | Subscription-anchored monthly slices (Plus monthly and annual), Corporate annual and cumulative monthly, reproducible keys |
+| `billing/lifecycle.ts` | 3C | State machine driven by **simulated verified** payment events: activation, renewal, grace (fixed 72 h), suspension, recovery, cancellation |
+| `billing/switching.ts` | 3D | Upgrade after simulated settlement, downgrade at renewal, interval changes, transition history |
+| `delivery` eligibility hook | 3E | Suspension check at claim/publish time; PAUSED schedules; overdue confirmation; notification events (not sent) |
+| `billing/refunds.ts`, `account/deletion.ts` | 3F | Refund request lifecycle (eligibility, statutory override, pending, completed/failed, reconciled); deletion lifecycle with simulated billing adapter and retryable deletion-pending |
+
+## 4. Proposed schema changes (additive; per subphase)
+
+| Subphase | Change |
+|---|---|
+| **3A** | `GrantUnit` + `PREMIUM_PASS`; `LedgerKind` + `REFUND_HOLD` (Δ < 0), `REFUND_RELEASE` (Δ > 0), with the delta CHECK extended for the two new kinds only. New `PremiumPass` (one row per purchased pass: purchase reference, status, earmark, current hold, refund timestamps; transition trigger). New append-only `PremiumPassEvent` (audit trail with actor and evidence; trigger blocks UPDATE and DELETE). |
+| 3B | `Plan` rows `corporate`, `unlimited` (non-purchasable); unlimited entitlement keys; `GrantSource` + `SUBSCRIPTION_PERIOD`, `ORG_ALLOCATION`; `CreditReservation.entitlement` (`ALLOWANCE` \| `PASS` \| `UNLIMITED`) if needed for Unlimited sends |
+| 3C | `BillingSubscription.entitlementState` gains `CANCEL_SCHEDULED` / `CANCELLED` mapping (or a single documented mapping onto existing values); `MembershipTransition` audit table (append-only) |
+| 3D | Transition history reuses `MembershipTransition`; pending change fields already exist on `BillingSubscription` |
+| 3E | `ScheduleStatus` + `PAUSED`; `pausedAt`, `pauseReason`; `requiresConfirmation` for overdue items; notification outbox rows (not sent) |
+| 3F | `RefundRequest` (requested → checked → approved/rejected → pending → completed/failed → reconciled; statutory flag with authoriser); `AccountDeletionRequest` (requested → billing cancel pending/confirmed → deliveries cancelled → obligations reconciled → anonymised → completed, with retry fields) |
+
+All migrations are additive. Migration and dry-run validation happen only on isolated local databases. The admin-branch migrations (21–22 Nov) are re-checked in both orders at each checkpoint.
+
+## 5. State-transition diagrams
+
+### 5.1 Premium pass (3A)
+```mermaid
+stateDiagram-v2
+  [*] --> AVAILABLE: purchase grant (GRANT +1)\n[earmarked for its card 7 days if card-specific]
+  AVAILABLE --> HELD: redemption reserve (RESERVE −1)
+  HELD --> AVAILABLE: release, e.g. schedule cancelled / delivery dead-letter (RELEASE +1)
+  HELD --> REDEEMED: commit when the card publishes (COMMIT 0)
+  REDEEMED --> AVAILABLE: authorised redemption reversal after eligible delivery failure (REFUND +1)
+  AVAILABLE --> REFUND_PENDING: refund approved & submitted (REFUND_HOLD −1)
+  REFUND_PENDING --> AVAILABLE: refund failed: entitlement restored (REFUND_RELEASE +1)
+  REFUND_PENDING --> REFUNDED: refund completed (no balance change)
+  REFUNDED --> [*]
+```
+Earmark (card-specific reservation) is orthogonal: `AVAILABLE` + `intentRef` until `intentExpiresAt` (7 days) or an explicit release; it never changes the balance.
+
+### 5.2 Membership lifecycle (3C/3D, design)
+```mermaid
+stateDiagram-v2
+  [*] --> FREE
+  FREE --> PENDING_ACTIVATION: checkout started (simulated)
+  PENDING_ACTIVATION --> FREE: initial payment failed / expired (no paid benefit)
+  PENDING_ACTIVATION --> ACTIVE: first verified payment
+  ACTIVE --> ACTIVE: verified renewal (new period allocation)
+  ACTIVE --> GRACE: renewal failed (deadline = first failure + 72 h, fixed)
+  GRACE --> GRACE: further failures (no extension)
+  GRACE --> ACTIVE: verified payment ≤ 72 h
+  GRACE --> SUSPENDED: deadline passed → Free entitlements, all schedules paused
+  SUSPENDED --> ACTIVE: verified payment later → restore, revalidate schedules, overdue needs confirmation
+  ACTIVE --> CANCEL_SCHEDULED: cancel at period end
+  CANCEL_SCHEDULED --> ACTIVE: resumed before period end
+  CANCEL_SCHEDULED --> CANCELLED: period ends → FREE
+  SUSPENDED --> CANCELLED: billing gives up → FREE
+  CANCELLED --> FREE
+  FREE --> DELETION_PENDING: deletion requested
+  ACTIVE --> DELETION_PENDING: deletion requested (billing cancellation pending)
+  DELETION_PENDING --> DELETION_PENDING: billing cancellation failed → retry
+  DELETION_PENDING --> DELETED: billing confirmed, deliveries cancelled, obligations reconciled, data anonymised
+```
+One representation: `BillingSubscription.entitlementState` is the authority for paid state, and the membership shown to the customer is derived by the 3B resolver. No duplicate flags.
+
+### 5.3 Scheduled delivery under suspension (3E, design)
+```mermaid
+stateDiagram-v2
+  SCHEDULED --> PROCESSING: worker claim (re-checks membership in the same transaction)
+  SCHEDULED --> PAUSED: membership suspended (at claim time or by a sweep)
+  PAUSED --> SCHEDULED: recovery & still future-dated (revalidated)
+  PAUSED --> AWAITING_CONFIRMATION: recovery & overdue
+  AWAITING_CONFIRMATION --> SCHEDULED: customer confirms
+  AWAITING_CONFIRMATION --> CANCELLED: customer cancels (credit released)
+  PROCESSING --> PUBLISHED
+```
+
+## 6. Dependencies between subphases
+- **3A** stands alone: ledger + engine + passes. Needed by 3F (pass refunds) and by the 3B resolver (pass counts).
+- **3B** needs 3A (pass counts) and the E1 `BillingSubscription` fields; it is the prerequisite for 3C–3E.
+- **3C** needs 3B; it drives 3E (suspension) and 3D (renewal and switch points).
+- **3D** needs 3B + 3C.
+- **3E** needs 3C (suspension state) and the 3B resolver.
+- **3F** needs 3A (pass refunds), 3C (cancellation), 3E (delivery cancellation).
+- **3G** integrates everything.
+- **E2 dependency:** none of 3A–3G needs real Stripe objects; all payment inputs are simulated, verified events in tests. Wiring webhook handlers to grants and actual refunds or cancellations remains E2/E3 work.
+
+## 7. Risks
+| Risk | Mitigation |
+|---|---|
+| Changing the premium spend path could alter existing Free/Plus behaviour | The allowance path is unchanged and tried first; passes are a fallback only when they exist; existing wallet and welcome tests must pass unchanged; new golden tests |
+| Ledger CHECK change | Only two kinds are added; existing kinds keep identical rules; verified against existing data in the dry run |
+| Refund vs redemption races | Both take the same grant row lock (`FOR UPDATE`) and use conditional transitions; 50-way concurrency tests |
+| Earmark expiry without a job | Computed from `intentExpiresAt` at read and spend time; deterministic with a controlled clock |
+| Pass status drifting from ledger balance | Engine updates both in one transaction; `reconcilePasses()` invariant check + tests |
+| Admin migration ordering | Both-order check repeated at each checkpoint |
+
+## 8. Outstanding business decisions (before the relevant subphase)
+| # | Decision | Needed by |
+|---|---|---|
+| P3-1 | Statutory refund of a **used** pass: refund money with the card staying live (proposed), and who may authorise it | 3F (3A supports unused-pass refunds plus authorised statutory exceptions for unused passes beyond 14 days) |
+| P3-2 | Pass handling at account deletion: unused passes refunded automatically if within 14 days, otherwise forfeited unless statutory (proposed) | 3F |
+| P3-3 | Upgrade mid-period: prorated paid amount gives the new tier's allowance **minus already used in the period** (current `assignPlan` rule, proposed) | 3D |
+| P3-4 | Monthly ↔ annual switch: new billing anchor = switch date (Stripe resets the cycle on interval change), with the current slice not double-granted | 3D |
+| P3-5 | Corporate transitions (monthly → annual mid-year: annual grant = 1,000 − already allocated this year) | 3D / Phase 5 |
+| P3-6 | Free allowance anchor after suspension: the account's original Free anniversary (proposed) | 3C |
+| P3-7 | Retention periods for financial and audit records after deletion (legal) | 3F, before production |
+| P3-8 | Notification channel for "deliveries paused" (email delivery is off; in-app notice proposed) | 3E |
+
+## 9. Test strategy
+- **Controlled clocks:** every service takes `now`; there are no real waits.
+- **Isolated database:** `mawica_test_e1_20261127` (local cluster 127.0.0.1:5433), with migrations applied there and in the scratch dry-run database only. `mawica_test` is untouched.
+- **Every checkpoint:** full suite (648 baseline + new), TypeScript, ESLint, Prisma validate, migrate diff, migration dry run, production build, secret and bundle scan, admin-migration both-order check.
+- **Concurrency:** Promise.all with 20–50 parallel operations against the real database, plus `reconcile()` / `reconcilePasses()` zero drift.
+- **Golden tests:** six launch cards free, Lumi's Wish premium, welcome gift unchanged, gates off, no UI imports of billing code.

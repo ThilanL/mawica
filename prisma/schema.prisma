@@ -228,6 +228,8 @@ enum EntitlementPeriod {
 enum GrantUnit {
   TOTAL
   PREMIUM
+  /// One purchased premium card send (AUD $2.99). Self-contained: no TOTAL credit needed. Always amount 1, source PURCHASE, never expires.
+  PREMIUM_PASS
 }
 
 enum GrantSource {
@@ -245,6 +247,10 @@ enum LedgerKind {
   EXPIRE
   REFUND
   ADJUST
+  /// Premium pass refund in progress: the pass is taken out of the spendable balance (delta < 0) so it cannot be redeemed meanwhile.
+  REFUND_HOLD
+  /// The refund failed or was withdrawn: the held pass is returned to the customer (delta > 0).
+  REFUND_RELEASE
 }
 
 enum ReservationStatus {
@@ -294,6 +300,7 @@ model CreditAccount {
   billingSubscriptions BillingSubscription[]
   billingOrders        BillingOrder[]
   billingPayments      BillingPayment[]
+  premiumPasses        PremiumPass[]
 }
 
 model CreditGrant {
@@ -312,6 +319,7 @@ model CreditGrant {
   validTo   DateTime?     @db.Timestamptz(3)
   createdAt DateTime      @default(now()) @db.Timestamptz(3)
   ledger    LedgerEntry[]
+  premiumPass PremiumPass?
 
   @@unique([accountId, grantKey])
   @@index([accountId, unit, validTo])
@@ -333,6 +341,7 @@ model CreditReservation {
   settledAt      DateTime?         @db.Timestamptz(3)
   ledger         LedgerEntry[]
   scheduledDelivery ScheduledDelivery?
+  premiumPasses  PremiumPass[]
 
   @@unique([accountId, idempotencyKey])
   @@index([accountId, createdAt])
@@ -670,6 +679,7 @@ model BillingOrder {
   createdAt               DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt               DateTime           @updatedAt @db.Timestamptz(3)
   payments                BillingPayment[]
+  premiumPasses           PremiumPass[]
 
   @@unique([accountId, idempotencyKey])
   @@index([accountId, createdAt])
@@ -723,4 +733,93 @@ model StripeEvent {
 
   @@index([status, receivedAt])
   @@index([objectId, stripeCreatedAt])
+}
+
+// ============================ Premium passes (Stripe Phase 3A) ============================
+// A purchased premium pass IS a CreditGrant (unit PREMIUM_PASS, amount 1, source PURCHASE, grantKey "purchase:<order id>:<n>") in
+// the existing append-only ledger: its balance lives in CreditGrant.remaining and every change is a LedgerEntry. PremiumPass adds
+// the purchase reference, lifecycle status, card-specific earmark and refund timestamps; PremiumPassEvent is the append-only audit
+// trail (actor + reason + evidence). No second wallet: nothing here holds a balance.
+
+enum PremiumPassStatus {
+  /// Spendable (CreditGrant.remaining = 1). May be earmarked for one card (intentRef) until intentExpiresAt.
+  AVAILABLE
+  /// Reserved by a pending send (scheduled card or in-flight publish): remaining = 0, reservationId set.
+  HELD
+  /// Spent on a published card: remaining = 0, reservationId = the committed reservation.
+  REDEEMED
+  /// A refund was approved and is being processed: remaining = 0 (REFUND_HOLD), cannot be redeemed.
+  REFUND_PENDING
+  /// Money returned. Terminal.
+  REFUNDED
+}
+
+enum PremiumPassEventKind {
+  PURCHASED
+  EARMARK_RELEASED
+  HELD
+  RELEASED
+  REDEEMED
+  REDEMPTION_REVERSED
+  REFUND_PENDING
+  REFUND_FAILED
+  REFUNDED
+  ADJUSTED
+}
+
+enum AuditActorType {
+  SYSTEM
+  CUSTOMER
+  STAFF
+}
+
+model PremiumPass {
+  id              String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId       String             @db.Uuid
+  account         CreditAccount      @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  /// The ledger grant that carries this pass's balance (exactly one pass per grant).
+  grantId         String             @unique @db.Uuid
+  grant           CreditGrant        @relation(fields: [grantId], references: [id], onDelete: Restrict)
+  /// The verified purchase (E1 BillingOrder). Immutable.
+  orderId         String             @db.Uuid
+  order           BillingOrder       @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  /// 1..quantity within the order.
+  ordinal         Int
+  status          PremiumPassStatus  @default(AVAILABLE)
+  /// Card-specific purchase: sha256 of (account id, publish Idempotency-Key). Honoured until intentExpiresAt (purchase + 7 days).
+  intentRef       String?            @db.VarChar(64)
+  intentExpiresAt DateTime?          @db.Timestamptz(3)
+  /// The reservation holding (HELD) or that redeemed (REDEEMED) this pass.
+  reservationId   String?            @db.Uuid
+  reservation     CreditReservation? @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  purchasedAt     DateTime           @db.Timestamptz(3)
+  redeemedAt      DateTime?          @db.Timestamptz(3)
+  refundPendingAt DateTime?          @db.Timestamptz(3)
+  refundedAt      DateTime?          @db.Timestamptz(3)
+  createdAt       DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime           @updatedAt @db.Timestamptz(3)
+  events          PremiumPassEvent[]
+
+  @@unique([orderId, ordinal])
+  @@index([accountId, status])
+  @@index([accountId, intentRef])
+}
+
+/// Append-only (database trigger). One row per pass state change or audited operation.
+model PremiumPassEvent {
+  id            BigInt               @id @default(autoincrement())
+  passId        String               @db.Uuid
+  pass          PremiumPass          @relation(fields: [passId], references: [id], onDelete: Restrict)
+  kind          PremiumPassEventKind
+  actorType     AuditActorType
+  /// Staff principal id, user id or system component name. Never an email.
+  actorId       String?              @db.VarChar(80)
+  reason        String?              @db.VarChar(120)
+  /// Reference to supporting evidence (refund id, delivery attempt, ticket). Never personal data.
+  evidenceRef   String?              @db.VarChar(120)
+  ledgerEntryId BigInt?
+  reservationId String?              @db.Uuid
+  createdAt     DateTime             @default(now()) @db.Timestamptz(3)
+
+  @@index([passId, createdAt])
 }

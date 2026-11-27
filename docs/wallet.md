@@ -36,6 +36,12 @@ Local only: nothing is deployed, there are no payments. Publishing a new card (s
 ## Privacy and retention (decisions still needed; not legal advice)
 The tombstone is a keyed hash of an email address kept indefinitely so a gift cannot be re-claimed. Whether that is acceptable, how long to keep it, how to disclose it in the privacy policy, and whether to also bind it to a stronger identifier are **unresolved** and need legal review before launch. Known gap: aliases (`name+tag@`, dotted Gmail) and brand-new addresses get a new gift. Ledger and audit retention periods are also undecided.
 
+## Premium passes (Stripe Phase 3A)
+A purchased premium pass (AUD $2.99) is one `CreditGrant` with unit `PREMIUM_PASS` (amount 1, source `PURCHASE`, never expires, grantKey `purchase:<order>:<n>`) in this same append-only ledger, plus a `PremiumPass` lifecycle row (`AVAILABLE → HELD → REDEEMED`, `AVAILABLE → REFUND_PENDING → REFUNDED | AVAILABLE`, `REDEEMED → AVAILABLE` on an authorised reversal) and an append-only `PremiumPassEvent` audit trail. Service: `src/modules/wallet/passes.ts`; redemption is in `engine.ts`.
+- **Premium send order:** (1) a pass bought for this card (earmark = sha256 of account + Idempotency-Key, 7 days); (2) the allowance (1 TOTAL + 1 PREMIUM, welcome gift included): unchanged; (3) a general pass alone, with no TOTAL needed. Standard sends never use passes.
+- **Refunds:** voluntary within 14 days of purchase for unused passes; authorised statutory remedies are not limited by the window. `REFUND_HOLD` (−1) takes the pass out of the balance while a refund is pending, and `REFUND_RELEASE` (+1) restores it if the refund fails. A refund and a redemption of the same pass can never both succeed (same row locks, conditional transitions).
+- **Never wired to a route or payment** in Phase 3A (all payment gates off; E2 not authorised). Plan and report: `STRIPE-PHASE-3-ENTITLEMENTS-PLAN.md`, `STRIPE-PHASE-3A-PREMIUM-PASSES-REPORT.md`.
+
 ## Known limits
 - The monthly allowance and premium credits apply to every new publish and schedule; guests cannot bypass them via the HTTP API.
 - `assignPlan` is an interim mechanism: the full upgrade/downgrade/refund policy belongs to the payments phase (credits reserved by an expired old-plan grant are not restored on cancel).

@@ -11,8 +11,11 @@ PGBIN="${PGBIN:-/opt/homebrew/opt/postgresql@17/bin}"
 set -a; . ./.env.local; set +a
 guard() { case "$1" in *"@127.0.0.1:5433/$2"\?*|*"@127.0.0.1:5433/$2") ;; *) echo "REFUSING: $2 must be on 127.0.0.1:5433"; exit 1;; esac; }
 guard "$SHADOW_DATABASE_URL" mawica_dev_shadow
-guard "$TEST_DATABASE_URL" mawica_test
-SCRATCH="${SHADOW_DATABASE_URL%%\?*}"; SOURCE="${TEST_DATABASE_URL%%\?*}"
+# Data source: TEST_DATABASE_URL (mawica_test) by default. DRYRUN_SOURCE_URL may name another isolated test database on the same cluster
+# (mawica_test or mawica_test_<suffix>) that already has the latest migration applied; it is only ever READ (pg_dump).
+SOURCE_URL="${DRYRUN_SOURCE_URL:-$TEST_DATABASE_URL}"
+case "$SOURCE_URL" in *"@127.0.0.1:5433/mawica_test"|*"@127.0.0.1:5433/mawica_test"\?*|*"@127.0.0.1:5433/mawica_test_"[a-z0-9_]*) ;; *) echo "REFUSING: the data source must be mawica_test or mawica_test_<suffix> on 127.0.0.1:5433"; exit 1;; esac
+SCRATCH="${SHADOW_DATABASE_URL%%\?*}"; SOURCE="${SOURCE_URL%%\?*}"
 export PGOPTIONS="-c client_min_messages=warning"
 P() { "$PGBIN/psql" "$SCRATCH" -v ON_ERROR_STOP=1 -tAq "$@"; }
 # the scratch database is the only target (the "shadow" setting points at a database that does not exist, so a command that tried to use it would fail instead of touching anything; deploy and diff never use it)
@@ -37,6 +40,7 @@ echo "restored $(wc -l < /tmp/mawica-dryrun-before.txt | tr -d ' ') tables, $row
 case "$LAST" in
   *_card_media) P -c 'DROP TABLE "CardMediaBlob"' -c 'DROP TABLE "CardMedia"' -c 'DROP TYPE "MediaKind"' -c "DELETE FROM _prisma_migrations WHERE migration_name = '$LAST'" ;;
   *_attempt_base) P -c 'ALTER TABLE "ScheduledDelivery" DROP COLUMN "attemptBase"' -c "DELETE FROM _prisma_migrations WHERE migration_name = '$LAST'" ;;
+  *_premium_passes) P -c 'DROP TABLE "PremiumPassEvent", "PremiumPass"' -c 'DROP FUNCTION premium_pass_guard(), premium_pass_event_append_only()' -c 'DROP TYPE "PremiumPassStatus", "PremiumPassEventKind", "AuditActorType"' -c 'ALTER TABLE "CreditGrant" DROP CONSTRAINT credit_grant_premium_pass_shape' -c "DELETE FROM _prisma_migrations WHERE migration_name = '$LAST'" ;; # enum values cannot be dropped in PostgreSQL; the migration re-adds them with ADD VALUE IF NOT EXISTS
   *_billing_foundations) P -c 'DROP TABLE "BillingPayment", "BillingOrder", "BillingSubscription", "BillingCustomer", "StripeEvent"' -c 'DROP TYPE "StripeCustomerRefType", "BillingInterval", "BillingEntitlementState", "BillingOrderKind", "BillingOrderStatus", "StripeEventStatus"' -c "DELETE FROM _prisma_migrations WHERE migration_name = '$LAST'" ;;
   *) echo "no rewind recipe for $LAST: add one to this script"; exit 1 ;;
 esac
