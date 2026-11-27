@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { loadEntitlements, type Entitlements } from "./entitlements";
 import { periodFor, type Period } from "./periods";
+import { ensureAllowances, plannedSubscriptionGrants, type Membership } from "./allowances";
+import { PLAN_ENTITLEMENTS } from "@/modules/billing/catalogue";
 
 /**
  * The credit transaction engine. Every function takes a transaction client: callers own the transaction so that spending
@@ -48,10 +50,31 @@ export async function grantCredit(tx: Tx, g: GrantInput): Promise<string | null>
 
 type AccountRef = { id: string; planKey: string; periodAnchor: Date };
 
-export type PeriodInfo = { period: Period; entitlements: Entitlements };
+export type PeriodInfo = { period: Period; entitlements: Entitlements; membership: Membership };
 
-/** Creates the current period's grants if missing (idempotent, safe under concurrency). There is no reset job. */
+/** Entitlements of a live paid subscription for the period containing `now` (amounts from the authoritative catalogue). */
+async function subscriptionEntitlements(tx: Tx, m: Extract<Membership, { source: "SUBSCRIPTION" }>, now: Date): Promise<Entitlements> {
+  const planned = plannedSubscriptionGrants(m, now);
+  const amount = (unit: "TOTAL" | "PREMIUM") => planned.find((g) => g.unit === unit)?.amount ?? 0;
+  // Scheduling horizon: Plus keeps its seeded value; Corporate/Unlimited horizons are not decided yet (P3-10), so none is granted.
+  const scheduleMonthsAhead = m.planKey === "plus" ? (await loadEntitlements(tx, "plus")).scheduleMonthsAhead : null;
+  return {
+    planKey: m.planKey, name: PLAN_ENTITLEMENTS[m.planKey].name, purchasable: false,
+    sendsTotal: amount("TOTAL"), sendsPremium: amount("PREMIUM"), welcomePremium: 0, scheduleMonthsAhead,
+    periodMonths: m.planKey === "corporate" && m.interval === "YEAR" ? 12 : 1, unlimited: m.planKey === "unlimited",
+  };
+}
+
+/**
+ * Creates the current period's allowance if missing (idempotent, safe under concurrency). There is no reset job.
+ * A live paid subscription is allocated by allowances.ts (subscription anchor, paid coverage). Otherwise the account plan path is
+ * exactly the pre-Phase-3B behaviour, with the Free reconciliation of P3-6 (allowances.ts) run first.
+ */
 export async function ensurePeriodGrants(tx: Tx, account: AccountRef, now: Date): Promise<PeriodInfo> {
+  const alloc = await ensureAllowances(tx, account, now);
+  if (alloc.membership.source === "SUBSCRIPTION") {
+    return { period: alloc.period, entitlements: await subscriptionEntitlements(tx, alloc.membership, now), membership: alloc.membership };
+  }
   const entitlements = await loadEntitlements(tx, account.planKey);
   const period = periodFor(account.periodAnchor, now, entitlements.periodMonths);
   const stamp = period.start.toISOString();
@@ -59,7 +82,7 @@ export async function ensurePeriodGrants(tx: Tx, account: AccountRef, now: Date)
   if (entitlements.sendsPremium > 0) {
     await grantCredit(tx, { accountId: account.id, unit: "PREMIUM", source: "PLAN_PERIOD", grantKey: `period:${account.planKey}:${stamp}:PREMIUM`, amount: entitlements.sendsPremium, validFrom: period.start, validTo: period.end });
   }
-  return { period, entitlements };
+  return { period, entitlements, membership: alloc.membership };
 }
 
 async function spendOne(tx: Tx, accountId: string, unit: Unit, reservationId: string, now: Date) {
@@ -84,16 +107,25 @@ export type ReserveResult = { reservationId: string; replay: boolean; status: "H
  */
 export async function reserveCredits(tx: Tx, account: AccountRef, opts: { key: string; request: unknown; premium: boolean; deliverAt?: Date | null; now: Date }): Promise<ReserveResult> {
   const hash = requestHash(opts.request);
-  await ensurePeriodGrants(tx, account, opts.now);
+  const info = await ensurePeriodGrants(tx, account, opts.now);
+  // Unlimited membership: no artificial balance is decremented; the reservation itself (unlimited = true) is the auditable usage
+  // record. A premium send still uses a pass bought for THIS card first (approved Phase 3A rule 1); general passes are kept.
+  const earmarked = opts.premium && info.entitlements.unlimited ? await pickPass(tx, account.id, opts.now, intentRefFor(account.id, opts.key)) : null;
+  const unlimited = info.entitlements.unlimited === true && !earmarked;
   const ins = await tx.$queryRaw<{ id: string }[]>`
-    INSERT INTO "CreditReservation" ("accountId","idempotencyKey","requestHash",premium,"deliverAt")
-    VALUES (${account.id}::uuid, ${opts.key}, ${hash}, ${opts.premium}, ${opts.deliverAt ?? null})
+    INSERT INTO "CreditReservation" ("accountId","idempotencyKey","requestHash",premium,"deliverAt",unlimited)
+    VALUES (${account.id}::uuid, ${opts.key}, ${hash}, ${opts.premium}, ${opts.deliverAt ?? null}, ${unlimited})
     ON CONFLICT ("accountId","idempotencyKey") DO NOTHING RETURNING id::text`;
   if (!ins[0]) {
     const [ex] = await tx.$queryRaw<{ id: string; requestHash: string; status: ReserveResult["status"]; cardId: string | null }[]>`
       SELECT id::text, "requestHash", status::text AS status, "cardId"::text AS "cardId" FROM "CreditReservation" WHERE "accountId" = ${account.id}::uuid AND "idempotencyKey" = ${opts.key}`;
     if (ex.requestHash !== hash) throw new IdempotencyKeyReuseError();
     return { reservationId: ex.id, replay: true, status: ex.status, cardId: ex.cardId };
+  }
+  if (unlimited) return { reservationId: ins[0].id, replay: false, status: "HELD", cardId: null };
+  if (earmarked) {
+    await spendPass(tx, account.id, earmarked, ins[0].id);
+    return { reservationId: ins[0].id, replay: false, status: "HELD", cardId: null };
   }
   if (!opts.premium) {
     await spendOne(tx, account.id, "TOTAL", ins[0].id, opts.now); // standard sends never use premium passes
@@ -245,7 +277,7 @@ export async function balances(tx: Tx, accountId: string, now: Date): Promise<Ba
     total: sum((r) => r.unit === "TOTAL"),
     premium: sum((r) => r.unit === "PREMIUM"),
     premiumFromWelcome: sum((r) => r.unit === "PREMIUM" && r.source === "WELCOME"),
-    premiumFromPeriod: sum((r) => r.unit === "PREMIUM" && r.source === "PLAN_PERIOD"),
+    premiumFromPeriod: sum((r) => r.unit === "PREMIUM" && (r.source === "PLAN_PERIOD" || r.source === "SUBSCRIPTION_PERIOD")),
     passes: sum((r) => (r.unit as string) === "PREMIUM_PASS"),
   };
 }

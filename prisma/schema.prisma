@@ -237,6 +237,8 @@ enum GrantSource {
   PLAN_PERIOD
   PURCHASE
   ADJUSTMENT
+  /// Recurring allowance of a live paid subscription (Phase 3B): grantKey "sub:<subscription>:<rule>:<period start>:<unit>".
+  SUBSCRIPTION_PERIOD
 }
 
 enum LedgerKind {
@@ -337,6 +339,8 @@ model CreditReservation {
   /// Plain id (no FK) on purpose: settled reservations are immutable, so a referential action must never need to update them.
   cardId         String?           @unique @db.Uuid
   deliverAt      DateTime?         @db.Timestamptz(3)
+  /// Unlimited membership send: no credit was consumed; this row is the auditable usage record. Immutable (trigger).
+  unlimited      Boolean           @default(false)
   createdAt      DateTime          @default(now()) @db.Timestamptz(3)
   settledAt      DateTime?         @db.Timestamptz(3)
   ledger         LedgerEntry[]
