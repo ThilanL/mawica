@@ -1,0 +1,48 @@
+import "server-only";
+import { db } from "@/lib/db";
+import { reconcilePendingCheckoutOrders, type SweepSummary } from "@/modules/billing/checkout/sweep";
+import { sweepRefunds } from "@/modules/billing/finance";
+import { reconcileAll } from "@/modules/billing/integrity";
+import { sweepLifecycle } from "@/modules/billing/lifecycle";
+import { reconcileSubscriptions } from "@/modules/billing/subscriptions/sweep";
+
+/**
+ * E2F: one operational pass over billing, in dependency order. Every step is idempotent and safe to run while webhooks are being
+ * processed (same adapters and locks); a failing step is counted and the remaining steps still run, so one Stripe outage never hides
+ * an integrity problem.
+ *   1. Premium Pass checkout orders still PENDING                  → their sessions' verified state (E2B)
+ *   2. subscriptions: checkouts, sync, unconfirmed changes, schedules, refund-ended cancellations (E2C/E2D/E2E)
+ *   3. refunds awaiting Stripe                                      → their verified outcome (E2E)
+ *   4. lifecycle clock: grace deadlines and period-end cancellations (Phase 3C; no Stripe call)
+ *   5. integrity checks (read-only)                                 → problems by check, with row references
+ * `stripe: false` runs only the local steps (4 and 5): for an outage or a closed-key window. Never runs automatically today.
+ */
+export type ReconcileReport = {
+  at: string;
+  steps: Record<string, SweepSummary | { advanced: number } | { failed: true }>;
+  problems: { check: string; ref: string }[];
+  problemCounts: Record<string, number>;
+};
+
+export async function runBillingReconciliation(opts: { now?: Date; accountId?: string; stripe?: boolean } = {}): Promise<ReconcileReport> {
+  const now = opts.now ?? new Date();
+  const steps: ReconcileReport["steps"] = {};
+  const step = async <T extends ReconcileReport["steps"][string]>(name: string, run: () => Promise<T>) => {
+    try { steps[name] = await run(); } catch { steps[name] = { failed: true }; }
+  };
+  if (opts.stripe !== false) {
+    await step("checkoutOrders", () => reconcilePendingCheckoutOrders({ now, accountId: opts.accountId }));
+    await step("subscriptions", () => reconcileSubscriptions({ now, accountId: opts.accountId }));
+    await step("refunds", () => sweepRefunds({ now, accountId: opts.accountId }));
+  }
+  await step("lifecycle", async () => ({ advanced: await sweepLifecycle(now) }));
+  let problems: { check: string; ref: string }[] = [];
+  try {
+    problems = await db.$transaction((tx) => reconcileAll(tx, now), { timeout: 60_000, maxWait: 15_000 });
+  } catch {
+    steps.integrity = { failed: true };
+  }
+  const problemCounts: Record<string, number> = {};
+  for (const p of problems) problemCounts[p.check] = (problemCounts[p.check] ?? 0) + 1;
+  return { at: now.toISOString(), steps, problems, problemCounts };
+}

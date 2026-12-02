@@ -23,6 +23,7 @@ Staff roles exist on the unmerged admin branch (`StaffPrincipal`). Until it is m
 | Lifecycle sweep | `sweepLifecycle` | every 5 min | idempotent; entitlements never wait for it |
 | Deletion resume | `resumeDeletions` | every 5 min | per-deletion backoff 5 min × 2ⁿ, cap 6 h; escalate after 6 attempts or immediately if the registry is unavailable |
 | Reconciliation | `reconcileAll` (+ `findAnomalies`) | nightly | any row → Finance ticket |
+| Stripe reconciliation (E2F) | `runBillingReconciliation` (`npm run billing:reconcile`): Checkout orders → subscriptions (sync, unsubmitted changes, orphan schedules, refund-ended cancellations) → refunds → lifecycle → integrity | every 15 min (Stripe steps); `--local` hourly during a key or Stripe outage | idempotent; exit 1 on any failed step or integrity problem → Finance ticket |
 | Retention dry run | `planRetentionCleanup` (non-financial categories) | weekly | Ops reviews; execution needs the plan hash, within 24 h |
 
 **Production blocker:** no scheduler exists yet (Azure Container Apps job / timer needs separate infrastructure approval).
@@ -37,7 +38,7 @@ Staff roles exist on the unmerged admin branch (`StaffPrincipal`). Until it is m
 
 ## 3. Refund disputes (chargebacks)
 - **On a dispute:**
-  - mark the order or payment `DISPUTED` (E2 handler)
+  - recorded automatically (E2E): `charge.dispute.*` creates or updates a `BillingDispute` row and marks the payment `disputed`; the integrity check `DISPUTE_OPEN` lists it until Stripe closes it
   - **place a legal hold** on the account (`placeLegalHold`)
   - suspend any open refund for that payment (Finance)
 - Respond in the provider Dashboard (owner).
@@ -124,7 +125,25 @@ Restored scheduled cards of deleted accounts are cancelled by the replay. Cards 
   3. Run `reconcileAll`.
   4. Tell customers in-app (email is off).
 
-## 15. Capabilities that still need infrastructure or commercial approval
+## 15. Stripe operations (E2F)
+All commands below are local or sandbox only until scheduled jobs are approved; they print counts only (no ids, amounts or customer data). Every write they make is one a verified Stripe state requires, under the same idempotency keys as the webhook path.
+
+| Situation | Action |
+|---|---|
+| **Routine / after any incident** | `npm run billing:reconcile`. Exit 1 → read the step that failed or the problem counts, then the matching section of this runbook. |
+| **Stripe unreachable or key withdrawn** | `npm run billing:reconcile -- --local` (lifecycle clock and integrity only). Entitlements already granted are unaffected; new purchases fail closed. |
+| **Missed or failed webhooks** | Stripe retries for 3 days. For a known event: `scripts/e2b-b5-webhook-replay.mts` (sandbox, owner-run), then `billing:reconcile`. Replays are applied exactly once (`BillingEvent` / fact keys). |
+| **Stuck Premium Pass order (PENDING)** | `npm run billing:sweep` (default mode; part of `billing:reconcile`): paid → fulfilled; expired → EXPIRED; never fulfilled by hand. |
+| **Stuck plan change** (`REQUESTED` and never submitted) | the subscription step resubmits after 5 min and marks it `FAILED` after 24 h (`CHANGE_FAILED_UNSUBMITTED`); the customer keeps the current plan and may request again. Never edit the Stripe subscription by hand while a change is open. |
+| **Schedule left behind** | the subscription step releases Mawica schedules without an open change (`SCHEDULE_RELEASED`); a schedule Mawica did not create is reported (`SCHEDULE_FOREIGN`) and left alone. |
+| **Refund awaiting Stripe** | `npm run billing:sweep -- refunds`: approved refunds are submitted with key `mawica-refund-<id>`; the verified outcome is applied. A refund made in the Dashboard is adopted only when its metadata names a Mawica refund; otherwise `UNTRACKED_REFUND` → Finance. |
+| **Monthly finance check** | `npm run billing:sweep -- finance-report`: Stripe charges, refunds and disputes against the ledger (`AMOUNT_MISMATCH`, `REFUNDED_AMOUNT_MISMATCH`, `UNTRACKED_REFUND`, `DISPUTE_NOT_RECORDED`). Any row → Finance ticket. |
+| **Close purchasing (gate close)** | set the gate constants back to `false` and deploy (§14). Webhooks and `billing:reconcile` keep running so open payments settle. |
+| **Restricted key rotation** | owner creates the new `rk_test_` key in the Dashboard with the M6 scopes, enters it via hidden input, runs `npx tsx scripts/stripe-key-preflight.mts`, then expires the old key in the Dashboard. Never paste a key in chat or a log. |
+| **Webhook secret rotation** | owner rolls the endpoint secret in the Dashboard (Stripe keeps the old one valid for the overlap chosen), enters the new `whsec_` via hidden input, and sends a test event; then `billing:reconcile`. |
+| **Live mode** | not enabled. Every Stripe adapter refuses a `livemode: true` object (`LIVE_MODE`) and the runtime guard refuses `rk_live_`/`sk_live_`. |
+
+## 16. Capabilities that still need infrastructure or commercial approval
 | Capability | Needs |
 |---|---|
 | Scheduled jobs (§1) | Azure job / timer (infrastructure approval) |

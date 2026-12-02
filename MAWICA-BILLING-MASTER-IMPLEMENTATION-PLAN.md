@@ -22,7 +22,7 @@ There are five separate statuses. "Implemented" never implies any later column.
 | E2C Plus subscriptions (monthly and annual) | ✅ (see §7) | ✅ 1000/1000 ×3 | ⏳ **pending** | ⏳ | ❌ |
 | E2D lifecycle, Customer Portal, renewals, cancellations, switching | ✅ Plus only (see §7) | ✅ 1018/1018 ×3 | ⏳ **pending** (needs M4 and M6) | ⏳ | ❌ |
 | E2E refunds, account deletion, financial reconciliation (real adapters) | ✅ (see §7) | ✅ 1029/1029 ×3 | ⏳ **pending** (needs M6) | ⏳ | ❌ |
-| E2F integration and operational recovery | ⏳ | ⏳ | ⏳ | ⏳ | ❌ |
+| E2F integration and operational recovery | ✅ (see §7) | ✅ 1033/1033 ×3 | ⏳ **pending** (sandbox window) | ⏳ | ❌ (no scheduler) |
 | E3 customer-facing billing experience | ⏳ | ⏳ | ⏳ | ⏳ | ❌ |
 | Corporate / Unlimited / Event | blocked on decisions (§4) | | | | |
 
@@ -133,10 +133,11 @@ These must be done before the consolidated sandbox window:
 - **Recovery and reporting:** `npm run billing:sweep -- refunds` re-fetches refunds awaiting Stripe for 5+ minutes; `npm run billing:sweep -- finance-report` compares recorded payments with Stripe (amount, refunded amount, untracked refunds, unmirrored disputes): counts only, read-only.
 - **Test safety:** the real gateway refuses to run under the test runner (the test runner loads `.env.local`, which holds a sandbox key).
 
-### E2F: integration and operational recovery
-- One `billing:reconcile` command running the checkout sweep, the subscription sweep, `sweepLifecycle` and integrity checks, with counts only.
-- Webhook failure replay; runbooks (key rotation, gate close, webhook secret rotation, stuck orders).
-- An end-to-end test with the gateway seam over every flow.
+### E2F: integration and operational recovery (implemented)
+- `runBillingReconciliation` (`src/modules/billing/operations.ts`) runs, in order: Premium Pass Checkout orders → subscriptions (checkouts, sync, unsubmitted changes, orphan schedules, refund-ended cancellations) → refunds → lifecycle clock → integrity checks. A failed step is recorded and the remaining steps still run; `stripe: false` runs only the local steps.
+- `npm run billing:reconcile` (`scripts/billing-reconcile.mts`): local only (refuses production or a deploy environment), refuses a non-sandbox key unless `--local`, prints counts only, exit 1 on any failed step or integrity problem.
+- Runbook §1 (job), §3 (disputes now recorded automatically) and new §15 Stripe operations: routine pass, outage, missed webhooks (`scripts/e2b-b5-webhook-replay.mts`), stuck orders, stuck changes, orphan schedules, refunds awaiting Stripe, monthly finance report, gate close, restricted key rotation, webhook secret rotation, live mode.
+- `tests/e2f-operations.test.ts`: one customer's billing life recovered by the pass alone, outage isolation, script guards.
 
 ### E3: customer-facing billing experience
 - A membership page (plans, current state, renew date, grace and suspension banners, cancel-scheduled notice, Portal entry).
@@ -305,3 +306,14 @@ Narrowed guard tests (they now allow exactly these): e2b-b1 gateway surface (the
 - The refund submission holds a database row lock while Stripe is called (up to 15 s). This is acceptable for staff-initiated refunds; the alternative (call outside the lock) would let a cancellation race the money movement.
 - Disputes are not yet shown to staff anywhere except reconciliation and the audit log; an admin view is E3/E2F.
 - There is still no staff tool or route that calls `submitApprovedRefundToStripe` (by design until the admin console exists); for the sandbox window it is invoked from a one-off script under owner supervision.
+
+### 2 December 2026: E2F integration and operational recovery (automated tests only)
+- Added the consolidated reconciliation pass and operator command, the Stripe operations runbook section, and the end-to-end recovery test (subscribe → annual upgrade → missed renewal webhook → staff refund with a missed webhook → dispute opened and closed → clean pass that writes nothing; Stripe and ledger agree).
+- A Stripe outage is reported per step (errors counted) and never stops the lifecycle clock or the integrity checks; nothing is taken from a customer on an outage.
+
+**Validation:** suite 1033/1033 ×3 on a fresh database (`mawica_test_e2f_20261202`, all migrations applied); TypeScript clean; ESLint 0 errors (pre-existing warnings only); `prisma validate` and an empty `migrate diff`; production build; client-bundle secret scan 0; `git diff --check` clean. No migration. **No real Stripe call was made.**
+
+**Residual risks:**
+- No scheduler exists (runbook §1 production blocker); the pass runs only when an operator starts it.
+- `reconcileAll` is global: with `accountId` the Stripe steps are scoped but the integrity problems are not (the command is for operators, so this is intended).
+- The pass makes Stripe calls one after another; a large backlog is bounded by each sweep's batch size and needs repeated runs.
