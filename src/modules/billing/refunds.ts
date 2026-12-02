@@ -1,0 +1,336 @@
+import "server-only";
+import { db } from "@/lib/db";
+import type { Prisma } from "@/generated/prisma/client";
+import { beginPassRefund, completePassRefund, failPassRefund, forfeitPass, passRefundEligibility, recordUsedPassStatutoryRefund, VOLUNTARY_REFUND_DAYS, type Actor } from "@/modules/wallet/passes";
+import { openResolution, resolveResolutionsForRefund } from "@/modules/account/resolutions";
+import { endSubscriptionForRefund } from "./lifecycle";
+
+/**
+ * Refunds (Stripe Phase 3F, P3-1). ONE authoritative record per refund (RefundRequest) with an append-only history (RefundEvent).
+ *
+ * Policy:
+ *  - Voluntary: an UNUSED purchased premium pass, requested within 14 days of its VERIFIED purchase time (measured at the request).
+ *    A pass reserved by an undelivered scheduled card is not assessed until the customer cancels that schedule (never auto-cancelled).
+ *  - Used passes are not voluntarily refundable. Statutory consumer rights always prevail: staff may approve a STATUTORY refund for a
+ *    used pass or outside the window, a DUPLICATE_PAYMENT or a DEFECTIVE_SERVICE refund, always with an authorised actor, a reason and an
+ *    evidence reference (database CHECK), and an immutable history. There is no blanket exclusion of statutory rights.
+ *  - A request alone never touches the pass. Approval of an unused-pass refund holds the pass out of the balance (Phase 3A REFUND_HOLD),
+ *    so it cannot be redeemed concurrently. Only a VERIFIED settlement fact completes (REFUNDED) or fails (FAILED, entitlement restored)
+ *    a refund; duplicates are no-ops. Amounts are integer AUD minor units, never above the original payment (database trigger).
+ *  - A statutory refund of a USED pass returns money only: no new pass, no negative balance.
+ *  - Subscription refunds record the original payment, amount, reason, coverage and an explicit staff entitlement decision
+ *    (KEEP_COVERAGE by default, or END_COVERAGE_NOW, applied only when the refund is verified; nothing is clawed back and purchased
+ *    passes are never touched). Never automatic on cancellation or account deletion.
+ * No Stripe API is called: a simulated adapter records the submission; verified facts are simulated in tests.
+ */
+type Tx = Prisma.TransactionClient;
+export type RefundActor = { type: "CUSTOMER" | "STAFF" | "SYSTEM"; id: string; role?: "FINANCE" | "OWNER" | "SUPPORT" };
+export type RefundStatus = "REQUESTED" | "UNDER_REVIEW" | "APPROVED" | "REJECTED" | "AWAITING_PROVIDER" | "REFUNDED" | "FAILED" | "CANCELLED";
+export type RefundBasis = "VOLUNTARY_14_DAY" | "STATUTORY" | "DUPLICATE_PAYMENT" | "DEFECTIVE_SERVICE";
+export type RefundView = {
+  id: string; subject: "PREMIUM_PASS" | "SUBSCRIPTION_PAYMENT" | "PAYMENT"; basis: RefundBasis; status: RefundStatus; amountMinor: number; currency: "aud";
+  passId: string | null; requestedAt: string; entitlementDecision: string | null; providerRefundRef: string | null;
+};
+export class RefundRejectedError extends Error {
+  constructor(public readonly code: "NOT_FOUND" | "INELIGIBLE" | "PASS_RESERVED" | "NOT_AUTHORISED" | "KEY_REUSED" | "MALFORMED" | "STATE" | "AMOUNT", message: string, public readonly details: Record<string, unknown> = {}) { super(message); }
+}
+
+/** Simulated provider adapter. Phase 3F never calls a payment provider; a later, separately authorised phase swaps the implementation. */
+export interface RefundProviderAdapter { submit(r: { refundId: string; amountMinor: number; currency: "aud" }): Promise<{ providerRefundRef: string }> }
+export const simulatedRefundAdapter: RefundProviderAdapter = { async submit(r) { return { providerRefundRef: `re_sim_${r.refundId.replace(/-/g, "")}` }; } };
+
+const OPEN: RefundStatus[] = ["REQUESTED", "UNDER_REVIEW", "APPROVED", "AWAITING_PROVIDER"];
+const STAFF_APPROVERS = new Set(["FINANCE", "OWNER"]);
+type Row = {
+  id: string; accountId: string; subject: RefundView["subject"]; basis: RefundBasis; status: RefundStatus; amountMinor: number; passId: string | null; orderId: string | null;
+  paymentId: string | null; subscriptionId: string | null; requestedAt: Date; entitlementDecision: string | null; providerRefundRef: string | null; requestKey: string;
+};
+const COLS = `id::text, "accountId"::text AS "accountId", subject::text AS subject, basis::text AS basis, status::text AS status, "amountMinor", "passId"::text AS "passId",
+  "orderId"::text AS "orderId", "paymentId"::text AS "paymentId", "subscriptionId"::text AS "subscriptionId", "requestedAt", "entitlementDecision", "providerRefundRef", "requestKey"`;
+const view = (r: Row): RefundView => ({ id: r.id, subject: r.subject, basis: r.basis, status: r.status, amountMinor: r.amountMinor, currency: "aud", passId: r.passId, requestedAt: r.requestedAt.toISOString(), entitlementDecision: r.entitlementDecision, providerRefundRef: r.providerRefundRef });
+const passActor = (a: RefundActor): Actor => ({ type: a.type, id: a.id });
+
+async function lockRefund(tx: Tx, id: string): Promise<Row> {
+  if (!/^[0-9a-f-]{36}$/i.test(id)) throw new RefundRejectedError("NOT_FOUND", "No such refund");
+  const [r] = await tx.$queryRawUnsafe<Row[]>(`SELECT ${COLS} FROM "RefundRequest" WHERE id = $1::uuid FOR UPDATE`, id);
+  if (!r) throw new RefundRejectedError("NOT_FOUND", "No such refund");
+  return r;
+}
+async function transition(tx: Tx, r: Row, to: RefundStatus, actor: RefundActor, now: Date, set: { decision?: boolean; reason?: string; evidenceRef?: string; entitlementDecision?: string; providerRefundRef?: string; failureReason?: string; settled?: boolean; factId?: string } = {}) {
+  await tx.$executeRaw`
+    UPDATE "RefundRequest" SET status = ${to}::"RefundStatus", "updatedAt" = ${now},
+           "decidedByType" = CASE WHEN ${set.decision ?? false} THEN ${actor.type}::"AuditActorType" ELSE "decidedByType" END,
+           "decidedById" = CASE WHEN ${set.decision ?? false} THEN ${actor.id} ELSE "decidedById" END,
+           "decidedByRole" = CASE WHEN ${set.decision ?? false} THEN ${actor.role ?? null} ELSE "decidedByRole" END,
+           "decidedAt" = CASE WHEN ${set.decision ?? false} THEN ${now} ELSE "decidedAt" END,
+           "decisionReason" = COALESCE(${set.decision ? set.reason ?? null : null}, "decisionReason"),
+           "evidenceRef" = COALESCE(${set.decision ? set.evidenceRef ?? null : null}, "evidenceRef"),
+           "entitlementDecision" = COALESCE(${set.entitlementDecision ?? null}, "entitlementDecision"),
+           "providerRefundRef" = COALESCE(${set.providerRefundRef ?? null}, "providerRefundRef"),
+           "failureReason" = COALESCE(${set.failureReason ?? null}, "failureReason"),
+           "settledAt" = CASE WHEN ${set.settled ?? false} THEN ${now} ELSE "settledAt" END
+     WHERE id = ${r.id}::uuid`;
+  await tx.$executeRaw`
+    INSERT INTO "RefundEvent" ("refundId","fromStatus","toStatus","actorType","actorId","actorRole",reason,"evidenceRef","factId","amountMinor","occurredAt")
+    VALUES (${r.id}::uuid, ${r.status}, ${to}, ${actor.type}::"AuditActorType", ${actor.id.slice(0, 80)}, ${actor.role ?? null}, ${set.reason?.slice(0, 300) ?? null}, ${set.evidenceRef?.slice(0, 200) ?? null}, ${set.factId ?? null}, ${r.amountMinor}, ${now})`;
+  r.status = to;
+  if (set.providerRefundRef) r.providerRefundRef = set.providerRefundRef;
+  if (set.entitlementDecision) r.entitlementDecision = set.entitlementDecision;
+}
+
+async function passFacts(tx: Tx, accountId: string, passId: string) {
+  const [p] = await tx.$queryRaw<{ id: string; accountId: string; orderId: string; status: string; purchasedAt: Date; amountTotal: number; quantity: number; currency: string; orderStatus: string }[]>`
+    SELECT p.id::text, p."accountId"::text AS "accountId", p."orderId"::text AS "orderId", p.status::text AS status, p."purchasedAt", o."amountTotal", o.quantity, o.currency, o.status::text AS "orderStatus"
+      FROM "PremiumPass" p JOIN "BillingOrder" o ON o.id = p."orderId" WHERE p.id = ${passId}::uuid`;
+  if (!p || p.accountId !== accountId) throw new RefundRejectedError("NOT_FOUND", "No such premium pass for this account");
+  return { ...p, unitAmount: Math.floor(p.amountTotal / p.quantity) };
+}
+
+/** Customer: voluntary refund REQUEST for an unused purchased pass. Never touches the pass. Idempotent per requestKey. */
+export async function requestPassRefund(input: { accountId: string; passId: string; requestKey: string; now: Date; actor: RefundActor; reason?: string }): Promise<RefundView> {
+  if (!/^[A-Za-z0-9_-]{8,80}$/.test(input.requestKey)) throw new RefundRejectedError("MALFORMED", "Invalid request key");
+  return db.$transaction(async (tx) => {
+    const [existing] = await tx.$queryRawUnsafe<Row[]>(`SELECT ${COLS} FROM "RefundRequest" WHERE "accountId" = $1::uuid AND "requestKey" = $2`, input.accountId, input.requestKey);
+    if (existing) {
+      if (existing.passId !== input.passId) throw new RefundRejectedError("KEY_REUSED", "Request key reused for a different refund");
+      return view(existing);
+    }
+    const p = await passFacts(tx, input.accountId, input.passId);
+    await tx.$queryRaw`SELECT id FROM "PremiumPass" WHERE id = ${p.id}::uuid FOR UPDATE`;
+    const [open] = await tx.$queryRawUnsafe<Row[]>(`SELECT ${COLS} FROM "RefundRequest" WHERE "passId" = $1::uuid AND status::text = ANY($2::text[])`, p.id, OPEN);
+    if (open) return view(open);
+    if (p.status === "HELD") throw new RefundRejectedError("PASS_RESERVED", "This pass is reserved for a scheduled card. Cancel that scheduled card first, then request the refund.");
+    const elig = passRefundEligibility(p, input.now);
+    if (!elig.eligible) {
+      throw new RefundRejectedError("INELIGIBLE", elig.reason === "VOLUNTARY_WINDOW_EXPIRED"
+        ? `Unused passes can be refunded within ${VOLUNTARY_REFUND_DAYS} days of purchase. Your rights under the Australian Consumer Law are not affected: contact us if something went wrong.`
+        : "Used passes aren't covered by the voluntary refund policy. Your rights under the Australian Consumer Law are not affected: contact us if something went wrong.", { reason: elig.reason });
+    }
+    const [row] = await tx.$queryRawUnsafe<Row[]>(
+      `INSERT INTO "RefundRequest" ("accountId",subject,basis,status,"requestKey","passId","orderId","amountMinor",currency,"purchasedAt","requestedByType","requestedById","requestReason","requestedAt","updatedAt")
+       VALUES ($1::uuid,'PREMIUM_PASS','VOLUNTARY_14_DAY','REQUESTED',$2,$3::uuid,$4::uuid,$5,'aud',$6,$7::"AuditActorType",$8,$9,$10,$10) RETURNING ${COLS}`,
+      input.accountId, input.requestKey, p.id, p.orderId, p.unitAmount, p.purchasedAt, input.actor.type, input.actor.id.slice(0, 80), input.reason?.slice(0, 300) ?? null, input.now);
+    await tx.$executeRaw`INSERT INTO "RefundEvent" ("refundId","toStatus","actorType","actorId",reason,"amountMinor","occurredAt") VALUES (${row.id}::uuid, 'REQUESTED', ${input.actor.type}::"AuditActorType", ${input.actor.id.slice(0, 80)}, 'voluntary 14-day refund requested', ${row.amountMinor}, ${input.now})`;
+    return view(row);
+  }, { timeout: 15_000, maxWait: 15_000 });
+}
+
+/**
+ * Staff: record an exceptional refund (statutory, duplicate payment, defective service; or any subscription refund) for review.
+ * Amount in AUD minor units; the database caps it at the original payment.
+ */
+export async function openExceptionalRefund(input: {
+  accountId: string; requestKey: string; now: Date; actor: RefundActor; basis: Exclude<RefundBasis, "VOLUNTARY_14_DAY">; amountMinor: number; reason: string;
+  target: { kind: "PASS"; passId: string } | { kind: "PAYMENT"; paymentId: string } | { kind: "SUBSCRIPTION_PAYMENT"; paymentId: string };
+}): Promise<RefundView> {
+  if (input.actor.type !== "STAFF") throw new RefundRejectedError("NOT_AUTHORISED", "Exceptional refunds are recorded by staff");
+  if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) throw new RefundRejectedError("AMOUNT", "Refund amounts are positive integer minor units");
+  return db.$transaction(async (tx) => {
+    const [existing] = await tx.$queryRawUnsafe<Row[]>(`SELECT ${COLS} FROM "RefundRequest" WHERE "accountId" = $1::uuid AND "requestKey" = $2`, input.accountId, input.requestKey);
+    if (existing) return view(existing);
+    let row: Row;
+    const common = [input.accountId, input.requestKey, input.amountMinor, input.actor.id.slice(0, 80), input.reason.slice(0, 300), input.now] as const;
+    if (input.target.kind === "PASS") {
+      const p = await passFacts(tx, input.accountId, input.target.passId);
+      if (p.status === "HELD") throw new RefundRejectedError("PASS_RESERVED", "This pass is reserved for a scheduled card. The customer must cancel that scheduled card first.");
+      if (p.status !== "AVAILABLE" && p.status !== "REDEEMED") throw new RefundRejectedError("STATE", `The pass is ${p.status}`);
+      [row] = await tx.$queryRawUnsafe<Row[]>(
+        `INSERT INTO "RefundRequest" ("accountId",subject,basis,status,"requestKey","passId","orderId","amountMinor",currency,"purchasedAt","requestedByType","requestedById","requestReason","requestedAt","updatedAt")
+         VALUES ($1::uuid,'PREMIUM_PASS',$7::"RefundBasis",'REQUESTED',$2,$8::uuid,$9::uuid,$3,'aud',$10,'STAFF',$4,$5,$6,$6) RETURNING ${COLS}`,
+        ...common, input.basis, p.id, p.orderId, p.purchasedAt);
+    } else {
+      const [pay] = await tx.$queryRaw<{ id: string; accountId: string; subscriptionId: string | null; paidAt: Date | null; createdAt: Date; currency: string }[]>`
+        SELECT id::text, "accountId"::text AS "accountId", "subscriptionId"::text AS "subscriptionId", "paidAt", "createdAt", currency FROM "BillingPayment" WHERE id = ${input.target.paymentId}::uuid`;
+      if (!pay || pay.accountId !== input.accountId) throw new RefundRejectedError("NOT_FOUND", "No such payment for this account");
+      if (pay.currency !== "aud") throw new RefundRejectedError("MALFORMED", "Only AUD payments are refundable here");
+      const sub = input.target.kind === "SUBSCRIPTION_PAYMENT";
+      if (sub && !pay.subscriptionId) throw new RefundRejectedError("MALFORMED", "That payment is not a membership payment");
+      const [cov] = sub ? await tx.$queryRaw<{ from: Date | null; to: Date | null }[]>`
+        SELECT MIN("coveredFrom") AS "from", MAX("coveredTo") AS "to" FROM "SubscriptionLifecycleEvent" e JOIN "BillingPayment" p ON p."stripeInvoiceId" = e."invoiceRef"
+         WHERE p.id = ${pay.id}::uuid AND e."coveredFrom" IS NOT NULL` : [{ from: null, to: null }];
+      [row] = await tx.$queryRawUnsafe<Row[]>(
+        `INSERT INTO "RefundRequest" ("accountId",subject,basis,status,"requestKey","paymentId","subscriptionId","amountMinor",currency,"purchasedAt","coverageFrom","coverageTo","requestedByType","requestedById","requestReason","requestedAt","updatedAt")
+         VALUES ($1::uuid,$7::"RefundSubject",$8::"RefundBasis",'REQUESTED',$2,$9::uuid,$10::uuid,$3,'aud',$11,$12,$13,'STAFF',$4,$5,$6,$6) RETURNING ${COLS}`,
+        ...common, sub ? "SUBSCRIPTION_PAYMENT" : "PAYMENT", input.basis, pay.id, sub ? pay.subscriptionId : null, pay.paidAt ?? pay.createdAt, cov?.from ?? null, cov?.to ?? null);
+    }
+    await tx.$executeRaw`INSERT INTO "RefundEvent" ("refundId","toStatus","actorType","actorId","actorRole",reason,"amountMinor","occurredAt") VALUES (${row.id}::uuid, 'REQUESTED', 'STAFF', ${input.actor.id.slice(0, 80)}, ${input.actor.role ?? null}, ${input.reason.slice(0, 300)}, ${row.amountMinor}, ${input.now})`;
+    await transition(tx, row, "UNDER_REVIEW", input.actor, input.now, { reason: "exceptional refund under review" });
+    return view(row);
+  }, { timeout: 15_000, maxWait: 15_000 });
+}
+
+/**
+ * Approves a refund. Voluntary: SYSTEM or STAFF, eligibility as at the REQUEST (the customer asked within the window), pass must still be
+ * unused now. Exceptional: STAFF with a FINANCE/OWNER role, a reason and an evidence reference. Unused passes are held out of the balance
+ * (REFUND_PENDING) in the same transaction, so a concurrent spend either took the pass first (approval refused) or cannot take it.
+ */
+export async function approveRefund(input: { refundId: string; actor: RefundActor; now: Date; reason?: string; evidenceRef?: string; entitlementDecision?: "KEEP_COVERAGE" | "END_COVERAGE_NOW" }): Promise<RefundView> {
+  return db.$transaction(async (tx) => {
+    const r = await lockRefund(tx, input.refundId);
+    if (r.status === "APPROVED" || r.status === "AWAITING_PROVIDER" || r.status === "REFUNDED") return view(r);
+    if (r.status !== "REQUESTED" && r.status !== "UNDER_REVIEW") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
+    const exceptional = r.basis !== "VOLUNTARY_14_DAY";
+    if (exceptional && (input.actor.type !== "STAFF" || !STAFF_APPROVERS.has(input.actor.role ?? "") || !input.reason?.trim() || !input.evidenceRef?.trim())) {
+      throw new RefundRejectedError("NOT_AUTHORISED", "Exceptional refunds need a finance or owner staff approval with a reason and an evidence reference");
+    }
+    if (!exceptional && input.actor.type === "CUSTOMER") throw new RefundRejectedError("NOT_AUTHORISED", "Customers cannot approve refunds");
+    let decision: string;
+    if (r.subject === "PREMIUM_PASS") {
+      const [p] = await tx.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "PremiumPass" WHERE id = ${r.passId}::uuid`;
+      if (p.status === "HELD") throw new RefundRejectedError("PASS_RESERVED", "The pass is now reserved for a scheduled card");
+      if (p.status === "AVAILABLE") {
+        await beginPassRefund(tx, {
+          accountId: r.accountId, passId: r.passId!, now: exceptional ? input.now : r.requestedAt, actor: passActor(input.actor), refundRef: r.id,
+          ...(exceptional ? { statutory: { authorisedBy: input.actor.id, reference: input.evidenceRef! } } : {}),
+        });
+        decision = "PASS_WITHDRAWN";
+      } else if (p.status === "REDEEMED" && exceptional) {
+        decision = "NO_CHANGE"; // money only: the card stays delivered, no new pass, no negative balance
+      } else throw new RefundRejectedError(p.status === "REDEEMED" ? "INELIGIBLE" : "STATE", p.status === "REDEEMED" ? "A used pass needs a staff statutory review" : `The pass is ${p.status}`);
+    } else if (r.subject === "SUBSCRIPTION_PAYMENT") {
+      decision = input.entitlementDecision ?? "KEEP_COVERAGE";
+    } else decision = "NO_CHANGE";
+    await transition(tx, r, "APPROVED", input.actor, input.now, { decision: true, reason: input.reason ?? "voluntary 14-day refund of an unused pass", evidenceRef: input.evidenceRef, entitlementDecision: decision });
+    return view(r);
+  }, { timeout: 15_000, maxWait: 15_000 });
+}
+
+export async function rejectRefund(input: { refundId: string; actor: RefundActor; now: Date; reason: string }): Promise<RefundView> {
+  if (input.actor.type === "CUSTOMER") throw new RefundRejectedError("NOT_AUTHORISED", "Customers cannot reject refunds");
+  return db.$transaction(async (tx) => {
+    const r = await lockRefund(tx, input.refundId);
+    if (r.status === "REJECTED") return view(r);
+    if (r.status !== "REQUESTED" && r.status !== "UNDER_REVIEW") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
+    await transition(tx, r, "REJECTED", input.actor, input.now, { decision: true, reason: input.reason });
+    await afterRefundClosedOnClosedWallet(tx, r, input.now);
+    return view(r);
+  });
+}
+
+/** Withdraw a refund before it reaches the provider. The owner (customer) or staff. An approved hold is released (Phase 3A). */
+export async function cancelRefund(input: { refundId: string; actor: RefundActor; accountId?: string; now: Date; reason?: string }): Promise<RefundView> {
+  return db.$transaction(async (tx) => {
+    const r = await lockRefund(tx, input.refundId);
+    if (input.actor.type === "CUSTOMER" && r.accountId !== input.accountId) throw new RefundRejectedError("NOT_FOUND", "No such refund");
+    if (r.status === "CANCELLED") return view(r);
+    if (!["REQUESTED", "UNDER_REVIEW", "APPROVED"].includes(r.status)) throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
+    if (r.status === "APPROVED" && r.entitlementDecision === "PASS_WITHDRAWN") {
+      await failPassRefund(tx, { accountId: r.accountId, passId: r.passId!, now: input.now, actor: passActor(input.actor), refundRef: r.id, reason: "refund withdrawn" });
+    }
+    await transition(tx, r, "CANCELLED", input.actor, input.now, { reason: input.reason ?? "withdrawn" });
+    await afterRefundClosedOnClosedWallet(tx, r, input.now);
+    return view(r);
+  });
+}
+
+/** Submits an approved refund through the (simulated) provider adapter. No money moves in Phase 3F. */
+export async function submitRefund(input: { refundId: string; now: Date; adapter?: RefundProviderAdapter }): Promise<RefundView> {
+  return db.$transaction(async (tx) => {
+    const r = await lockRefund(tx, input.refundId);
+    if (r.status === "AWAITING_PROVIDER" || r.status === "REFUNDED" || r.status === "FAILED") return view(r);
+    if (r.status !== "APPROVED") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
+    const { providerRefundRef } = await (input.adapter ?? simulatedRefundAdapter).submit({ refundId: r.id, amountMinor: r.amountMinor, currency: "aud" });
+    await transition(tx, r, "AWAITING_PROVIDER", { type: "SYSTEM", id: "refund-adapter" }, input.now, { providerRefundRef, reason: "submitted (simulated provider)" });
+    return view(r);
+  });
+}
+
+export type RefundOutcomeFact = { factId: string; refundId: string; providerRefundRef: string; outcome: "SUCCEEDED" | "FAILED" | "PENDING"; amountMinor?: number; currency?: string; failureReason?: string; occurredAt: Date };
+
+/**
+ * Applies ONE verified (simulated) provider outcome. Duplicate facts are no-ops (unique per refund); a fact for a refund that is not
+ * awaiting the provider is stale. SUCCEEDED completes; FAILED restores what the refund held — except on a closed wallet, where nothing
+ * is silently credited: the pass is forfeited and the money still owed is kept in an account-independent resolution record.
+ */
+export async function applyRefundOutcome(f: RefundOutcomeFact, now: Date): Promise<{ outcome: "APPLIED" | "DUPLICATE" | "STALE"; status: RefundStatus }> {
+  if (!f.factId || f.factId.length > 150) throw new RefundRejectedError("MALFORMED", "Malformed refund fact");
+  return db.$transaction(async (tx) => {
+    const r = await lockRefund(tx, f.refundId);
+    const [dup] = await tx.$queryRaw<{ n: bigint }[]>`SELECT COUNT(*) AS n FROM "RefundEvent" WHERE "refundId" = ${r.id}::uuid AND "factId" = ${f.factId}`;
+    if (Number(dup.n) > 0) return { outcome: "DUPLICATE" as const, status: r.status };
+    const system: RefundActor = { type: "SYSTEM", id: "refund-provider" };
+    if (r.status !== "AWAITING_PROVIDER" || r.providerRefundRef !== f.providerRefundRef) {
+      await tx.$executeRaw`INSERT INTO "RefundEvent" ("refundId","fromStatus","toStatus","actorType","actorId",reason,"factId","occurredAt") VALUES (${r.id}::uuid, ${r.status}, ${r.status}, 'SYSTEM', 'refund-provider', ${`stale ${f.outcome}`}, ${f.factId}, ${f.occurredAt})`;
+      return { outcome: "STALE" as const, status: r.status };
+    }
+    if (f.outcome === "PENDING") {
+      await tx.$executeRaw`INSERT INTO "RefundEvent" ("refundId","fromStatus","toStatus","actorType","actorId",reason,"factId","occurredAt") VALUES (${r.id}::uuid, ${r.status}, ${r.status}, 'SYSTEM', 'refund-provider', 'provider: pending', ${f.factId}, ${f.occurredAt})`;
+      return { outcome: "APPLIED" as const, status: r.status };
+    }
+    const closed = await walletClosed(tx, r.accountId);
+    if (f.outcome === "SUCCEEDED") {
+      if (f.amountMinor !== r.amountMinor || f.currency !== "aud") throw new RefundRejectedError("AMOUNT", "Settled amount or currency differs from the approved refund");
+      await transition(tx, r, "REFUNDED", system, now, { settled: true, factId: f.factId, reason: "provider: refunded" });
+      if (r.subject === "PREMIUM_PASS") {
+        const [p] = await tx.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "PremiumPass" WHERE id = ${r.passId}::uuid`;
+        if (p.status === "REFUND_PENDING") await completePassRefund(tx, { accountId: r.accountId, passId: r.passId!, now, actor: passActor(system), refundRef: r.id });
+        else await recordUsedPassStatutoryRefund(tx, { accountId: r.accountId, passId: r.passId!, actor: passActor(system), refundRef: r.id, reason: `statutory refund ${r.basis}` });
+      } else {
+        await tx.$executeRaw`UPDATE "BillingPayment" SET "amountRefunded" = "amountRefunded" + ${r.amountMinor}, "updatedAt" = now() WHERE id = ${r.paymentId}::uuid`;
+        if (r.subject === "SUBSCRIPTION_PAYMENT" && r.entitlementDecision === "END_COVERAGE_NOW") await endSubscriptionForRefund(tx, r.subscriptionId!, r.id, f.occurredAt, now);
+      }
+      await resolveResolutionsForRefund(tx, r.id, now, "refund completed");
+      return { outcome: "APPLIED" as const, status: r.status };
+    }
+    await transition(tx, r, "FAILED", system, now, { settled: true, factId: f.factId, failureReason: f.failureReason?.slice(0, 120) ?? "provider failure", reason: "provider: failed" });
+    if (r.subject === "PREMIUM_PASS" && r.entitlementDecision === "PASS_WITHDRAWN") {
+      if (closed) await forfeitPass(tx, { accountId: r.accountId, passId: r.passId!, actor: passActor(system), reason: "refund failed after account closure (money owed: see resolution)", evidenceRef: r.id });
+      else await failPassRefund(tx, { accountId: r.accountId, passId: r.passId!, now, actor: passActor(system), refundRef: r.id, reason: f.failureReason ?? "provider failure" });
+    }
+    if (closed) {
+      await openResolution(tx, { accountId: r.accountId, kind: "REFUND_FAILED_AFTER_CLOSURE", dedupeKey: `refund_failed:${r.id}`, refundId: r.id, amountMinor: r.amountMinor, now, carryContactFromRefund: r.id });
+      await resolveResolutionsForRefund(tx, r.id, now, "superseded: refund failed after closure", { onlyKind: "REFUND_OPEN_AT_CLOSURE" });
+    }
+    return { outcome: "APPLIED" as const, status: r.status };
+  }, { timeout: 15_000, maxWait: 15_000 });
+}
+
+async function walletClosed(tx: Tx, accountId: string): Promise<boolean> {
+  const [a] = await tx.$queryRaw<{ closedAt: Date | null }[]>`SELECT "closedAt" FROM "CreditAccount" WHERE id = ${accountId}::uuid`;
+  return !!a?.closedAt;
+}
+
+/** A refund rejected or withdrawn after account closure: the pass it covered cannot go back to a closed wallet; it is forfeited. */
+async function afterRefundClosedOnClosedWallet(tx: Tx, r: Row, now: Date): Promise<void> {
+  if (!(await walletClosed(tx, r.accountId))) return;
+  if (r.subject === "PREMIUM_PASS") {
+    const [p] = await tx.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "PremiumPass" WHERE id = ${r.passId}::uuid`;
+    if (p.status === "AVAILABLE") await forfeitPass(tx, { accountId: r.accountId, passId: r.passId!, actor: { type: "SYSTEM", id: "account-deletion" }, reason: "refund not granted after account closure", evidenceRef: r.id });
+  }
+  await resolveResolutionsForRefund(tx, r.id, now, `refund ${r.status.toLowerCase()}`);
+}
+
+/** The account's refunds, newest first (customer view / deletion summary). */
+export async function listRefunds(tx: Tx, accountId: string): Promise<RefundView[]> {
+  return (await tx.$queryRawUnsafe<Row[]>(`SELECT ${COLS} FROM "RefundRequest" WHERE "accountId" = $1::uuid ORDER BY "requestedAt" DESC, id`, accountId)).map(view);
+}
+
+export type RefundDrift = { refundId: string; problem: "PASS_STATE_MISMATCH" | "PAYMENT_REFUNDED_MISMATCH" | "OVER_ORIGINAL_PAYMENT" | "STALE_AWAITING_PROVIDER" | "CLOSED_WALLET_OPEN_REFUND_UNRECORDED" };
+
+/** Refund reconciliation (expected: no rows). */
+export async function reconcileRefunds(tx: Tx, now: Date, accountId?: string): Promise<RefundDrift[]> {
+  const acc = accountId ?? null;
+  const rows = await tx.$queryRaw<{ refundId: string; problem: RefundDrift["problem"] }[]>`
+    SELECT r.id::text AS "refundId", 'PASS_STATE_MISMATCH' AS problem FROM "RefundRequest" r JOIN "PremiumPass" p ON p.id = r."passId"
+     WHERE (${acc}::uuid IS NULL OR r."accountId" = ${acc}::uuid) AND (
+           (r.status IN ('APPROVED','AWAITING_PROVIDER') AND r."entitlementDecision" = 'PASS_WITHDRAWN' AND p.status::text NOT IN ('REFUND_PENDING'))
+        OR (r.status = 'REFUNDED' AND r."entitlementDecision" = 'PASS_WITHDRAWN' AND p.status::text <> 'REFUNDED')
+        OR (r.status = 'REFUNDED' AND r."entitlementDecision" = 'NO_CHANGE' AND p.status::text <> 'REDEEMED'))
+    UNION ALL
+    SELECT r.id::text, 'OVER_ORIGINAL_PAYMENT' FROM "RefundRequest" r JOIN "BillingOrder" o ON o.id = r."orderId"
+     WHERE (${acc}::uuid IS NULL OR r."accountId" = ${acc}::uuid) AND r.status::text NOT IN ('REJECTED','CANCELLED','FAILED')
+       AND (SELECT SUM(x."amountMinor") FROM "RefundRequest" x WHERE x."orderId" = o.id AND x.status::text NOT IN ('REJECTED','CANCELLED','FAILED')) > o."amountTotal"
+    UNION ALL
+    SELECT MIN(r.id::text), 'PAYMENT_REFUNDED_MISMATCH' FROM "RefundRequest" r JOIN "BillingPayment" p ON p.id = r."paymentId"
+     WHERE (${acc}::uuid IS NULL OR r."accountId" = ${acc}::uuid)
+     GROUP BY p.id, p."amountRefunded" HAVING p."amountRefunded" < COALESCE(SUM(r."amountMinor") FILTER (WHERE r.status = 'REFUNDED'), 0)
+    UNION ALL
+    SELECT r.id::text, 'STALE_AWAITING_PROVIDER' FROM "RefundRequest" r
+     WHERE (${acc}::uuid IS NULL OR r."accountId" = ${acc}::uuid) AND r.status = 'AWAITING_PROVIDER' AND r."updatedAt" < ${new Date(now.getTime() - 7 * 86_400_000)}
+    UNION ALL
+    SELECT r.id::text, 'CLOSED_WALLET_OPEN_REFUND_UNRECORDED' FROM "RefundRequest" r JOIN "CreditAccount" a ON a.id = r."accountId"
+     WHERE (${acc}::uuid IS NULL OR r."accountId" = ${acc}::uuid) AND a."closedAt" IS NOT NULL AND r.status::text IN ('REQUESTED','UNDER_REVIEW','APPROVED','AWAITING_PROVIDER')
+       AND EXISTS (SELECT 1 FROM "AccountDeletion" d WHERE d."accountId" = a.id AND d."financialRecordedAt" IS NOT NULL)
+       AND NOT EXISTS (SELECT 1 FROM "FinancialResolution" f WHERE f."refundId" = r.id)`;
+  return rows;
+}

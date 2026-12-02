@@ -141,10 +141,12 @@ export async function createSchedule(
           if (existing.requestHash !== hash) throw new IdempotencyKeyReuseError();
           return { schedule: toDto(existing), replay: true };
         }
+        // Phase 3E: a card scheduled while deliveries are paused is created paused. The subscription row is read FOR SHARE BEFORE the
+        // allocator locks the wallet row (lock order everywhere: subscription → wallet → grants / schedules).
+        const walletRef = await ensureWallet(tx, user, now);
+        const gate = await scheduledDeliveryGate(tx, walletRef.id, now, { lock: true });
         const { months, account } = await horizonMonths(tx, user, now);
         const when = resolveAndCheck(input.schedule, now, months);
-        // Phase 3E: a card scheduled while deliveries are paused is created paused (subscription row read FOR SHARE first: lock order).
-        const gate = await scheduledDeliveryGate(tx, account.id, now, { lock: true });
 
         if (input.recipientId && !(await tx.recipient.findFirst({ where: { id: input.recipientId, ownerId: user.id }, select: { id: true } }))) throw new ScheduleNotFoundError("recipient");
 
@@ -402,4 +404,23 @@ export async function createRecipient(ownerId: string, input: CreateRecipientInp
 
 export async function listRecipients(ownerId: string): Promise<RecipientDto[]> {
   return (await db.recipient.findMany({ where: { ownerId }, orderBy: [{ name: "asc" }], take: 200 })).map(rdto);
+}
+
+/**
+ * Phase 3F (account deletion): cancels every schedule of the owner that has not been delivered — waiting, paused, awaiting confirmation
+ * or needing an entitlement — and releases each reservation under the existing wallet rules (passes always return; allowance credit
+ * only inside its period). PROCESSING rows are left to the worker, which refuses a closed account at publish and releases the credit.
+ * Cancelled rows are terminal, so no later recovery can restore them.
+ */
+export async function cancelAllForOwner(tx: Tx, ownerId: string, now: Date): Promise<number> {
+  const rows = await tx.$queryRaw<{ id: string; reservationId: string; cardId: string; accountId: string }[]>`
+    SELECT d.id::text, d."reservationId"::text AS "reservationId", d."cardId"::text AS "cardId", r."accountId"::text AS "accountId"
+      FROM "ScheduledDelivery" d JOIN "CreditReservation" r ON r.id = d."reservationId"
+     WHERE d."ownerId" = ${ownerId}::uuid AND d.status::text = ANY(${HOLDABLE}::text[]) ORDER BY d.id FOR UPDATE OF d`;
+  for (const r of rows) {
+    await tx.$executeRaw`UPDATE "ScheduledDelivery" SET status = 'CANCELLED', "cancelledAt" = ${now}, "holdReason" = NULL, "updatedAt" = ${now}, version = version + 1 WHERE id = ${r.id}::uuid`;
+    await settleReservation(tx, r.accountId, r.reservationId, "RELEASE", { now });
+    await tx.$executeRaw`UPDATE "Card" SET status = 'CANCELLED' WHERE id = ${r.cardId}::uuid AND status = 'SCHEDULED'`;
+  }
+  return rows.length;
 }

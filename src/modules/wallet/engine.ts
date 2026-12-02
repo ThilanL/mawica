@@ -76,6 +76,20 @@ export async function reallocateAccount(tx: Tx, accountId: string, now: Date): P
   return ensurePeriodGrants(tx, account, now);
 }
 
+/** Phase 3F: the owner confirmed account deletion. Nothing can be reserved, sent, scheduled or switched for this wallet any more. */
+export class AccountClosedError extends Error { constructor() { super("This account is closed"); } }
+
+/**
+ * Refuses a closed wallet. The wallet row is locked FOR NO KEY UPDATE: it conflicts with the closure (an UPDATE of a non-key column),
+ * so a spend and a concurrent account closure serialise (either the spend commits first and the deletion then cancels / releases it,
+ * or it sees the closure), while foreign-key checks from ledger inserts (KEY SHARE) are never blocked. Lock order everywhere:
+ * subscription row (if any) → wallet row → grants / schedules.
+ */
+export async function assertWalletOpen(tx: Tx, accountId: string): Promise<void> {
+  const [a] = await tx.$queryRaw<{ closedAt: Date | null }[]>`SELECT "closedAt" FROM "CreditAccount" WHERE id = ${accountId}::uuid FOR NO KEY UPDATE`;
+  if (a?.closedAt) throw new AccountClosedError();
+}
+
 /** The wallet reference the engine needs, by account id (Phase 3E: used by delivery revalidation, which never reads the plan itself). */
 export async function accountRef(tx: Tx, accountId: string): Promise<AccountRef> {
   return tx.creditAccount.findUniqueOrThrow({ where: { id: accountId }, select: { id: true, planKey: true, periodAnchor: true } });
@@ -118,6 +132,7 @@ export type ReserveResult = { reservationId: string; replay: boolean; status: "H
  */
 export async function reserveCredits(tx: Tx, account: AccountRef, opts: { key: string; request: unknown; premium: boolean; deliverAt?: Date | null; now: Date }): Promise<ReserveResult> {
   const hash = requestHash(opts.request);
+  await assertWalletOpen(tx, account.id); // Phase 3F: a closed wallet never reserves (manual sends, schedules, revalidation)
   const info = await ensurePeriodGrants(tx, account, opts.now);
   // Unlimited membership: no artificial balance is decremented; the reservation itself (unlimited = true) is the auditable usage
   // record. A premium send still uses a pass bought for THIS card first (approved Phase 3A rule 1); general passes are kept.

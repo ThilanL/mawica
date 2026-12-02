@@ -16,3 +16,9 @@ export async function getRequestUser(request: Request): Promise<SessionUser | nu
   const s = await auth.api.getSession({ headers: request.headers });
   return s?.user ? { id: s.user.id, email: s.user.email, emailVerified: s.user.emailVerified } : null;
 }
+
+/** Phase 3F: the user plus when the current session was created (recent sign-in check for destructive actions). */
+export async function getRequestSession(request: Request): Promise<{ user: SessionUser; createdAt: Date } | null> {
+  const s = await auth.api.getSession({ headers: request.headers });
+  return s?.user ? { user: { id: s.user.id, email: s.user.email, emailVerified: s.user.emailVerified }, createdAt: new Date(s.session.createdAt) } : null;
+}

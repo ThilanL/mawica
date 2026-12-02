@@ -32,7 +32,12 @@ const ctx = (id: string) => ({ params: Promise.resolve({ id }) });
 
 beforeAll(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2027-07-01T00:00:00.000Z")); });
 beforeEach(async () => { await db.rateLimit.deleteMany(); as(null); });
-afterAll(async () => { vi.useRealTimers(); await db.rateLimit.deleteMany(); await db.$disconnect(); });
+afterAll(async () => {
+  vi.useRealTimers();
+  await db.scheduledDelivery.deleteMany({ where: { card: { recipientName: "ProtectRoutes" } } }); // the delivery queue is global: leave none behind
+  await db.rateLimit.deleteMany();
+  await db.$disconnect();
+});
 
 async function awaitingSchedule(u: { id: string; email: string; emailVerified: boolean }) {
   const r = await createSchedule({ templateKey: "snow-globe", recipientName: "ProtectRoutes", senderName: "Sam", message: "Hi", musicTrackId: "snowlight-on-the-sleigh-path", saveRecipient: false, channel: "LINK", schedule: { localDate: "2027-07-10", localTime: "09:00", timeZone: "UTC" } } as never, u, { idempotencyKey: crypto.randomUUID(), now: new Date() });

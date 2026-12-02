@@ -56,6 +56,8 @@ export async function intent(tx: Tx, accountId: string, kind: string, dedupeKey:
 }
 
 export async function reallocate(tx: Tx, accountId: string, now: Date): Promise<void> {
+  const [w] = await tx.$queryRaw<{ closedAt: Date | null }[]>`SELECT "closedAt" FROM "CreditAccount" WHERE id = ${accountId}::uuid`;
+  if (w?.closedAt) return; // Phase 3F: a closed wallet never receives new allowances
   await reallocateAccount(tx, accountId, now);
 }
 

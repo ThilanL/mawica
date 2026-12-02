@@ -11,7 +11,8 @@ export type FailureCategory =
   // Phase 3E holds (not failures of the delivery itself; the card is held, nothing is consumed):
   | "MEMBERSHIP_SUSPENDED" // paused: paid membership suspended
   | "RENEWAL_UNVERIFIED" // paused: paid coverage ended without a verified renewal outcome (P3-12)
-  | "NEEDS_ENTITLEMENT"; // held: Unlimited ended and no card credit / pass is available
+  | "NEEDS_ENTITLEMENT" // held: Unlimited ended and no card credit / pass is available
+  | "ACCOUNT_CLOSED"; // Phase 3F: the owner deleted the account; the card is never published and its credit is released
 
 /** The delivery row is not (or no longer) held under this worker's fencing token: someone else owns the outcome. Nothing is written. */
 export class StaleLeaseError extends Error { constructor() { super("stale lease"); } }

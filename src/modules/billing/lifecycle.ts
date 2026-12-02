@@ -2,6 +2,7 @@ import "server-only";
 import { db } from "@/lib/db";
 import { audit, endGraceCarryOver, intent, isDate, lifecycleStateOf, lockSubscription, reallocate, setState, type LifecycleState, type SubRow, type Tx } from "./lifecycle-core";
 import { syncScheduleHolds } from "@/modules/delivery/holds";
+import { openResolution } from "@/modules/account/resolutions";
 import { applyScheduledAtRenewal, failChange, onCancellationRevoked, onCancellationScheduled, onSubscriptionEnded, reconcileChanges, recordActivation, settleChange } from "./switching";
 
 export { lifecycleStateOf, type LifecycleState } from "./lifecycle-core";
@@ -85,6 +86,16 @@ export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Pr
     if (s.livemode) throw new BillingFactRejectedError("LIVE_MODE", "Live-mode subscriptions are refused (release gate E1)");
     const fresh = await audit(tx, s, { kind: "FACT_RECEIVED", dedupeKey: `fact:${fact.factId}`, invoiceRef: "invoiceRef" in fact ? fact.invoiceRef : null, occurredAt: fact.occurredAt, detail: fact.kind });
     if (!fresh) return { outcome: "DUPLICATE", state: lifecycleStateOf(s, now), kinds: [] };
+    // Phase 3F: the owner deleted the account. Only facts that END or SUSPEND billing still apply; a delayed payment, recovery or change
+    // settlement never recreates paid entitlements: it is recorded for financial reconciliation (money to return) instead.
+    const [w] = await tx.$queryRaw<{ closedAt: Date | null }[]>`SELECT "closedAt" FROM "CreditAccount" WHERE id = ${s.accountId}::uuid FOR NO KEY UPDATE`; // subscription → wallet
+    if (w?.closedAt && !["CANCELLATION_SCHEDULED", "SUBSCRIPTION_ENDED", "ACCESS_SUSPENDED"].includes(fact.kind)) {
+      if (fact.kind === "PAYMENT_SUCCEEDED" || fact.kind === "CHANGE_SETTLED" || fact.kind === "ACCESS_RESTORED") {
+        await openResolution(tx, { accountId: s.accountId, kind: "PAYMENT_AFTER_CLOSURE", dedupeKey: `after_closure:${fact.factId}`, subscriptionId: s.id, invoiceRef: "invoiceRef" in fact ? fact.invoiceRef : null, amountMinor: fact.kind === "CHANGE_SETTLED" ? Math.max(0, fact.amountMinor) : null, now });
+      }
+      await audit(tx, s, { kind: "STALE_IGNORED", dedupeKey: `fact:${fact.factId}`, from: s.state, to: s.state, occurredAt: fact.occurredAt, detail: "account closed: no entitlement change" });
+      return { outcome: "STALE", state: lifecycleStateOf(s, now), kinds: ["STALE_IGNORED"] };
+    }
     const from = s.state;
     const kinds: string[] = [];
     const stale = async (detail: string) => { await audit(tx, s, { kind: "STALE_IGNORED", dedupeKey: `fact:${fact.factId}`, from, to: from, occurredAt: fact.occurredAt, detail }); return { outcome: "STALE" as const, state: lifecycleStateOf(s, now), kinds: ["STALE_IGNORED"] }; };
@@ -224,8 +235,10 @@ export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Pr
         break;
       }
     }
-    await reallocate(tx, s.accountId, now);
-    await syncScheduleHolds(tx, s.accountId, now); // Phase 3E: pause / release scheduled deliveries in the same transaction
+    if (!w?.closedAt) {
+      await reallocate(tx, s.accountId, now);
+      await syncScheduleHolds(tx, s.accountId, now); // Phase 3E: pause / release scheduled deliveries in the same transaction
+    }
     return { outcome: "APPLIED", state: lifecycleStateOf(s, now), kinds };
   }, { timeout: 15_000, maxWait: 15_000 });
 }
@@ -344,4 +357,20 @@ export async function reconcileLifecycle(tx: Tx, now: Date, accountId?: string):
     for (const problem of await reconcileChanges(tx, s.id, now)) out.push({ subscriptionId: s.id, problem });
   }
   return out;
+}
+
+/**
+ * Phase 3F: a staff-approved subscription refund with the explicit decision END_COVERAGE_NOW has been VERIFIED as refunded. Paid coverage
+ * ends now (endedReason REFUNDED): the customer is on Free from this instant. Allowance already used is never clawed back; purchased
+ * passes are never touched. Runs inside the refund-settlement transaction. Idempotent (an ended subscription is left as it is).
+ */
+export async function endSubscriptionForRefund(tx: Tx, subscriptionId: string, refundId: string, occurredAt: Date, now: Date): Promise<void> {
+  const s = await lockSubscription(tx, { id: subscriptionId });
+  if (!s || s.state === "ENDED") return;
+  const from = s.state;
+  await setState(tx, s, { state: "ENDED", endedReason: "REFUNDED", endedAt: occurredAt, stripeStatus: "canceled", graceStartedAt: null, graceEndsAt: null, graceInvoiceId: null });
+  await audit(tx, s, { kind: "ENDED", dedupeKey: `refund:${refundId}`, from, to: "ENDED", occurredAt, detail: "refund approved with END_COVERAGE_NOW" });
+  await onSubscriptionEnded(tx, s, occurredAt, "REFUNDED");
+  await reallocate(tx, s.accountId, now);
+  await syncScheduleHolds(tx, s.accountId, now);
 }

@@ -10,6 +10,7 @@ import { CLIENT_IP_HEADER, parseOrigins } from "@/modules/auth/request";
 import { sendAuthCode } from "@/modules/email/auth-code";
 import { markEmailSendFailed } from "@/modules/email/send-signal";
 import { ensureWallet } from "@/modules/wallet/wallet";
+import { isDeletedUser } from "@/modules/account/deleted";
 
 /**
  * Better Auth, pinned at 1.7.19 (compatibility proof: docs/accounts.md). Email one-time codes only: no passwords,
@@ -81,7 +82,13 @@ export const auth = betterAuth({
         },
       },
     },
-    session: { create: { after: async (session, ctx) => { await recordAudit("auth.sign_in", { userId: session.userId, ip: clientIpOf(ctx) }); } } },
+    session: {
+      create: {
+        // Phase 3F restore safeguard: a deleted account (e.g. a user row restored from an older backup) never gets a session again.
+        before: async (session) => (await isDeletedUser(session.userId)) ? false : undefined,
+        after: async (session, ctx) => { await recordAudit("auth.sign_in", { userId: session.userId, ip: clientIpOf(ctx) }); },
+      },
+    },
   },
   plugins: [
     emailOTP({

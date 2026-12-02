@@ -36,7 +36,7 @@ export class PassRefundIneligibleError extends Error {
 export class UnauthorisedPassOperationError extends Error {}
 
 type PassRow = {
-  id: string; accountId: string; grantId: string; orderId: string; status: "AVAILABLE" | "HELD" | "REDEEMED" | "REFUND_PENDING" | "REFUNDED";
+  id: string; accountId: string; grantId: string; orderId: string; status: "AVAILABLE" | "HELD" | "REDEEMED" | "REFUND_PENDING" | "REFUNDED" | "FORFEITED";
   intentRef: string | null; intentExpiresAt: Date | null; reservationId: string | null; purchasedAt: Date; remaining: number;
 };
 
@@ -225,6 +225,37 @@ export async function correctPassBalance(tx: Tx, opts: { accountId: string; pass
 }
 
 // ------------------------------------------------------------------ reconciliation
+
+// ------------------------------------------------------------------ Phase 3F: forfeiture and statutory refunds of used passes
+
+/**
+ * Account deletion (P3-2): the customer confirmed, with full information, that a pass they still own is given up. AVAILABLE → FORFEITED
+ * with a compensating ADJUST −1; a pass whose refund is pending at closure and later fails → FORFEITED with no balance change (it was
+ * already held out). Never deletes or rewrites history; the money side is recorded separately (FinancialResolution) when owed.
+ */
+export async function forfeitPass(tx: Tx, opts: { accountId: string; passId: string; actor: Actor; reason: string; evidenceRef: string }): Promise<"FORFEITED" | "ALREADY"> {
+  const pass = await lockPass(tx, opts.accountId, opts.passId);
+  if (pass.status === "FORFEITED") return "ALREADY";
+  if (pass.status !== "AVAILABLE" && pass.status !== "REFUND_PENDING") throw new PassStateError(pass.status, "Only an available or refund-pending pass can be forfeited");
+  let entry: bigint | undefined;
+  if (pass.status === "AVAILABLE") {
+    entry = await ledger(tx, opts.accountId, pass.grantId, "ADJUST", -1, `forfeited ${opts.evidenceRef}`);
+    await setGrantRemaining(tx, pass.grantId, 1, 0);
+  }
+  await tx.$executeRaw`UPDATE "PremiumPass" SET status = 'FORFEITED', "intentRef" = NULL, "intentExpiresAt" = NULL, "updatedAt" = now() WHERE id = ${pass.id}::uuid AND status::text IN ('AVAILABLE','REFUND_PENDING')`;
+  await event(tx, pass.id, "FORFEITED", opts.actor, { reason: opts.reason, evidenceRef: opts.evidenceRef, ledgerEntryId: entry });
+  return "FORFEITED";
+}
+
+/**
+ * A staff-authorised statutory refund of an already-USED pass completed: money only. The pass stays REDEEMED (the card stays
+ * delivered), no new pass is created and no balance changes, so the wallet can never go negative because money was returned.
+ */
+export async function recordUsedPassStatutoryRefund(tx: Tx, opts: { accountId: string; passId: string; actor: Actor; refundRef: string; reason: string }): Promise<void> {
+  const pass = await lockPass(tx, opts.accountId, opts.passId);
+  if (pass.status !== "REDEEMED") throw new PassStateError(pass.status, "Only a redeemed pass takes a used-pass statutory refund");
+  await event(tx, pass.id, "STATUTORY_REFUNDED", opts.actor, { reason: opts.reason, evidenceRef: opts.refundRef });
+}
 
 export type PassDrift = { passId: string | null; grantId: string; problem: "BALANCE_MISMATCH" | "MISSING_PASS_ROW" | "RESERVATION_MISMATCH" };
 

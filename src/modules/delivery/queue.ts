@@ -55,6 +55,8 @@ export async function claimDue(workerId: string, now: Date, opts: { limit: numbe
     WITH due AS (
       SELECT id FROM "ScheduledDelivery"
        WHERE status = 'SCHEDULED' AND channel = 'LINK' AND "nextAttemptAt" <= ${now}
+         AND NOT EXISTS (SELECT 1 FROM "CreditReservation" r JOIN "CreditAccount" a ON a.id = r."accountId"
+                          WHERE r.id = "ScheduledDelivery"."reservationId" AND a."closedAt" IS NOT NULL) -- Phase 3F: never claim for a closed account
        ORDER BY "nextAttemptAt", id
        LIMIT ${opts.limit} FOR UPDATE SKIP LOCKED),
     claimed AS (
@@ -162,6 +164,10 @@ async function publishTx(claim: Claim, ctx: Ctx): Promise<Outcome> {
 
     // Phase 3E gate: the membership decides at THIS instant (subscription row locked FOR SHARE until commit).
     const gate = await scheduledDeliveryGate(tx, l.accountId, now, { lock: true });
+    // Phase 3F: the owner confirmed account deletion. Wallet row locked AFTER the subscription (the lifecycle's order) FOR NO KEY UPDATE,
+    // so a concurrent closure serialises with this publish without blocking ledger foreign-key checks.
+    const [w] = await tx.$queryRaw<{ closedAt: Date | null }[]>`SELECT "closedAt" FROM "CreditAccount" WHERE id = ${l.accountId}::uuid FOR NO KEY UPDATE`;
+    if (w?.closedAt) return terminalFail(tx, l, now, claim.attemptNo, "ACCOUNT_CLOSED");
     if (gate.gate !== "ELIGIBLE") {
       await holdClaimed(tx, l, claim, now, { status: "PAUSED", reason: gate.reason!, ref: gate.ref! });
       await pauseForGate(tx, l.accountId, gate, now); // the rest of the account's waiting cards, one consolidated notification

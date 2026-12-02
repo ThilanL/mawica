@@ -55,6 +55,9 @@ export default async function AccountPage() {
         <div className="mt-6">
           <AccountSettings initial={{ email: user.email, emailVerified: user.emailVerified, displayName: profile.displayName, timeZone: profile.timeZone }} />
         </div>
+        <p className="mt-8 text-center text-sm text-ink-soft">
+          <Link href="/account/delete" className="font-semibold underline underline-offset-4 hover:text-midnight">Delete my account</Link>
+        </p>
       </div>
     </main>
   );
