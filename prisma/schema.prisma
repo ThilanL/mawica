@@ -714,6 +714,17 @@ model BillingOrder {
   intentExpiresAt         DateTime?          @db.Timestamptz(3)
   fulfilledAt             DateTime?          @db.Timestamptz(3)
   lastStripeEventAt       DateTime?          @db.Timestamptz(3)
+  /// E2B: the Stripe price the server resolved by lookup key when the Checkout order was created. Set = a Checkout order, whose
+  /// price, amount and purpose are then immutable (trigger billing_order_guard) and which is sandbox-only until E4 (CHECK).
+  stripePriceId           String?            @db.VarChar(255)
+  /// E2B: "general" or "card" (card = earmarked for the card being published; intentRef set). CHECK billing_order_purpose.
+  purpose                 String?            @db.VarChar(10)
+  /// E2B: when the Checkout Session expires (Stripe expires_at).
+  checkoutExpiresAt       DateTime?          @db.Timestamptz(3)
+  /// E2B: verified payment time (the charge's created time). Required once a Checkout order has been paid (CHECK).
+  paidAt                  DateTime?          @db.Timestamptz(3)
+  /// E2B: machine-readable reason for the latest status (e.g. SESSION_EXPIRED, ASYNC_PAYMENT_FAILED, PAID_AFTER_CLOSURE).
+  statusReason            String?            @db.VarChar(40)
   livemode                Boolean
   createdAt               DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt               DateTime           @updatedAt @db.Timestamptz(3)
@@ -723,6 +734,7 @@ model BillingOrder {
 
   @@unique([accountId, idempotencyKey])
   @@index([accountId, createdAt])
+  @@index([accountId, status, createdAt])
 }
 
 /// A settled Stripe payment (charge) for reconciliation and finance actuals: amounts, fees and refunds in cents.
