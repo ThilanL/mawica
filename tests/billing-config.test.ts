@@ -93,9 +93,12 @@ describe("payment feature gates (all purchasing disabled in Phase 2)", () => {
     expect(CATALOGUE.every((e) => e.purchasable === false)).toBe(true);
   });
   it("no page, layout or component imports pricing or billing code yet (no customer-facing price or purchase surface in E1)", () => {
-    const ui = walk("src/app").concat(walk("src/components")).filter((f) => !f.startsWith(path.join("src", "app", "api", "stripe")));
+    // E2B B2: exactly two server routes may reach billing code, both behind the purchase gate (404 while closed). No page or component.
+    const E2B_ROUTES = [path.join("src", "app", "api", "billing", "checkout", "premium-pass", "route.ts"), path.join("src", "app", "api", "billing", "orders", "[id]", "route.ts")];
+    const ui = walk("src/app").concat(walk("src/components")).filter((f) => !f.startsWith(path.join("src", "app", "api", "stripe")) && !E2B_ROUTES.includes(f));
     const offenders = ui.filter((f) => /@\/modules\/billing\/|@\/lib\/stripe|from\s+["']stripe["']/.test(readFileSync(f, "utf8")));
     expect(offenders).toEqual([]);
+    for (const f of E2B_ROUTES) expect(readFileSync(f, "utf8")).toMatch(/await authorizeBilling\(request/);
   });
 });
 

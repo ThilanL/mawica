@@ -408,7 +408,7 @@ These layers are independent; each alone prevents a second pass:
 **Out of scope for E2B:** Plus subscriptions, Customer Portal, refunds through Stripe, disputes, receipts and email, Corporate, Unlimited, Event, staging, production and E3.
 
 ## 20. Progress
-### B1: complete (2 December 2026, uncommitted; awaiting owner review)
+### B1: complete (2 December 2026, committed 18555fa)
 Decisions D-1 to D-7 were approved as recommended.
 
 **Migration `20261204090000_e2b_premium_checkout`:**
@@ -429,3 +429,59 @@ Decisions D-1 to D-7 were approved as recommended.
 **Checks:** TypeScript clean. ESLint (tracked and new): 0 errors, 2 warnings that were already present. Prisma valid. Build compiled. Secret scan 0/0. Whitespace clean.
 
 **Stripe and gates:** no Stripe object was created (the only network call was one read-only price list with the E1 key). The gates are unchanged (all off).
+
+### B2: complete (2 December 2026, committed)
+**Runtime guard (D-1):** `purchase-gate.ts`. `premiumCheckoutOpen()` = code gates `checkout` AND `premiumPurchases` AND `purchaseRuntimeAllowed()`. The runtime half requires all of:
+- a restricted sandbox key (`rk_test_`)
+- `livePayments` off
+- `NODE_ENV` not `production`
+- `MAWICA_DEPLOY_ENV` unset or `local`
+
+The code gates are unchanged (all off), so purchasing is closed.
+
+**Service:** `checkout/premium-pass.ts`, in this order:
+1. gate, restore lock, Idempotency-Key format
+2. server-side price
+3. own Customer
+4. one transaction (wallet lock; idempotent order lookup with body hash; D-6 cap of 3 unexpired pending orders; INSERT)
+5. the Checkout Session, created outside the transaction with the per-order Stripe idempotency key `mawica-checkout-<orderId>`
+6. the returned session is validated: sandbox, payment mode, same order, same Customer, 299 aud, `https://checkout.stripe.com`. Otherwise it is expired best-effort and nothing is returned.
+7. compare-and-set of the session id and expiry
+
+A retry with the same key resumes the open session. An expired session closes the order (EXPIRED, `SESSION_EXPIRED`). A completed session reports PAYMENT_PROCESSING, and a paid order is never re-sold. Nothing is granted here.
+
+**Session parameters (§6):**
+- mode payment, one line item; Customer, `client_reference_id` and metadata (wallet, order, catalogue code) also on the PaymentIntent
+- `expires_at` now + 31 min (D-5); no promotion codes; `submit_type` pay
+- **Plan correction:** this SDK/API version has no `payment_method_types` on Checkout Sessions. D-4 (card only) is implemented with `allowed_payment_method_types: ["card"]`, plus `adaptive_pricing: { enabled: false }` (AUD only).
+
+**Routes (both 404 to everyone while the gate is closed, before any other check):**
+- `POST /api/billing/checkout/premium-pass`: Origin, session, 10 per user per hour (D-6), Idempotency-Key header, strict body `{purpose:"general"}` or `{purpose:"card", publishKey}`. 201 for new, 200 for replay; `{orderId, checkoutUrl}` only.
+- `GET /api/billing/orders/[id]`: session, owner only. Another user's order, a malformed id and a missing id all give the same 404. No Stripe ids or amounts.
+- Errors are short codes with no identifiers. Unknown errors become a generic 500.
+
+**Existing invariant tests narrowed (owner to review):** two release-gate inventory tests asserted that no billing or checkout route exists.
+- `tests/phase3-reconciliation.test.ts` now requires the billing/checkout/refund/portal route list to be exactly the two B2 routes.
+- `tests/billing-config.test.ts` now exempts exactly those two route files from the "no UI reaches billing code" rule.
+
+Both tests also require each of those routes to call `authorizeBilling` (the gate). No page or component may reach billing code, and no refund or portal route may exist.
+
+**Tests:** `tests/e2b-b2.test.ts` (34 tests). Coverage:
+- the runtime guard matrix
+- exact session parameters and the strict body schema
+- gate closed means no Stripe call
+- order and session creation, card earmark, replay and resume, key reuse (422)
+- concurrency: one key gives one order and one session; five keys give exactly 3 orders
+- expired orders do not count towards the cap
+- expired, complete and paid sessions
+- 8 tampered provider responses are refused and expired
+- closed wallet, deletion in progress and restore lock make no session
+- a catalogue mismatch makes no order
+- owner-only status
+- routes: 404 while closed; with the gate open (test seam), 401, 403 and 400 checks, 201 then 200, owner 200 and other user 404, and no identifier leaks
+
+Full suite 3× on the fresh database `mawica_test_e2b2_20261202`: **918/918** each run.
+
+**Checks:** TypeScript clean. ESLint on `src`, `tests` and `scripts`: exit 0. Prisma valid. Build compiled; both routes are listed as dynamic. Secret scan clean. Whitespace clean.
+
+**Stripe:** no network call and no Stripe object in B2. All Stripe calls in the tests are a fake gateway.

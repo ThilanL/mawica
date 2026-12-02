@@ -1,0 +1,62 @@
+import "server-only";
+import { allowedOrigins } from "@/lib/auth";
+import { isAllowedOrigin } from "@/modules/auth/request";
+import { getRequestUser, type SessionUser } from "@/modules/auth/session";
+import { AccountClosedError } from "@/modules/wallet/engine";
+import { hashFor } from "@/modules/security/client-hash";
+import { hit } from "@/modules/security/rate-limit";
+import { json } from "@/modules/scheduling/http";
+import { BillingCustomerError } from "@/modules/billing/customers";
+import { CheckoutError } from "@/modules/billing/checkout/premium-pass";
+import { premiumCheckoutOpen } from "@/modules/billing/purchase-gate";
+import { StripeUnavailableError } from "@/modules/billing/stripe-gateway";
+
+export { json };
+
+/** While purchasing is closed (the committed state) every billing purchase route answers exactly like a route that does not exist. */
+export function notFound(): Response {
+  return json({ error: "Not found" }, 404);
+}
+
+/**
+ * Shared guard for the E2B billing routes. Order: purchase gate (closed → 404, nothing else is evaluated) → Origin (mutations) →
+ * session (the user only ever comes from the session) → per-user rate limit.
+ */
+export async function authorizeBilling(request: Request, opts: { mutating: boolean; bucket: string; limit: number }): Promise<{ user: SessionUser } | { response: Response }> {
+  if (!premiumCheckoutOpen()) return { response: notFound() };
+  if (opts.mutating && !isAllowedOrigin(request.headers, allowedOrigins)) return { response: json({ error: "Forbidden" }, 403) };
+  const user = await getRequestUser(request).catch(() => null);
+  if (!user) return { response: json({ error: "Sign in required", code: "SIGN_IN_REQUIRED" }, 401) };
+  const rl = await hit(hashFor(`billing-${opts.bucket}`, user.id), opts.limit, 3600);
+  if (!rl.allowed) return { response: json({ error: "Too many requests. Please try again shortly.", code: "RATE_LIMITED" }, 429, { "Retry-After": String(rl.retryAfterSeconds) }) };
+  return { user };
+}
+
+const MESSAGES: Partial<Record<string, string>> = {
+  NOT_AVAILABLE: "Not found",
+  RESTORE_LOCKED: "Purchases are temporarily unavailable.",
+  CATALOGUE_UNAVAILABLE: "Purchases are temporarily unavailable.",
+  IDEMPOTENCY_KEY_REUSED: "That request key was already used for a different request.",
+  INVALID_IDEMPOTENCY_KEY: "A valid Idempotency-Key header is required.",
+  ALREADY_PAID: "This purchase is already paid.",
+  ORDER_CLOSED: "This purchase has ended. Please start again.",
+  PAYMENT_PROCESSING: "Your payment is being confirmed.",
+  TOO_MANY_PENDING_ORDERS: "You have unfinished purchases. Complete or wait for them to expire first.",
+  PROVIDER_RESPONSE_INVALID: "Purchases are temporarily unavailable.",
+};
+
+/** Maps billing errors to short, safe responses. Unknown errors become a generic 500 and are never echoed. */
+export function billingErrorResponse(e: unknown): Response {
+  if (e instanceof CheckoutError) {
+    if (e.code === "NOT_AVAILABLE") return notFound();
+    return json({ error: MESSAGES[e.code] ?? "Request refused", code: e.code, ...(e.orderId && (e.code === "ALREADY_PAID" || e.code === "PAYMENT_PROCESSING") ? { orderId: e.orderId } : {}) }, e.status);
+  }
+  if (e instanceof AccountClosedError) return json({ error: "This account is closed.", code: "ACCOUNT_CLOSED" }, 409);
+  if (e instanceof BillingCustomerError) {
+    if (e.code === "DELETION_IN_PROGRESS") return json({ error: "This account is being deleted.", code: "ACCOUNT_CLOSED" }, 409);
+    return json({ error: "Purchases are temporarily unavailable.", code: "UNAVAILABLE" }, 503);
+  }
+  if (e instanceof StripeUnavailableError) return json({ error: "Purchases are temporarily unavailable.", code: "UNAVAILABLE" }, 503);
+  console.error("billing request failed"); // generic on purpose: no identifiers, keys or amounts in logs
+  return json({ error: "Something went wrong. Please try again." }, 500);
+}
