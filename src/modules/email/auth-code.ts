@@ -9,7 +9,7 @@ let service: EmailService | undefined;
 /** Lazily built once per process. Config problems are logged once as codes (never values) and make sending fail closed. */
 export function getEmailService(): EmailService {
   if (!service) {
-    service = createEmailService({ ...env, NODE_ENV: process.env.NODE_ENV }, { limiter: hit, outboxMeta: () => ({ purpose: "auth-code" }) });
+    service = createEmailService({ ...env, NODE_ENV: process.env.NODE_ENV, MAWICA_DEPLOY_ENV: process.env.MAWICA_DEPLOY_ENV }, { limiter: hit, outboxMeta: () => ({ purpose: "auth-code" }) });
     for (const p of service.config.problems) console.error(JSON.stringify({ event: "email.config", problem: p }));
   }
   return service;

@@ -20,6 +20,7 @@ import { claimDue, processClaim, runOnce } from "@/modules/delivery/queue";
 import { readJson } from "@/modules/scheduling/http";
 import { getRequestUser } from "@/modules/auth/session";
 import { postgresMediaStore, type MediaStore } from "@/modules/media/store";
+import { simulatedCancellationAdapter } from "@/modules/billing/provider-adapters";
 
 // Stripe Phase 3G cross-phase journeys (A–K) and regression tests for the security review findings (F1–F11).
 // Controlled clocks, simulated verified facts, mocked media store, local file deletion registry. No Stripe, no external calls.
@@ -89,7 +90,7 @@ const row = (id: string) => db.scheduledDelivery.findUniqueOrThrow({ where: { id
 const settle = (refundId: string, ref: string, amount: number, outcome: "SUCCEEDED" | "FAILED" = "SUCCEEDED", factId = uid("rf_"), when = t(20 * DAY)) =>
   applyRefundOutcome({ factId, refundId, providerRefundRef: ref, outcome, amountMinor: amount, currency: "aud", occurredAt: when }, when);
 const del = (p: P, when: Date, deps: Parameters<typeof requestAccountDeletion>[1] = {}) =>
-  requestAccountDeletion({ user: p.u, authenticatedAt: new Date(when.getTime() - MIN), requestKey: key(), confirmation: "DELETE", acknowledgeForfeiture: true, now: when }, { media, registry: registry(), ...deps });
+  requestAccountDeletion({ user: p.u, authenticatedAt: new Date(when.getTime() - MIN), requestKey: key(), confirmation: "DELETE", acknowledgeForfeiture: true, now: when }, { cancellation: simulatedCancellationAdapter, media, registry: registry(), ...deps });
 
 afterAll(async () => {
   const drift = await run(async (tx) => (await Promise.all(accounts.map((a) => reconcile(tx, a)))).flat());
@@ -230,7 +231,7 @@ describe("cross-phase journeys", () => {
     expect((await db.premiumPass.findUniqueOrThrow({ where: { id: held.passId } })).status).toBe("FORFEITED"); // released, then given up
     expect((await db.premiumPass.findUniqueOrThrow({ where: { id: refunding.passId } })).status).toBe("AVAILABLE"); // open refund continues
     await applyBillingFact(f.status("CANCELLATION_SCHEDULED", t(4 * DAY)), t(4 * DAY));
-    await resumeDeletions(t(4 * DAY), { media, registry: registry() });
+    await resumeDeletions(t(4 * DAY), { cancellation: simulatedCancellationAdapter, media, registry: registry() });
     expect(await db.user.findUnique({ where: { id: p.u.id } })).toBeNull();
     expect(await db.ledgerEntry.count({ where: { accountId: p.acc.id } })).toBeGreaterThan(ledgerBefore);
     expect(await db.billingSubscription.findUnique({ where: { id: sub.id } })).not.toBeNull();
@@ -247,7 +248,7 @@ describe("cross-phase journeys", () => {
     const s = await submitRefund({ refundId: r.id, now: t(DAY) });
     await del(p, t(2 * DAY));
     await applyBillingFact(f.ended(t(2 * DAY + H)), t(2 * DAY + H));
-    await resumeDeletions(t(2 * DAY + H), { media, registry: registry() });
+    await resumeDeletions(t(2 * DAY + H), { cancellation: simulatedCancellationAdapter, media, registry: registry() });
     const grantsBefore = await db.creditGrant.count({ where: { accountId: p.acc.id } });
     expect((await applyBillingFact(f.paid(P1, P2, P1), P1)).outcome).toBe("STALE");
     expect((await applyBillingFact(f.status("ACCESS_RESTORED", P1), P1)).outcome).toBe("STALE");
@@ -276,9 +277,9 @@ describe("cross-phase journeys", () => {
       expect((await runOnce({ policy: DEFAULT_POLICY, clock: () => t(5 * DAY), workerId: "w-restore" })).claimed).toBe(0);
       const broken = path.join(regDir, `broken-${n}.jsonl`);
       writeFileSync(broken, "{not json\n");
-      await expect(reapplyDeletionsFromRegistry(fileDeletionRegistry(broken), t(6 * DAY), { media })).rejects.toBeInstanceOf(RegistryUnavailableError);
+      await expect(reapplyDeletionsFromRegistry(fileDeletionRegistry(broken), t(6 * DAY), { cancellation: simulatedCancellationAdapter, media })).rejects.toBeInstanceOf(RegistryUnavailableError);
       expect(await db.user.findUnique({ where: { id: p.u.id } })).not.toBeNull(); // fail-safe: nothing changed
-      const out = await reapplyDeletionsFromRegistry(reg, t(6 * DAY), { media });
+      const out = await reapplyDeletionsFromRegistry(reg, t(6 * DAY), { cancellation: simulatedCancellationAdapter, media });
       expect(out.reapplied).toBe(1);
       expect(out.subscriptionsToReconcile).toContain(sub.id); // provider state to reconcile before billing resumes
     } finally { delete process.env.MAWICA_RESTORE_LOCK; }
@@ -288,7 +289,7 @@ describe("cross-phase journeys", () => {
     expect(await db.accountDeletion.findFirstOrThrow({ where: { accountId: p.acc.id } })).toMatchObject({ status: "COMPLETED", reference });
     expect(await db.scheduledDelivery.findUnique({ where: { id } })).toBeNull(); // cancelled then removed with the user row
     expect(await db.billingSubscription.findUnique({ where: { id: sub.id } })).not.toBeNull(); // financial records kept
-    expect((await reapplyDeletionsFromRegistry(reg, t(7 * DAY), { media })).reapplied).toBe(0); // idempotent
+    expect((await reapplyDeletionsFromRegistry(reg, t(7 * DAY), { cancellation: simulatedCancellationAdapter, media })).reapplied).toBe(0); // idempotent
   });
   it("K: refunds, redemptions, switching, delivery, recovery and deletion racing on one account stay consistent", async () => {
     for (let round = 0; round < 3; round++) {
@@ -371,7 +372,7 @@ describe("security review regressions (F1–F11)", () => {
     await applyBillingFact(f.failed(P1, P1), at(H)); // arrears → contact kept while open
     await del(p, at(2 * H));
     await applyBillingFact(f.ended(at(3 * H)), at(3 * H));
-    await resumeDeletions(at(3 * H), { media, registry: registry() });
+    await resumeDeletions(at(3 * H), { cancellation: simulatedCancellationAdapter, media, registry: registry() });
     const r = await db.financialResolution.findFirstOrThrow({ where: { accountId: p.acc.id, kind: "ARREARS_AT_CLOSURE" } });
     expect(r.contactEmail).toBe(p.u.email);
     const later = new Date(r.contactRetainUntil!.getTime() + MIN);
@@ -401,16 +402,16 @@ describe("security review regressions (F1–F11)", () => {
   it("F7: confirmation revokes sessions and closes the wallet atomically, even if the registry is unavailable; retries back off and escalate", async () => {
     const p = await person();
     await db.session.create({ data: { userId: p.u.id, token: uid("tok_"), expiresAt: t(30 * DAY) } });
-    const d = await requestAccountDeletion({ user: p.u, authenticatedAt: t(DAY), requestKey: key(), confirmation: "DELETE", acknowledgeForfeiture: true, now: t(DAY) }, { media, registry: null });
+    const d = await requestAccountDeletion({ user: p.u, authenticatedAt: t(DAY), requestKey: key(), confirmation: "DELETE", acknowledgeForfeiture: true, now: t(DAY) }, { cancellation: simulatedCancellationAdapter, media, registry: null });
     expect(d.status).toBe("RETRY_REQUIRED");
     expect(await db.session.count({ where: { userId: p.u.id } })).toBe(0);
     expect((await db.creditAccount.findUniqueOrThrow({ where: { id: p.acc.id } })).closedAt).not.toBeNull();
     const row1 = await db.accountDeletion.findFirstOrThrow({ where: { accountId: p.acc.id } });
     expect(row1).toMatchObject({ resumeAt: "IDENTITY_CONFIRMED", attempts: 1, escalationReason: "DELETION_REGISTRY_UNAVAILABLE" });
     expect(row1.nextAttemptAt).toEqual(new Date(t(DAY).getTime() + RETRY_BASE_MS));
-    await resumeDeletions(new Date(t(DAY).getTime() + RETRY_BASE_MS - 1), { media, registry: null });
+    await resumeDeletions(new Date(t(DAY).getTime() + RETRY_BASE_MS - 1), { cancellation: simulatedCancellationAdapter, media, registry: null });
     expect(await db.accountDeletion.findUniqueOrThrow({ where: { id: row1.id } })).toMatchObject({ status: "RETRY_REQUIRED", attempts: 1 }); // backoff respected: not retried early
-    expect(await advanceDeletion(row1.id, t(2 * DAY), { media, registry: registry() })).toBe("COMPLETED");
+    expect(await advanceDeletion(row1.id, t(2 * DAY), { cancellation: simulatedCancellationAdapter, media, registry: registry() })).toBe("COMPLETED");
     expect(ESCALATE_AFTER_ATTEMPTS).toBeGreaterThan(1);
   });
   it("F7 (billing): an unconfirmed provider cancellation escalates, then data is removed while the matter stays open and is never marked confirmed", async () => {
@@ -420,10 +421,10 @@ describe("security review regressions (F1–F11)", () => {
     const d = await del(p, t(DAY));
     expect(d.status).toBe("BILLING_CANCELLATION_PENDING");
     const id = (await db.accountDeletion.findFirstOrThrow({ where: { accountId: p.acc.id } })).id;
-    await advanceDeletion(id, new Date(t(DAY).getTime() + BILLING_ESCALATE_AFTER_MS + MIN), { media, registry: registry() });
+    await advanceDeletion(id, new Date(t(DAY).getTime() + BILLING_ESCALATE_AFTER_MS + MIN), { cancellation: simulatedCancellationAdapter, media, registry: registry() });
     expect(await db.accountDeletion.findUniqueOrThrow({ where: { id } })).toMatchObject({ status: "BILLING_CANCELLATION_PENDING", escalationReason: "BILLING_CANCELLATION_UNCONFIRMED" });
     expect(await db.user.findUnique({ where: { id: p.u.id } })).not.toBeNull();
-    expect(await advanceDeletion(id, new Date(t(DAY).getTime() + BILLING_PROCEED_AFTER_MS + MIN), { media, registry: registry() })).toBe("COMPLETED");
+    expect(await advanceDeletion(id, new Date(t(DAY).getTime() + BILLING_PROCEED_AFTER_MS + MIN), { cancellation: simulatedCancellationAdapter, media, registry: registry() })).toBe("COMPLETED");
     const done = await db.accountDeletion.findUniqueOrThrow({ where: { id } });
     expect(done.billingConfirmedAt).toBeNull();
     expect(done.billingUnconfirmedAt).not.toBeNull();
@@ -443,7 +444,7 @@ describe("security review regressions (F1–F11)", () => {
     // The customer saw "no passes to give up" (refund in progress), then the refund was withdrawn before confirming.
     const { cancelRefund } = await import("@/modules/billing/refunds");
     await cancelRefund({ refundId: r.id, actor: { type: "CUSTOMER", id: p.u.id }, accountId: p.acc.id, now: t(DAY) });
-    await expect(requestAccountDeletion({ user: p.u, authenticatedAt: t(DAY), requestKey: key(), confirmation: "DELETE", acknowledgeForfeiture: false, now: t(DAY) }, { media, registry: registry() })).rejects.toMatchObject({ code: "FORFEITURE_NOT_ACKNOWLEDGED" });
+    await expect(requestAccountDeletion({ user: p.u, authenticatedAt: t(DAY), requestKey: key(), confirmation: "DELETE", acknowledgeForfeiture: false, now: t(DAY) }, { cancellation: simulatedCancellationAdapter, media, registry: registry() })).rejects.toMatchObject({ code: "FORFEITURE_NOT_ACKNOWLEDGED" });
     expect((await db.premiumPass.findUniqueOrThrow({ where: { id: passId } })).status).toBe("AVAILABLE");
     expect((await db.creditAccount.findUniqueOrThrow({ where: { id: p.acc.id } })).closedAt).toBeNull();
   });

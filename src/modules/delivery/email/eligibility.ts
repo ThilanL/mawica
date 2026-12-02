@@ -33,5 +33,8 @@ export function checkEmailEligibility(i: EligibilityInput): { eligible: boolean;
   return { eligible: reasons.length === 0, reasons };
 }
 
-/** Email delivery stays off unless the operator sets EMAIL_DELIVERY_ENABLED=1. Even then nothing is sent until a real transport is implemented. */
-export const emailDeliveryEnabled = (env: Record<string, string | undefined> = process.env) => env.EMAIL_DELIVERY_ENABLED === "1";
+/**
+ * Email delivery stays off unless the operator sets EMAIL_DELIVERY_ENABLED=1. Even then nothing is sent until a real transport is
+ * implemented. Never in staging (MAWICA_DEPLOY_ENV=staging): greetings go to third-party recipients, who are never test users.
+ */
+export const emailDeliveryEnabled = (env: Record<string, string | undefined> = process.env) => env.EMAIL_DELIVERY_ENABLED === "1" && env.MAWICA_DEPLOY_ENV?.trim() !== "staging";

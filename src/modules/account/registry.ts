@@ -64,6 +64,8 @@ export function fileDeletionRegistry(file: string): DeletionRegistry {
 export function configuredDeletionRegistry(): DeletionRegistry | null {
   const p = process.env.MAWICA_DELETION_REGISTRY_PATH;
   if (p) return fileDeletionRegistry(p);
+  const deploy = process.env.MAWICA_DEPLOY_ENV?.trim();
+  if (deploy && deploy !== "local") return null; // staging/production: never the test-only temp-file registry, even with MAWICA_ENV=local
   if (process.env.NODE_ENV === "production" && process.env.MAWICA_ENV !== "local") return null;
   return fileDeletionRegistry(path.join(tmpdir(), "mawica-deletion-registry.jsonl"));
 }

@@ -64,5 +64,10 @@ describe("build wiring", () => {
     expect(docker).toContain('ARG MAWICA_NOINDEX=""');
     expect(docker).toContain('MAWICA_NOINDEX="$MAWICA_NOINDEX" npm run build');
     expect(docker).not.toMatch(/ENV[^\n]*MAWICA_NOINDEX/);
+    // Staging readiness C-2: the staging web build also knows it is staging (per-request purchase pages); same scoping, default off.
+    expect(wf).toContain("--build-arg MAWICA_DEPLOY_ENV=staging");
+    expect(docker).toContain('ARG MAWICA_DEPLOY_ENV=""');
+    expect(docker).toContain('MAWICA_DEPLOY_ENV="$MAWICA_DEPLOY_ENV" \\\n');
+    expect(docker).not.toMatch(/^ENV[^\n]*MAWICA_DEPLOY_ENV/m); // never baked into an image
   });
 });

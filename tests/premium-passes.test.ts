@@ -4,12 +4,13 @@ import { afterAll, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
 import { balances, ensurePeriodGrants, InsufficientCreditsError, intentRefFor, reconcile, reserveCredits, settleReservation } from "@/modules/wallet/engine";
 import { publishOwnedCard } from "@/modules/wallet/publish";
-import { assignPlan, ensureWallet } from "@/modules/wallet/wallet";
+import { assignPlan, ensureWallet, walletSummary } from "@/modules/wallet/wallet";
 import {
   beginPassRefund, completePassRefund, correctPassBalance, failPassRefund, grantPremiumPasses, passRefundEligibility,
   PassStateError, reconcilePasses, releaseEarmark, reverseRedemption, UnauthorisedPassOperationError,
 } from "@/modules/wallet/passes";
 import { PAYMENT_GATES } from "@/modules/billing/flags";
+import { createSchedule } from "@/modules/scheduling/service";
 
 // Controlled clock: every operation receives an explicit `now`; nothing waits in real time.
 const T0 = new Date("2027-03-10T09:00:00.000Z");
@@ -170,6 +171,28 @@ describe("card-specific purchase (7-day earmark)", () => {
     await expect(publish(u, premiumCard, { now: at(6.99) })).rejects.toBeInstanceOf(InsufficientCreditsError);
     await publish(u, premiumCard, { now: at(7) });
     expect(await passRow(g.passId)).toMatchObject({ status: "REDEEMED", orderId: order.id });
+  });
+  it("the wallet summary shows bought passes apart from plan credits, and which ones work for any card (display only)", async () => {
+    const { u, acc } = await mkAccount({ verified: true });
+    expect((await walletSummary(u, at(1))).premium).toMatchObject({ remaining: 1, passes: 0, passesForAnyCard: 0 });
+    await grant((await paidOrder(acc.id, { intentKey: key("card") })).id);
+    await grant((await paidOrder(acc.id)).id);
+    expect((await walletSummary(u, at(1))).premium).toMatchObject({ remaining: 1, welcomeCredit: 1, passes: 2, passesForAnyCard: 1 });
+    expect((await walletSummary(u, at(7))).premium).toMatchObject({ passes: 2, passesForAnyCard: 2 }); // earmark ended
+  });
+  it("scheduling uses passes like publishing: this card's earmarked pass by its key, else a general pass with no card credit", async () => {
+    const { u, acc } = await mkAccount({ verified: true });
+    await publish(u, premiumCard); // welcome credit gone
+    const cardKey = key("card");
+    const [mark] = await grant((await paidOrder(acc.id, { intentKey: cardKey })).id);
+    const input = { ...premiumCard, saveRecipient: false, channel: "LINK", schedule: { localDate: "2027-03-20", localTime: "09:00", timeZone: "UTC" } };
+    await createSchedule(input as never, u, { idempotencyKey: cardKey, now: at(1) });
+    expect(await passRow(mark.passId)).toMatchObject({ status: "HELD" });
+    for (let i = 0; i < 9; i++) await publish(u, standardCard); // 1 TOTAL went with the welcome publish; the earmarked schedule used none
+    const [gen] = await grant((await paidOrder(acc.id)).id);
+    await createSchedule({ ...input, recipientName: "PassTest2" } as never, u, { idempotencyKey: key("s"), now: at(1) });
+    expect(await passRow(gen.passId)).toMatchObject({ status: "HELD" });
+    expect(await bal(acc.id, at(1))).toMatchObject({ total: 0, premium: 0, passes: 0 });
   });
   it("an earmark can be released early (audited), making the pass general immediately", async () => {
     const { u, acc } = await mkAccount();
@@ -357,7 +380,8 @@ describe("database guarantees", () => {
 describe("boundaries", () => {
   it("nothing outside the wallet module can create passes (no route, page, webhook or component), and every payment gate is still off", () => {
     const hits = execFileSync("grep", ["-rln", "grantPremiumPasses", "src", "--include=*.ts", "--include=*.tsx"], { encoding: "utf8" }).split("\n").filter(Boolean).filter((f) => !f.includes("generated")).sort();
-    expect(hits).toEqual(["src/modules/wallet/passes.ts"]);
+    // E2B B3: the single approved crediting path is verified Checkout fulfilment (plan §8); still no route, page, webhook or component.
+    expect(hits).toEqual(["src/modules/billing/checkout/fulfil.ts", "src/modules/wallet/passes.ts"]);
     expect(Object.values(PAYMENT_GATES).every((v) => v === false)).toBe(true);
   });
   it("the pass service is server-only", () => {

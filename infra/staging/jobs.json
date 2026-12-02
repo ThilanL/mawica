@@ -1,0 +1,132 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Mawica STAGING scheduled billing jobs (staging readiness I-5; owner-approved for preparation 3 December 2026, NOT deployed). Three Container Apps jobs on a schedule (UTC), each running one command of the jobs image (Dockerfile target `jobs`) under the identity id-mawica-stg-jobs (created with its AcrPull and secret-scoped grants by app.json): billing reconciliation every 15 minutes, account-deletion resume every 5 minutes, the read-only Stripe finance report daily at 16:00 UTC. Each run takes a database lease (overlaps are recorded as SKIPPED), writes a BillingJobRun row and prints one JSON line (event billing_job); exit 1 = failed execution. Two log alerts (failed or refused runs; no reconciliation line for 45 minutes) notify the owner's action group. The cost guard (costguard/guard.py) switches these jobs to Manual with the web app when the budget trips. Deployed only with the owner's approval: infra/staging/app.sh jobs <tag>."
+  },
+  "parameters": {
+    "location": { "type": "string", "defaultValue": "australiaeast" },
+    "jobsImage": { "type": "string", "metadata": { "description": "<acr>.azurecr.io/mawica/jobs@sha256:<digest> (deployed by digest)." } },
+    "siteUrl": { "type": "string", "defaultValue": "https://staging.mawica.com", "allowedValues": ["https://staging.mawica.com"], "metadata": { "description": "NEXT_PUBLIC_SITE_URL and BETTER_AUTH_URL. The jobs' staging guard (src/modules/billing/staging-sandbox.ts) refuses any other value." } },
+    "alertEmail": { "type": "string", "metadata": { "description": "Owner address for the job alerts (action group email receiver). Personal data: passed by app.sh from the owner's prompt, never committed." } },
+    "enableSchedules": { "type": "bool", "defaultValue": true, "metadata": { "description": "false: the jobs are created with a Manual trigger (dry deployment; start them by hand)." } },
+    "reconcileCron": { "type": "string", "defaultValue": "*/15 * * * *" },
+    "deletionCron": { "type": "string", "defaultValue": "*/5 * * * *" },
+    "financeCron": { "type": "string", "defaultValue": "0 16 * * *" }
+  },
+  "variables": {
+    "suffix": "[take(uniqueString(resourceGroup().id), 5)]",
+    "tags": { "app": "mawica", "env": "staging", "temporary": "true", "managedBy": "infra/staging/jobs.json" },
+    "kvUri": "[concat('https://kv-mawica-stg-', variables('suffix'), '.vault.azure.net/secrets/')]",
+    "acrServer": "[concat('acrmawicastg', variables('suffix'), '.azurecr.io')]",
+    "envId": "[resourceId('Microsoft.App/managedEnvironments', 'cae-mawica-stg')]",
+    "jobsId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mawica-stg-jobs')]",
+    "lawId": "[resourceId('Microsoft.OperationalInsights/workspaces', 'log-mawica-stg')]",
+    "tsx": ["node_modules/.bin/tsx", "--conditions=react-server"],
+    "jobs": [
+      { "name": "caj-mawica-stg-billing-reconcile", "cron": "[parameters('reconcileCron')]", "timeout": 600, "args": ["scripts/billing-reconcile.mts", "--scheduled"] },
+      { "name": "caj-mawica-stg-deletion-resume", "cron": "[parameters('deletionCron')]", "timeout": 240, "args": ["scripts/billing-job.mts", "deletion-resume"] },
+      { "name": "caj-mawica-stg-finance-report", "cron": "[parameters('financeCron')]", "timeout": 900, "args": ["scripts/billing-job.mts", "finance-report"] }
+    ],
+    "env": [
+      { "name": "NODE_ENV", "value": "production" },
+      { "name": "MAWICA_DEPLOY_ENV", "value": "staging" },
+      { "name": "NEXT_PUBLIC_SITE_URL", "value": "[parameters('siteUrl')]" },
+      { "name": "BETTER_AUTH_URL", "value": "[parameters('siteUrl')]" },
+      { "name": "DATABASE_URL", "secretRef": "database-app-url" },
+      { "name": "DATABASE_POOL_MAX", "value": "2" },
+      { "name": "RATE_LIMIT_SALT", "secretRef": "rate-limit-salt" },
+      { "name": "STRIPE_SECRET_KEY", "secretRef": "stripe-secret-key" },
+      { "name": "EMAIL_PROVIDER", "value": "none" },
+      { "name": "MAWICA_DISABLE_EXTERNAL_EMAIL", "value": "1" },
+      { "name": "EMAIL_DELIVERY_ENABLED", "value": "0" }
+    ],
+    "secrets": [
+      { "name": "database-app-url", "keyVaultUrl": "[concat(variables('kvUri'), 'database-app-url')]", "identity": "[variables('jobsId')]" },
+      { "name": "rate-limit-salt", "keyVaultUrl": "[concat(variables('kvUri'), 'rate-limit-salt')]", "identity": "[variables('jobsId')]" },
+      { "name": "stripe-secret-key", "keyVaultUrl": "[concat(variables('kvUri'), 'stripe-secret-key')]", "identity": "[variables('jobsId')]" }
+    ],
+    "failedQuery": "ContainerAppConsoleLogs_CL | where ContainerJobName_s in ('caj-mawica-stg-billing-reconcile', 'caj-mawica-stg-deletion-resume', 'caj-mawica-stg-finance-report') | where Log_s has '\"event\":\"billing_job\"' and (Log_s has '\"status\":\"FAILED\"' or Log_s has '\"status\":\"REFUSED\"') | summarize failures = count() by ContainerJobName_s",
+    "missedQuery": "ContainerAppConsoleLogs_CL | where ContainerJobName_s == 'caj-mawica-stg-billing-reconcile' and Log_s has '\"event\":\"billing_job\"' | summarize runs = count()"
+  },
+  "resources": [
+    {
+      "copy": { "name": "billingJobs", "count": "[length(variables('jobs'))]" },
+      "type": "Microsoft.App/jobs", "apiVersion": "2024-03-01",
+      "name": "[variables('jobs')[copyIndex()].name]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": { "type": "UserAssigned", "userAssignedIdentities": { "[variables('jobsId')]": {} } },
+      "properties": {
+        "environmentId": "[variables('envId')]",
+        "workloadProfileName": "Consumption",
+        "configuration": "[union(createObject('registries', createArray(createObject('server', variables('acrServer'), 'identity', variables('jobsId'))), 'secrets', variables('secrets'), 'replicaTimeout', variables('jobs')[copyIndex()].timeout, 'replicaRetryLimit', 1), if(parameters('enableSchedules'), createObject('triggerType', 'Schedule', 'scheduleTriggerConfig', createObject('cronExpression', variables('jobs')[copyIndex()].cron, 'parallelism', 1, 'replicaCompletionCount', 1)), createObject('triggerType', 'Manual', 'manualTriggerConfig', createObject('parallelism', 1, 'replicaCompletionCount', 1))))]",
+        "template": {
+          "containers": [
+            {
+              "name": "job",
+              "image": "[parameters('jobsImage')]",
+              "command": "[variables('tsx')]",
+              "args": "[variables('jobs')[copyIndex()].args]",
+              "resources": { "cpu": 0.25, "memory": "0.5Gi" },
+              "env": "[variables('env')]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "copy": { "name": "deployerOnJobs", "count": "[length(variables('jobs'))]" },
+      "type": "Microsoft.Authorization/roleAssignments", "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.App/jobs', variables('jobs')[copyIndex()].name), 'id-mawica-stg-github', 'b24988ac-6180-42a0-ab88-20f7382dd24c')]",
+      "scope": "[concat('Microsoft.App/jobs/', variables('jobs')[copyIndex()].name)]",
+      "dependsOn": ["billingJobs"],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b24988ac-6180-42a0-ab88-20f7382dd24c')]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mawica-stg-github'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "deploy-staging workflow: update this job's image (update_jobs input). This job only."
+      }
+    },
+    {
+      "type": "Microsoft.Insights/actionGroups", "apiVersion": "2023-01-01",
+      "name": "ag-mawica-stg-jobs", "location": "global", "tags": "[variables('tags')]",
+      "properties": {
+        "groupShortName": "mawicajobs", "enabled": true,
+        "emailReceivers": [{ "name": "owner", "emailAddress": "[parameters('alertEmail')]", "useCommonAlertSchema": true }]
+      }
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules", "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-stg-billing-job-failed", "location": "[parameters('location')]", "tags": "[variables('tags')]",
+      "dependsOn": ["[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-stg-jobs')]"],
+      "properties": {
+        "displayName": "Mawica staging: a billing job failed or was refused",
+        "description": "A scheduled billing job printed status FAILED or REFUSED (event billing_job). Check BillingJobRun and the runbook (§15).",
+        "severity": 2, "enabled": true, "scopes": ["[variables('lawId')]"],
+        "evaluationFrequency": "PT15M", "windowSize": "PT15M",
+        "criteria": { "allOf": [{ "query": "[variables('failedQuery')]", "timeAggregation": "Total", "metricMeasureColumn": "failures", "operator": "GreaterThan", "threshold": 0, "failingPeriods": { "numberOfEvaluationPeriods": 1, "minFailingPeriodsToAlert": 1 } }] },
+        "autoMitigate": true,
+        "actions": { "actionGroups": ["[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-stg-jobs')]"] }
+      }
+    },
+    {
+      "condition": "[parameters('enableSchedules')]",
+      "type": "Microsoft.Insights/scheduledQueryRules", "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-stg-billing-reconcile-missed", "location": "[parameters('location')]", "tags": "[variables('tags')]",
+      "dependsOn": ["[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-stg-jobs')]"],
+      "properties": {
+        "displayName": "Mawica staging: billing reconciliation has not run for 45 minutes",
+        "description": "No billing_job line from the reconciliation job in 45 minutes (3 schedules): the job is not starting, is killed before it logs, or the cost guard switched it to Manual.",
+        "severity": 2, "enabled": true, "scopes": ["[variables('lawId')]"],
+        "evaluationFrequency": "PT15M", "windowSize": "PT45M",
+        "criteria": { "allOf": [{ "query": "[variables('missedQuery')]", "timeAggregation": "Total", "metricMeasureColumn": "runs", "operator": "LessThan", "threshold": 1, "failingPeriods": { "numberOfEvaluationPeriods": 1, "minFailingPeriodsToAlert": 1 } }] },
+        "autoMitigate": true,
+        "actions": { "actionGroups": ["[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-stg-jobs')]"] }
+      }
+    }
+  ],
+  "outputs": {
+    "jobs": { "type": "array", "copy": { "count": "[length(variables('jobs'))]", "input": "[variables('jobs')[copyIndex()].name]" } }
+  }
+}

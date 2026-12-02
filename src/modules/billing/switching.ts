@@ -252,8 +252,29 @@ export async function onCancellationRevoked(tx: Tx, s: SubRow, occurredAt: Date)
 export async function onSubscriptionEnded(tx: Tx, s: SubRow, occurredAt: Date, endedReason: string): Promise<void> {
   const c = await openChange(tx, s.id);
   if (!c) return;
-  if (c.kind === "TO_FREE" && endedReason === "CANCELLED_AT_PERIOD_END") await setChangeStatus(tx, s, c, "APPLIED", "CHANGE_APPLIED", occurredAt, { detail: "paid term ended: Free" });
+  // E2D: Stripe reports the end of a subscription whose cancellation it confirmed as BILLING_ENDED (status canceled); the customer's
+  // confirmed move to Free has then happened, whichever path (local clock or provider fact) recorded the end first.
+  const confirmedFree = c.kind === "TO_FREE" && (endedReason === "CANCELLED_AT_PERIOD_END" || (endedReason === "BILLING_ENDED" && c.status === "SCHEDULED"));
+  if (confirmedFree) await setChangeStatus(tx, s, c, "APPLIED", "CHANGE_APPLIED", occurredAt, { detail: "paid term ended: Free" });
   else await setChangeStatus(tx, s, c, "CANCELLED", "CHANGE_CANCELLED", occurredAt, { detail: `subscription ended (${endedReason})` });
+}
+
+/**
+ * E2D: a change Mawica could not send to Stripe for a day (every retry failed, and Stripe's state never showed it) is closed as
+ * FAILED, so the customer can request again. Never used for a change Stripe confirmed (providerSubmittedAt set).
+ */
+export async function failUnsubmittedChange(changeId: string, now: Date): Promise<boolean> {
+  return db.$transaction(async (tx) => {
+    const [ref] = await tx.$queryRaw<{ subscriptionId: string }[]>`SELECT "subscriptionId"::text AS "subscriptionId" FROM "SubscriptionChange" WHERE id = ${changeId}::uuid`;
+    if (!ref) return false;
+    const s = await lockSubscription(tx, { id: ref.subscriptionId });
+    const c = await changeById(tx, changeId);
+    if (!s || !c || !OPEN.includes(c.status)) return false;
+    const [p] = await tx.$queryRaw<{ submitted: boolean }[]>`SELECT "providerSubmittedAt" IS NOT NULL AS submitted FROM "SubscriptionChange" WHERE id = ${changeId}::uuid`;
+    if (p.submitted) return false;
+    await setChangeStatus(tx, s, c, "FAILED", "CHANGE_FAILED", now, { reason: "PROVIDER_UNAVAILABLE", detail: "could not be sent to the billing provider" });
+    return true;
+  }, { timeout: 15_000, maxWait: 15_000 });
 }
 
 /** Read-only: the subscription's open change (no lock). */

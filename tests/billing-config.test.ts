@@ -93,9 +93,34 @@ describe("payment feature gates (all purchasing disabled in Phase 2)", () => {
     expect(CATALOGUE.every((e) => e.purchasable === false)).toBe(true);
   });
   it("no page, layout or component imports pricing or billing code yet (no customer-facing price or purchase surface in E1)", () => {
-    const ui = walk("src/app").concat(walk("src/components")).filter((f) => !f.startsWith(path.join("src", "app", "api", "stripe")));
-    const offenders = ui.filter((f) => /@\/modules\/billing\/|@\/lib\/stripe|from\s+["']stripe["']/.test(readFileSync(f, "utf8")));
+    // E2B B2: exactly two server routes may reach billing code, both behind the purchase gate (404 while closed). No page or component.
+    // E2C adds two more, behind the SUBSCRIPTION gate (subscriptionCheckoutOpen: checkout AND subscriptions AND the runtime guard).
+    // E2D adds four more (plan change, change withdrawal, keep membership, Customer Portal), behind the same subscription gate.
+    const E2C_ROUTES = [path.join("src", "app", "api", "billing", "checkout", "subscription", "route.ts"), path.join("src", "app", "api", "billing", "subscription", "route.ts"),
+      path.join("src", "app", "api", "billing", "subscription", "change", "route.ts"), path.join("src", "app", "api", "billing", "subscription", "change", "[id]", "route.ts"),
+      path.join("src", "app", "api", "billing", "subscription", "keep", "route.ts"), path.join("src", "app", "api", "billing", "portal", "route.ts")];
+    const E2B_ROUTES = [path.join("src", "app", "api", "billing", "checkout", "premium-pass", "route.ts"), path.join("src", "app", "api", "billing", "orders", "[id]", "route.ts"), ...E2C_ROUTES];
+    const ui = walk("src/app").concat(walk("src/components")).filter((f) => !f.startsWith(path.join("src", "app", "api", "stripe")) && !E2B_ROUTES.includes(f));
+    // E2B B4: these server files may read ONLY the purchase gate (a boolean); no other billing, pricing or Stripe code.
+    const ACCOUNT_PAGE = path.join("src", "app", "(site)", "account", "page.tsx");
+    const MEMBERSHIP_PAGE = path.join("src", "app", "(site)", "account", "membership", "page.tsx");
+    const GATE_ONLY = [path.join("src", "app", "(site)", "account", "purchase", "guard.ts"), path.join("src", "app", "(site)", "account", "wallet", "page.tsx"), path.join("src", "app", "(site)", "create", "page.tsx")];
+    // Staging readiness C-2: besides its gate, a page may read only the staging helpers re-exported by purchase-gate (prepareStagingSandbox:
+    // cached account verification; stagingUserAllowed: the test-user allowlist, always true outside staging). Nothing else.
+    const gateImport = (gate: string) => (src: string) => src.replace(/import \{ ([A-Za-z, ]+) \} from "@\/modules\/billing\/purchase-gate";/, (all, names: string) =>
+      names.split(", ").every((n) => [gate, "prepareStagingSandbox", "stagingUserAllowed"].includes(n)) && names.includes(gate) ? "" : all);
+    const offenders = ui.filter((f) => {
+      let src = readFileSync(f, "utf8");
+      if (GATE_ONLY.includes(f)) src = gateImport("premiumCheckoutOpen")(src);
+      // E3: the account page may read only the subscription gate; the membership page only that gate and the catalogue-derived offer.
+      if (f === ACCOUNT_PAGE) src = gateImport("subscriptionCheckoutOpen")(src);
+      if (f === MEMBERSHIP_PAGE) src = gateImport("subscriptionCheckoutOpen")(src).replace(/import \{ membershipOffer \} from "@\/modules\/billing\/membership-offer";/, "");
+      return /@\/modules\/billing\/|@\/lib\/stripe|from\s+["']stripe["']/.test(src);
+    });
     expect(offenders).toEqual([]);
+    for (const f of GATE_ONLY) expect(readFileSync(f, "utf8")).toMatch(/premiumCheckoutOpen\(\)/);
+    for (const f of E2B_ROUTES) expect(readFileSync(f, "utf8")).toMatch(/await authorizeBilling\(request/);
+    for (const f of E2C_ROUTES) expect(readFileSync(f, "utf8")).toMatch(/gate: subscriptionCheckoutOpen \}\)/);
   });
 });
 

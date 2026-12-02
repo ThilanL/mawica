@@ -5,6 +5,7 @@ import { reconcilePasses } from "@/modules/wallet/passes";
 import { loadEntitlements } from "@/modules/wallet/entitlements";
 import { reconcileNotifications } from "@/modules/notifications/inapp";
 import { PLAN_ENTITLEMENTS } from "./catalogue";
+import { staleJobProblems } from "./jobs";
 import { reconcileLifecycle } from "./lifecycle";
 import { reconcileRefunds } from "./refunds";
 
@@ -48,6 +49,28 @@ const CHECKS: Record<string, string> = {
   FINANCIAL_RECORD_LOSS: `SELECT d.id::text AS ref FROM "AccountDeletion" d WHERE d.status = 'COMPLETED' AND summary ? 'passes'
                             AND (SELECT COUNT(*) FROM "PremiumPass" p WHERE p."accountId" = d."accountId")
                               < COALESCE((d.summary->'passes'->>'available')::int, 0) + COALESCE((d.summary->'passes'->>'reserved')::int, 0) + COALESCE((d.summary->'passes'->>'refundPending')::int, 0)`,
+  // E2B Checkout orders (stripePriceId set). Every paid one has its payment record and its pass (or, on a closed wallet, an open
+  // finance matter); no unpaid one has either; the payment record agrees with the order.
+  CHECKOUT_PAID_NOT_FULFILLED: `SELECT o.id::text AS ref FROM "BillingOrder" o JOIN "CreditAccount" a ON a.id = o."accountId"
+                                  WHERE o."stripePriceId" IS NOT NULL AND o.status::text IN ('PAID','PARTIALLY_REFUNDED','REFUNDED','DISPUTED')
+                                    AND (SELECT COUNT(*) FROM "PremiumPass" p WHERE p."orderId" = o.id) < o.quantity
+                                    AND NOT (a."closedAt" IS NOT NULL AND EXISTS (SELECT 1 FROM "FinancialResolution" f WHERE f."dedupeKey" = 'after_closure:order:' || o.id::text))`,
+  CHECKOUT_PAYMENT_MISMATCH: `SELECT o.id::text AS ref FROM "BillingOrder" o WHERE o."stripePriceId" IS NOT NULL AND o.status::text IN ('PAID','PARTIALLY_REFUNDED','REFUNDED','DISPUTED')
+                                AND NOT EXISTS (SELECT 1 FROM "BillingPayment" b WHERE b."orderId" = o.id AND b."accountId" = o."accountId"
+                                                 AND b."stripePaymentIntentId" = o."stripePaymentIntentId" AND b.amount = o."amountTotal" AND b.currency = o.currency)`,
+  CHECKOUT_UNPAID_WITH_EFFECTS: `SELECT o.id::text AS ref FROM "BillingOrder" o WHERE o."stripePriceId" IS NOT NULL AND o.status::text IN ('PENDING','EXPIRED','FAILED')
+                                   AND (EXISTS (SELECT 1 FROM "PremiumPass" p WHERE p."orderId" = o.id) OR EXISTS (SELECT 1 FROM "BillingPayment" b WHERE b."orderId" = o.id))`,
+  // E2C: a completed subscription checkout must have produced exactly the subscription it names (a second, paid subscription for a
+  // wallet that already had one is recorded here for a refund and cancellation decision; never absorbed silently).
+  SUBSCRIPTION_CHECKOUT_UNLINKED: `SELECT c.id::text AS ref FROM "SubscriptionCheckout" c WHERE c.status = 'COMPLETED'
+                                     AND NOT EXISTS (SELECT 1 FROM "BillingSubscription" s WHERE s."stripeSubscriptionId" = c."stripeSubscriptionId" AND s."accountId" = c."accountId")`,
+  // E2C: a subscription mirrored from Stripe must belong to the wallet of the checkout attempt that created it.
+  SUBSCRIPTION_CHECKOUT_OWNER_MISMATCH: `SELECT s.id::text AS ref FROM "BillingSubscription" s JOIN "SubscriptionCheckout" c ON c."stripeSubscriptionId" = s."stripeSubscriptionId"
+                                           WHERE c."accountId" <> s."accountId" OR c."customerId" <> s."customerId"
+                                              OR (c."stripePriceId" <> s."stripePriceId" AND NOT EXISTS (SELECT 1 FROM "SubscriptionChange" x
+                                                    WHERE x."subscriptionId" = s.id AND x.status = 'APPLIED' AND x."targetPriceId" = s."stripePriceId"))`, // E2D: an applied change moves the price
+  // E2E: a card dispute Stripe has not closed (a finance matter; nothing automatic).
+  DISPUTE_OPEN: `SELECT id::text AS ref FROM "BillingDispute" WHERE "closedAt" IS NULL`,
   OPEN_MATTER_WITHOUT_CONTACT_PURPOSE: `SELECT id::text AS ref FROM "FinancialResolution" WHERE status = 'OPEN' AND "contactEmail" IS NOT NULL AND ("contactPurpose" IS NULL OR "contactRetainUntil" IS NULL)`,
 };
 
@@ -68,6 +91,7 @@ export async function reconcileAll(tx: Tx, now: Date, delivery?: (now: Date, tx:
   if (n.sent > 0) out.push({ check: "NOTIFICATION_SENT_EXTERNALLY", ref: String(n.sent) });
   for (const [check, sql] of Object.entries(CHECKS)) for (const r of await tx.$queryRawUnsafe<{ ref: string }[]>(sql)) out.push({ check, ref: r.ref });
   out.push(...(await planCatalogueDrift(tx)).map((ref) => ({ check: "PLAN_CATALOGUE_MISMATCH", ref })));
+  out.push(...(await staleJobProblems(tx, now))); // C-7: scheduled jobs that stopped succeeding (only once scheduled runs exist)
   return out;
 }
 

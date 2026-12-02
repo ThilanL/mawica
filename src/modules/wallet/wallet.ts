@@ -50,7 +50,11 @@ export type WalletSummary = {
   plan: { key: string; name: string; purchasable: boolean };
   period: { start: string; end: string; nextReset: string };
   sends: { limit: number; used: number; remaining: number };
-  premium: { perPeriodLimit: number; remaining: number; welcomeCredit: number; periodCredit: number };
+  /**
+   * `remaining` is the allowance only (period + welcome). `passes` counts bought premium passes that can still be spent;
+   * `passesForAnyCard` is the part not currently set aside (earmarked) for one specific card. Display only: the engine decides spending.
+   */
+  premium: { perPeriodLimit: number; remaining: number; welcomeCredit: number; periodCredit: number; passes: number; passesForAnyCard: number };
   schedulingMonthsAhead: number | null;
   /** Unlimited membership (explicit entitlement, no balance). When true, `sends` and `premium.perPeriodLimit` are not limits. */
   unlimited: boolean;
@@ -64,11 +68,17 @@ export async function walletSummary(user: { id: string; email: string; emailVeri
     const { period, entitlements } = await ensurePeriodGrants(tx, account, now);
     const b = await balances(tx, account.id, now);
     const remaining = Math.max(0, Math.min(b.total, entitlements.sendsTotal));
+    // Same conditions as the engine's general-pass pick: available, unspent, valid, and not earmarked (or the earmark has ended).
+    const [general] = await tx.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM "CreditGrant" g JOIN "PremiumPass" p ON p."grantId" = g.id
+       WHERE g."accountId" = ${account.id}::uuid AND g.unit = 'PREMIUM_PASS' AND g.remaining > 0 AND p.status = 'AVAILABLE'
+         AND g."validFrom" <= ${now} AND (g."validTo" IS NULL OR g."validTo" > ${now})
+         AND (p."intentRef" IS NULL OR p."intentExpiresAt" <= ${now})`;
     return {
       plan: { key: entitlements.planKey, name: entitlements.name, purchasable: entitlements.purchasable },
       period: { start: period.start.toISOString(), end: period.end.toISOString(), nextReset: period.end.toISOString() },
       sends: { limit: entitlements.sendsTotal, used: Math.max(0, entitlements.sendsTotal - remaining), remaining },
-      premium: { perPeriodLimit: entitlements.sendsPremium, remaining: b.premium, welcomeCredit: b.premiumFromWelcome, periodCredit: b.premiumFromPeriod },
+      premium: { perPeriodLimit: entitlements.sendsPremium, remaining: b.premium, welcomeCredit: b.premiumFromWelcome, periodCredit: b.premiumFromPeriod, passes: b.passes, passesForAnyCard: Math.min(b.passes, general?.n ?? 0) },
       schedulingMonthsAhead: entitlements.scheduleMonthsAhead,
       unlimited: entitlements.unlimited === true,
     };

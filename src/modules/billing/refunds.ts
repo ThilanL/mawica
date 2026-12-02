@@ -21,7 +21,8 @@ import { endSubscriptionForRefund } from "./lifecycle";
  *  - Subscription refunds record the original payment, amount, reason, coverage and an explicit staff entitlement decision
  *    (KEEP_COVERAGE by default, or END_COVERAGE_NOW, applied only when the refund is verified; nothing is clawed back and purchased
  *    passes are never touched). Never automatic on cancellation or account deletion.
- * No Stripe API is called: a simulated adapter records the submission; verified facts are simulated in tests.
+ * Phase 3F used a simulated adapter only. E2E adds the restricted-key Stripe adapter and verified provider facts (stripe-refunds.ts);
+ * the simulated adapter stays the default here, so nothing reaches Stripe unless a caller passes the Stripe adapter.
  */
 type Tx = Prisma.TransactionClient;
 export type RefundActor = { type: "CUSTOMER" | "STAFF" | "SYSTEM"; id: string; role?: "FINANCE" | "OWNER" | "SUPPORT" };
@@ -36,7 +37,7 @@ export class RefundRejectedError extends Error {
 }
 
 /** Simulated provider adapter. Phase 3F never calls a payment provider; a later, separately authorised phase swaps the implementation. */
-export interface RefundProviderAdapter { submit(r: { refundId: string; amountMinor: number; currency: "aud" }): Promise<{ providerRefundRef: string }> }
+export interface RefundProviderAdapter { submit(r: { refundId: string; amountMinor: number; currency: "aud"; chargeRef: string | null }): Promise<{ providerRefundRef: string }> }
 export const simulatedRefundAdapter: RefundProviderAdapter = { async submit(r) { return { providerRefundRef: `re_sim_${r.refundId.replace(/-/g, "")}` }; } };
 
 const OPEN: RefundStatus[] = ["REQUESTED", "UNDER_REVIEW", "APPROVED", "AWAITING_PROVIDER"];
@@ -236,16 +237,46 @@ export async function cancelRefund(input: { refundId: string; actor: RefundActor
   });
 }
 
-/** Submits an approved refund through the (simulated) provider adapter. No money moves in Phase 3F. */
+/** The charge an approved refund returns money on: its own payment, or the (single) payment of the pass's order. */
+async function chargeOf(tx: Tx, r: Row): Promise<string | null> {
+  const [p] = await tx.$queryRaw<{ ref: string }[]>`
+    SELECT "stripeChargeId" AS ref FROM "BillingPayment"
+     WHERE (${r.paymentId}::uuid IS NOT NULL AND id = ${r.paymentId}::uuid) OR (${r.paymentId}::uuid IS NULL AND ${r.orderId}::uuid IS NOT NULL AND "orderId" = ${r.orderId}::uuid)
+     ORDER BY "createdAt", id LIMIT 1`;
+  return p?.ref ?? null;
+}
+
+/**
+ * Submits an approved refund through the provider adapter (simulated by default; E2E: stripe-refunds.ts). The refund row stays locked
+ * while the provider is called, so a concurrent cancellation can never race a submission. The provider call carries a deterministic
+ * idempotency key: if this transaction fails after the provider accepted the refund, a retry returns the same provider refund, and
+ * the verified provider event adopts it (adoptProviderRefundTx) even if no retry happens.
+ */
 export async function submitRefund(input: { refundId: string; now: Date; adapter?: RefundProviderAdapter }): Promise<RefundView> {
   return db.$transaction(async (tx) => {
     const r = await lockRefund(tx, input.refundId);
     if (r.status === "AWAITING_PROVIDER" || r.status === "REFUNDED" || r.status === "FAILED") return view(r);
     if (r.status !== "APPROVED") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
-    const { providerRefundRef } = await (input.adapter ?? simulatedRefundAdapter).submit({ refundId: r.id, amountMinor: r.amountMinor, currency: "aud" });
-    await transition(tx, r, "AWAITING_PROVIDER", { type: "SYSTEM", id: "refund-adapter" }, input.now, { providerRefundRef, reason: "submitted (simulated provider)" });
+    const adapter = input.adapter ?? simulatedRefundAdapter;
+    const { providerRefundRef } = await adapter.submit({ refundId: r.id, amountMinor: r.amountMinor, currency: "aud", chargeRef: await chargeOf(tx, r) });
+    await transition(tx, r, "AWAITING_PROVIDER", { type: "SYSTEM", id: "refund-adapter" }, input.now, { providerRefundRef, reason: adapter === simulatedRefundAdapter ? "submitted (simulated provider)" : "submitted to the provider" });
     return view(r);
-  });
+  }, { timeout: 30_000, maxWait: 15_000 });
+}
+
+/** E2E: the charge and amount Mawica approved for a refund (for verifying a provider refund that claims to be this one). */
+export async function refundExpectation(tx: Tx, refundId: string): Promise<{ status: RefundStatus; chargeRef: string | null; amountMinor: number; providerRefundRef: string | null } | null> {
+  if (!/^[0-9a-f-]{36}$/i.test(refundId)) return null;
+  const [r] = await tx.$queryRawUnsafe<Row[]>(`SELECT ${COLS} FROM "RefundRequest" WHERE id = $1::uuid`, refundId);
+  return r ? { status: r.status, chargeRef: await chargeOf(tx, r), amountMinor: r.amountMinor, providerRefundRef: r.providerRefundRef } : null;
+}
+
+/** E2E: a verified provider refund exists for an APPROVED refund whose submission was never recorded (e.g. a timeout): adopt it. */
+export async function adoptProviderRefundTx(tx: Tx, refundId: string, providerRefundRef: string, now: Date): Promise<boolean> {
+  const r = await lockRefund(tx, refundId);
+  if (r.status !== "APPROVED") return false;
+  await transition(tx, r, "AWAITING_PROVIDER", { type: "SYSTEM", id: "refund-provider" }, now, { providerRefundRef, reason: "submission confirmed by the provider" });
+  return true;
 }
 
 export type RefundOutcomeFact = { factId: string; refundId: string; providerRefundRef: string; outcome: "SUCCEEDED" | "FAILED" | "PENDING"; amountMinor?: number; currency?: string; failureReason?: string; occurredAt: Date };
@@ -257,7 +288,13 @@ export type RefundOutcomeFact = { factId: string; refundId: string; providerRefu
  */
 export async function applyRefundOutcome(f: RefundOutcomeFact, now: Date): Promise<{ outcome: "APPLIED" | "DUPLICATE" | "STALE"; status: RefundStatus }> {
   if (!f.factId || f.factId.length > 150) throw new RefundRejectedError("MALFORMED", "Malformed refund fact");
-  return db.$transaction(async (tx) => {
+  return db.$transaction((tx) => applyRefundOutcomeTx(tx, f, now), { timeout: 15_000, maxWait: 15_000 });
+}
+
+/** E2E: the same rules inside the caller's transaction (the webhook's, so the event claim and its effects commit together). */
+export async function applyRefundOutcomeTx(tx: Tx, f: RefundOutcomeFact, now: Date): Promise<{ outcome: "APPLIED" | "DUPLICATE" | "STALE"; status: RefundStatus }> {
+  if (!f.factId || f.factId.length > 150) throw new RefundRejectedError("MALFORMED", "Malformed refund fact");
+  {
     const r = await lockRefund(tx, f.refundId);
     const [dup] = await tx.$queryRaw<{ n: bigint }[]>`SELECT COUNT(*) AS n FROM "RefundEvent" WHERE "refundId" = ${r.id}::uuid AND "factId" = ${f.factId}`;
     if (Number(dup.n) > 0) return { outcome: "DUPLICATE" as const, status: r.status };
@@ -304,7 +341,7 @@ export async function applyRefundOutcome(f: RefundOutcomeFact, now: Date): Promi
       await resolveResolutionsForRefund(tx, r.id, now, "superseded: refund failed after closure", { onlyKind: "REFUND_OPEN_AT_CLOSURE" });
     }
     return { outcome: "APPLIED" as const, status: r.status };
-  }, { timeout: 15_000, maxWait: 15_000 });
+  }
 }
 
 async function walletClosed(tx: Tx, accountId: string): Promise<boolean> {

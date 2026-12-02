@@ -189,14 +189,23 @@ describe("release gate inventory (server-side enforcement)", () => {
     expect([CHANNELS.EMAIL.enabled, CHANNELS.PUSH.enabled]).toEqual([false, false]);
     expect(CATALOGUE.every((e) => e.purchasable === false)).toBe(true);
   });
-  it("no route exists for checkout, portal, purchases or refunds; no route or page can reach billing facts, refunds, retention or simulated adapters", () => {
+  it("only the gated billing routes exist (no refund route); no route or page can reach billing facts, refunds, retention or simulated adapters", () => {
     const api = walk("src/app/api").map((f) => f.replaceAll("\\", "/"));
-    expect(api.filter((f) => /checkout|portal|purchase|refund|billing|retention|legal|cleanup/i.test(f))).toEqual([]);
+    // E2B B2 adds exactly two gated routes (Premium Pass Checkout creation and own-order status); nothing else, and no refund or portal route.
+    // E2C adds the subscription Checkout and own-membership status routes (gated). E2D adds plan change, change withdrawal, keep
+    // membership and the Customer Portal session (gated by subscriptionCheckoutOpen). Still no refund route.
+    const e2bRoutes = ["src/app/api/billing/checkout/premium-pass/route.ts", "src/app/api/billing/checkout/subscription/route.ts", "src/app/api/billing/orders/[id]/route.ts",
+      "src/app/api/billing/portal/route.ts", "src/app/api/billing/subscription/change/[id]/route.ts", "src/app/api/billing/subscription/change/route.ts",
+      "src/app/api/billing/subscription/keep/route.ts", "src/app/api/billing/subscription/route.ts"];
+    expect(api.filter((f) => /checkout|portal|purchase|refund|billing|retention|legal|cleanup/i.test(f))).toEqual(e2bRoutes);
+    for (const f of e2bRoutes) expect(readFileSync(f, "utf8")).toMatch(/await authorizeBilling\(request/);
     const app = walk("src/app").concat(walk("src/components")).filter((f) => /\.(ts|tsx)$/.test(f) && !f.includes(`${path.sep}stripe${path.sep}`));
     const forbidden = /@\/modules\/billing\/(lifecycle|switching|refunds|integrity|provider-adapters)|@\/modules\/retention\/cleanup|@\/modules\/wallet\/passes|applyBillingFact|grantPremiumPasses|approveRefund|applyRefundOutcome|executeRetentionCleanup|placeLegalHold|reapplyDeletionsFromRegistry/;
     expect(app.filter((f) => forbidden.test(readFileSync(f, "utf8")))).toEqual([]);
   });
-  it("real Stripe entitlement processing is off: the webhook handlers grant nothing", () => {
+  // E2B B3: the four checkout.session.* handlers fulfil verified Premium Pass orders through checkout/fulfil.ts (proven in
+  // tests/e2b-b3.test.ts); the processor and handler registry themselves still contain no grant code, and every other type stays deferred.
+  it("the webhook processor and handler registry grant nothing directly; no refund route exists", () => {
     const h = readFileSync("src/modules/billing/webhook/handlers.ts", "utf8") + readFileSync("src/modules/billing/webhook/process.ts", "utf8");
     expect(h).not.toMatch(/applyBillingFact|grantPremiumPasses|reserveCredits|ensureAllowances|creditGrant\.create|INSERT INTO "CreditGrant"|approveRefund|applyRefundOutcome/);
     expect(existsSync("src/app/api/refunds")).toBe(false);

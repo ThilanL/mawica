@@ -6,6 +6,7 @@ import { DeliveryNotice } from "@/components/account/DeliveryNotice";
 import { deliveryOverview } from "@/modules/scheduling/service";
 import { db } from "@/lib/db";
 import { getSessionUser } from "@/modules/auth/session";
+import { prepareStagingSandbox, stagingUserAllowed, subscriptionCheckoutOpen } from "@/modules/billing/purchase-gate";
 
 export const metadata: Metadata = { title: "Your account | mawica.", robots: { index: false } };
 // Reads the session at request time. Blocking (not streamed) so a signed-out visit gets a real 307 redirect.
@@ -17,6 +18,8 @@ export default async function AccountPage() {
   const profile = await db.profile.upsert({ where: { userId: user.id }, update: {}, create: { userId: user.id, termsAcceptedAt: new Date() }, select: { displayName: true, timeZone: true } });
   const initial = Array.from((profile.displayName?.trim() || user.email))[0]?.toUpperCase() ?? "?";
   const delivery = await deliveryOverview(user.id); // Phase 3E: paused / renewal-pending / cards needing review
+  await prepareStagingSandbox();
+  const membership = subscriptionCheckoutOpen() && stagingUserAllowed(user); // C-2: staging shows it to allowlisted test users only
   return (
     <main className="bg-[linear-gradient(180deg,#fff8f4,#f3ebfb)] px-5 pb-24 pt-10 sm:pt-14">
       <div className="mx-auto w-full max-w-xl">
@@ -35,6 +38,15 @@ export default async function AccountPage() {
           </span>
           <span aria-hidden className="text-2xl">&rarr;</span>
         </Link>
+        {membership && (
+          <Link href="/account/membership" className="mt-4 flex items-center justify-between gap-4 rounded-[1.75rem] bg-white/80 p-6 shadow-soft ring-1 ring-midnight/5 transition hover:-translate-y-0.5 focus-visible:outline-offset-4">
+            <span>
+              <span className="block text-sm font-semibold uppercase tracking-[0.18em] text-ink-soft">Membership</span>
+              <span className="mt-1 block font-display text-2xl">Your plan and billing</span>
+            </span>
+            <span aria-hidden className="text-2xl">&rarr;</span>
+          </Link>
+        )}
         <Link href="/account/scheduled" className="mt-4 flex items-center justify-between gap-4 rounded-[1.75rem] bg-white/80 p-6 shadow-soft ring-1 ring-midnight/5 transition hover:-translate-y-0.5 focus-visible:outline-offset-4">
           <span>
             <span className="block text-sm font-semibold uppercase tracking-[0.18em] text-ink-soft">Scheduled cards</span>

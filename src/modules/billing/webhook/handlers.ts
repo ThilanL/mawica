@@ -2,6 +2,10 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import type { StripeEvent } from "@/lib/stripe";
 import { resolveOwnership } from "@/modules/billing/ownership";
+import { applyCheckoutSession, hasCheckoutOrder } from "@/modules/billing/checkout/fulfil";
+import { stripeGateway } from "@/modules/billing/stripe-gateway";
+import { applySubscriptionCheckoutSession, hasSubscriptionCheckout, subscriptionOfInvoice, syncSubscription } from "@/modules/billing/subscriptions/adapter";
+import { applyStripeDisputeTx, applyStripeRefundTx, isOurCharge } from "@/modules/billing/finance";
 
 type Tx = Prisma.TransactionClient;
 
@@ -36,7 +40,10 @@ export type EventHandler = (tx: Tx, event: StripeEvent, ctx: HandlerContext) => 
  *  5. Ownership comes from Stripe's object graph (resolveOwnership); metadata is a cross-check only.
  *  6. A handler that cannot complete must THROW (the whole transaction, including the claim, rolls back and Stripe retries).
  *     Returning IGNORED is only for events that are intentionally not acted on.
- *  7. Paid effects run only behind the matching payment feature gate (modules/billing/flags.ts). In Phase 2 every gate is off.
+ *  7. Paid effects run only behind the matching payment feature gate (modules/billing/flags.ts): an order or subscription can only
+ *     come into existence while its gate is open. E2B decision D-3: a Checkout order created while open is still fulfilled after the
+ *     gate closes. E2C: likewise a subscription that came from a Mawica subscription checkout attempt is always synced. Every
+ *     other type remains a deferred no-op.
  */
 export const SUPPORTED_EVENT_TYPES = [
   "checkout.session.completed",
@@ -73,7 +80,117 @@ const deferred: EventHandler = async (tx, event, ctx) => {
   return { status: "PROCESSED", outcome: ctx.newerEventProcessed ? "DEFERRED_SUPERSEDED_SNAPSHOT" : "DEFERRED_PHASE2" };
 };
 
-const registry = new Map<string, EventHandler>(SUPPORTED_EVENT_TYPES.map((t) => [t, deferred]));
+/**
+ * E2B (B3): the four Checkout Session types share one handler. It never trusts the payload: it re-fetches the session (8 s timeout,
+ * one retry) and applies its CURRENT state (checkout/fulfil.ts), so any of the four events, in any order, converges on the same result.
+ * Sessions without a Mawica Checkout order are ignored without calling Stripe. A failed re-fetch throws, so Stripe retries the event.
+ * Decision D-3: an order that existed while purchasing was open is fulfilled even if the gates have closed since (money taken is honoured).
+ */
+const checkoutSession: EventHandler = async (tx, event) => {
+  const obj = event.data.object as unknown as { id?: unknown; object?: unknown };
+  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  if (obj.object !== "checkout.session" || typeof obj.id !== "string") return { status: "IGNORED", outcome: "NOT_A_CHECKOUT_SESSION" };
+  if (await hasSubscriptionCheckout(tx, obj.id)) { // E2C: a subscription-mode session of ours
+    const session = await stripeGateway().retrieveCheckoutSession(obj.id);
+    const r = await applySubscriptionCheckoutSession(tx, session, { eventAt: new Date(event.created * 1000), now: new Date() });
+    return { status: r.status, outcome: r.outcome };
+  }
+  if (!(await hasCheckoutOrder(tx, obj.id))) return { status: "IGNORED", outcome: "NOT_MAWICA_ORDER" };
+  const session = await stripeGateway().retrieveCheckoutSession(obj.id);
+  const r = await applyCheckoutSession(tx, session, { eventAt: new Date(event.created * 1000) });
+  return { status: r.status, outcome: r.outcome };
+};
+
+/** E2C: cheap pre-check (no Stripe call) that a subscription could be ours: a local record, or an attempt naming it. */
+async function mightBeOurs(tx: Tx, subRef: string, claimedAttempt: unknown): Promise<boolean> {
+  const attempt = typeof claimedAttempt === "string" && /^[0-9a-f-]{36}$/.test(claimedAttempt) ? claimedAttempt : null;
+  const [r] = await tx.$queryRaw<{ n: number }[]>`
+    SELECT (SELECT count(*) FROM "BillingSubscription" WHERE "stripeSubscriptionId" = ${subRef})
+         + (SELECT count(*) FROM "SubscriptionCheckout" WHERE "stripeSubscriptionId" = ${subRef} OR (${attempt}::uuid IS NOT NULL AND id = ${attempt}::uuid))::int AS n`;
+  return Number(r.n) > 0;
+}
+
+/**
+ * E2C: customer.subscription.created / updated / deleted. The payload only says WHICH subscription; its current state is re-fetched
+ * and applied by the adapter (subscriptions/adapter.ts). Subscriptions that are not Mawica's are ignored without a Stripe call.
+ */
+const subscriptionEvent: EventHandler = async (tx, event, ctx) => {
+  const obj = event.data.object as unknown as { id?: unknown; object?: unknown; metadata?: Record<string, unknown> };
+  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  if (obj.object !== "subscription" || typeof obj.id !== "string" || !obj.id.startsWith("sub_")) return deferred(tx, event, ctx);
+  if (!(await mightBeOurs(tx, obj.id, obj.metadata?.mawica_subscription_checkout_id))) return deferred(tx, event, ctx); // not ours: unchanged Phase 2 behaviour
+  const r = await syncSubscription(tx, obj.id, { eventAt: new Date(event.created * 1000), now: new Date() });
+  return { status: r.status, outcome: r.outcome };
+};
+
+/** E2C: invoice.paid / invoice.payment_failed. The invoice is re-fetched; its subscription is then synced with it. */
+const invoiceEvent: EventHandler = async (tx, event, ctx) => {
+  const obj = event.data.object as unknown as { id?: unknown; object?: unknown; parent?: { subscription_details?: { subscription?: unknown; metadata?: Record<string, unknown> } | null } | null };
+  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  if (obj.object !== "invoice" || typeof obj.id !== "string" || !obj.id.startsWith("in_")) return deferred(tx, event, ctx);
+  const claimedSub = obj.parent?.subscription_details?.subscription;
+  if (typeof claimedSub !== "string" || !(await mightBeOurs(tx, claimedSub, obj.parent?.subscription_details?.metadata?.mawica_subscription_checkout_id))) {
+    return deferred(tx, event, ctx); // not a Mawica subscription invoice: unchanged Phase 2 behaviour (ownership check, no effects)
+  }
+  const invoice = await stripeGateway().retrieveInvoice(obj.id);
+  const subRef = subscriptionOfInvoice(invoice);
+  if (!subRef || subRef !== claimedSub) return { status: "IGNORED", outcome: "INVOICE_MISMATCH" };
+  const r = await syncSubscription(tx, subRef, { eventAt: new Date(event.created * 1000), now: new Date(), invoice });
+  return { status: r.status, outcome: r.outcome };
+};
+
+/**
+ * E2E: refund.created / refund.updated / charge.refunded. The refund (or the charge with its refunds) is re-fetched and applied
+ * through finance.ts: only refunds Mawica requested complete or fail a RefundRequest. Charges Mawica never recorded keep the
+ * unchanged Phase 2 deferred behaviour (no Stripe call).
+ */
+const refundEvent: EventHandler = async (tx, event, ctx) => {
+  const obj = event.data.object as unknown as { id?: unknown; object?: unknown; charge?: unknown };
+  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  const now = new Date();
+  const eventAt = new Date(event.created * 1000);
+  if (obj.object === "refund" && typeof obj.id === "string" && obj.id.startsWith("re_")) {
+    if (!(await isOurCharge(tx, typeof obj.charge === "string" ? obj.charge : (obj.charge as { id?: unknown } | null)?.id))) return deferred(tx, event, ctx);
+    return applyStripeRefundTx(tx, await stripeGateway().retrieveRefund(obj.id), eventAt, now);
+  }
+  if (obj.object === "charge" && typeof obj.id === "string") {
+    if (!(await isOurCharge(tx, obj.id))) return deferred(tx, event, ctx);
+    const charge = await stripeGateway().retrieveCharge(obj.id);
+    const outcomes: string[] = [];
+    for (const r of charge.refunds?.data ?? []) outcomes.push((await applyStripeRefundTx(tx, r, eventAt, now)).outcome);
+    return { status: "PROCESSED", outcome: (outcomes.sort().join("+") || "NO_REFUNDS").slice(0, 60) };
+  }
+  return deferred(tx, event, ctx);
+};
+
+/** E2E: charge.dispute.*: the dispute is re-fetched and mirrored as a finance matter (finance.ts). Nothing is automatic. */
+const disputeEvent: EventHandler = async (tx, event, ctx) => {
+  const obj = event.data.object as unknown as { id?: unknown; object?: unknown; charge?: unknown };
+  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  if (obj.object !== "dispute" || typeof obj.id !== "string" || !(await isOurCharge(tx, obj.charge))) return deferred(tx, event, ctx);
+  return applyStripeDisputeTx(tx, await stripeGateway().retrieveDispute(obj.id), new Date());
+};
+
+export const REFUND_EVENT_TYPES = ["charge.refunded", "refund.created", "refund.updated"] as const satisfies readonly SupportedEventType[];
+export const DISPUTE_EVENT_TYPES = ["charge.dispute.created", "charge.dispute.updated", "charge.dispute.closed"] as const satisfies readonly SupportedEventType[];
+
+export const SUBSCRIPTION_EVENT_TYPES = ["customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted"] as const satisfies readonly SupportedEventType[];
+export const INVOICE_EVENT_TYPES = ["invoice.paid", "invoice.payment_failed"] as const satisfies readonly SupportedEventType[];
+
+export const CHECKOUT_EVENT_TYPES = [
+  "checkout.session.completed",
+  "checkout.session.async_payment_succeeded",
+  "checkout.session.async_payment_failed",
+  "checkout.session.expired",
+] as const satisfies readonly SupportedEventType[];
+
+const realHandler = (t: string): EventHandler =>
+  (CHECKOUT_EVENT_TYPES as readonly string[]).includes(t) ? checkoutSession
+    : (SUBSCRIPTION_EVENT_TYPES as readonly string[]).includes(t) ? subscriptionEvent
+      : (INVOICE_EVENT_TYPES as readonly string[]).includes(t) ? invoiceEvent
+        : (REFUND_EVENT_TYPES as readonly string[]).includes(t) ? refundEvent
+          : (DISPUTE_EVENT_TYPES as readonly string[]).includes(t) ? disputeEvent : deferred;
+const registry = new Map<string, EventHandler>(SUPPORTED_EVENT_TYPES.map((t) => [t, realHandler(t)]));
 
 export function handlerFor(type: string): EventHandler | null {
   return registry.get(type) ?? null;
@@ -83,6 +200,6 @@ export function handlerFor(type: string): EventHandler | null {
 export function __setHandlerForTests(type: string, handler: EventHandler | null): void {
   if (!process.env.VITEST) throw new Error("__setHandlerForTests is only available under the test runner");
   if (handler) registry.set(type, handler);
-  else if ((SUPPORTED_EVENT_TYPES as readonly string[]).includes(type)) registry.set(type, deferred);
+  else if ((SUPPORTED_EVENT_TYPES as readonly string[]).includes(type)) registry.set(type, realHandler(type));
   else registry.delete(type);
 }
