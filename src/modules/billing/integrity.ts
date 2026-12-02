@@ -59,6 +59,13 @@ const CHECKS: Record<string, string> = {
                                                  AND b."stripePaymentIntentId" = o."stripePaymentIntentId" AND b.amount = o."amountTotal" AND b.currency = o.currency)`,
   CHECKOUT_UNPAID_WITH_EFFECTS: `SELECT o.id::text AS ref FROM "BillingOrder" o WHERE o."stripePriceId" IS NOT NULL AND o.status::text IN ('PENDING','EXPIRED','FAILED')
                                    AND (EXISTS (SELECT 1 FROM "PremiumPass" p WHERE p."orderId" = o.id) OR EXISTS (SELECT 1 FROM "BillingPayment" b WHERE b."orderId" = o.id))`,
+  // E2C: a completed subscription checkout must have produced exactly the subscription it names (a second, paid subscription for a
+  // wallet that already had one is recorded here for a refund and cancellation decision; never absorbed silently).
+  SUBSCRIPTION_CHECKOUT_UNLINKED: `SELECT c.id::text AS ref FROM "SubscriptionCheckout" c WHERE c.status = 'COMPLETED'
+                                     AND NOT EXISTS (SELECT 1 FROM "BillingSubscription" s WHERE s."stripeSubscriptionId" = c."stripeSubscriptionId" AND s."accountId" = c."accountId")`,
+  // E2C: a subscription mirrored from Stripe must belong to the wallet of the checkout attempt that created it.
+  SUBSCRIPTION_CHECKOUT_OWNER_MISMATCH: `SELECT s.id::text AS ref FROM "BillingSubscription" s JOIN "SubscriptionCheckout" c ON c."stripeSubscriptionId" = s."stripeSubscriptionId"
+                                           WHERE c."accountId" <> s."accountId" OR c."customerId" <> s."customerId" OR c."stripePriceId" <> s."stripePriceId"`,
   OPEN_MATTER_WITHOUT_CONTACT_PURPOSE: `SELECT id::text AS ref FROM "FinancialResolution" WHERE status = 'OPEN' AND "contactEmail" IS NOT NULL AND ("contactPurpose" IS NULL OR "contactRetainUntil" IS NULL)`,
 };
 

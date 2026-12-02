@@ -25,3 +25,8 @@ export function purchaseRuntimeAllowed(source: EnvLike = process.env): boolean {
 export function premiumCheckoutOpen(source: EnvLike = process.env): boolean {
   return PAYMENT_GATES.checkout && PAYMENT_GATES.premiumPurchases && purchaseRuntimeAllowed(source);
 }
+
+/** E2C: Plus subscription Checkout is open only when the checkout AND subscriptions code gates are on AND the runtime guard allows it. */
+export function subscriptionCheckoutOpen(source: EnvLike = process.env): boolean {
+  return PAYMENT_GATES.checkout && PAYMENT_GATES.subscriptions && purchaseRuntimeAllowed(source);
+}

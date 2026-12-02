@@ -302,6 +302,7 @@ model CreditAccount {
   billingCustomers     BillingCustomer[]
   billingSubscriptions BillingSubscription[]
   billingOrders        BillingOrder[]
+  subscriptionCheckouts SubscriptionCheckout[]
   billingPayments      BillingPayment[]
   /// Phase 3F: set once when the account owner confirmed deletion. A closed wallet never reserves, sends, schedules or switches again,
   /// and delayed billing facts never recreate paid entitlements for it. Never cleared (database trigger).
@@ -583,6 +584,12 @@ enum StripeCustomerRefType {
   ACCOUNT_V2
 }
 
+enum SubscriptionCheckoutStatus {
+  OPEN
+  COMPLETED
+  EXPIRED
+}
+
 enum BillingInterval {
   MONTH
   YEAR
@@ -637,6 +644,7 @@ model BillingCustomer {
   updatedAt         DateTime              @updatedAt @db.Timestamptz(3)
   subscriptions     BillingSubscription[]
   orders            BillingOrder[]
+  subscriptionCheckouts SubscriptionCheckout[]
 
   @@unique([accountId, livemode])
   @@index([userId])
@@ -1273,4 +1281,32 @@ model RetentionRun {
   finishedAt DateTime? @db.Timestamptz(3)
 
   @@index([category, startedAt])
+}
+
+/// E2C: one hosted Checkout attempt to start a subscription (migration 20261205090000). Sandbox only (CHECK). Identity, price and amount
+/// are immutable; session and subscription ids are write-once; at most one OPEN attempt per wallet (partial unique index).
+model SubscriptionCheckout {
+  id                      String                     @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId               String                     @db.Uuid
+  account                 CreditAccount              @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  customerId              String                     @db.Uuid
+  customer                BillingCustomer            @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  catalogueCode           String                     @db.VarChar(40)
+  stripePriceId           String                     @db.VarChar(255)
+  amountTotal             Int
+  currency                String                     @default("aud") @db.Char(3)
+  idempotencyKey          String                     @db.VarChar(64)
+  requestHash             String                     @db.VarChar(64)
+  status                  SubscriptionCheckoutStatus @default(OPEN)
+  statusReason            String?                    @db.VarChar(40)
+  stripeCheckoutSessionId String?                    @unique @db.VarChar(255)
+  checkoutExpiresAt       DateTime?                  @db.Timestamptz(3)
+  stripeSubscriptionId    String?                    @unique @db.VarChar(255)
+  completedAt             DateTime?                  @db.Timestamptz(3)
+  livemode                Boolean
+  createdAt               DateTime                   @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime                   @updatedAt @db.Timestamptz(3)
+
+  @@unique([accountId, idempotencyKey])
+  @@index([accountId, status])
 }

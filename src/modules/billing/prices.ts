@@ -9,9 +9,15 @@ import { stripeGateway } from "@/modules/billing/stripe-gateway";
  * belongs to the provisioned Mawica product. There is no fallback price, no client-supplied price and no hard-coded Stripe ID.
  */
 
-/** Catalogue entries purchasable through E2B Checkout, with the Stripe product each must belong to (provisioned in E2A). */
+/**
+ * Catalogue entries purchasable through hosted Checkout, with the Stripe product each must belong to (provisioned in E2A): the
+ * premium pass (E2B) and Plus monthly/annual (E2C). Corporate, Unlimited and Event are absent until their prices are provisioned
+ * and their open decisions are made (master plan §4), so resolving them always fails closed.
+ */
 export const E2B_CHECKOUT_PRODUCTS: Readonly<Partial<Record<CatalogueCode, string>>> = Object.freeze({
   premium_card: "mawica_premium_pass",
+  plus_month: "mawica_plus",
+  plus_year: "mawica_plus",
 });
 
 export type ResolvedPrice = {

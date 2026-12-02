@@ -192,7 +192,8 @@ describe("release gate inventory (server-side enforcement)", () => {
   it("no route exists for checkout, portal, purchases or refunds; no route or page can reach billing facts, refunds, retention or simulated adapters", () => {
     const api = walk("src/app/api").map((f) => f.replaceAll("\\", "/"));
     // E2B B2 adds exactly two gated routes (Premium Pass Checkout creation and own-order status); nothing else, and no refund or portal route.
-    const e2bRoutes = ["src/app/api/billing/checkout/premium-pass/route.ts", "src/app/api/billing/orders/[id]/route.ts"];
+    // E2C adds the subscription Checkout and own-membership status routes (gated); still no refund or portal route.
+    const e2bRoutes = ["src/app/api/billing/checkout/premium-pass/route.ts", "src/app/api/billing/checkout/subscription/route.ts", "src/app/api/billing/orders/[id]/route.ts", "src/app/api/billing/subscription/route.ts"];
     expect(api.filter((f) => /checkout|portal|purchase|refund|billing|retention|legal|cleanup/i.test(f))).toEqual(e2bRoutes);
     for (const f of e2bRoutes) expect(readFileSync(f, "utf8")).toMatch(/await authorizeBilling\(request/);
     const app = walk("src/app").concat(walk("src/components")).filter((f) => /\.(ts|tsx)$/.test(f) && !f.includes(`${path.sep}stripe${path.sep}`));

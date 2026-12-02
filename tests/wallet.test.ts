@@ -387,7 +387,13 @@ describe("plans can only change through the internal server operation", () => {
     // Phase 3B: the membership allocator (wallet module) and read-only resolver also READ it; neither may ever write it.
     // Phase 3D: the switching service records a VERIFIED plan change on the BillingSubscription row (its own planKey column); it
     // never touches the wallet account's plan (CreditAccount.planKey stays owned by the wallet module).
-    expect(grep("planKey")).toEqual(["src/modules/billing/switching.ts", "src/modules/scheduling/service.ts", "src/modules/wallet/allowances.ts", "src/modules/wallet/engine.ts", "src/modules/wallet/entitlements.ts", "src/modules/wallet/resolver.ts", "src/modules/wallet/wallet.ts"]);
+    // E2C: the subscription adapter writes planKey only on the NEW BillingSubscription row it mirrors from Stripe, and the checkout
+    // service only reads it for the caller's own status; neither touches the wallet account's plan.
+    for (const f of ["src/modules/billing/subscriptions/adapter.ts", "src/modules/billing/checkout/subscription.ts"]) {
+      const src = (await import("node:fs")).readFileSync(f, "utf8");
+      expect(src, f).not.toMatch(/"CreditAccount"[^`]*"planKey"|creditAccount\.|assignPlan|SET "planKey"/);
+    }
+    expect(grep("planKey")).toEqual(["src/modules/billing/checkout/subscription.ts", "src/modules/billing/subscriptions/adapter.ts", "src/modules/billing/switching.ts", "src/modules/scheduling/service.ts", "src/modules/wallet/allowances.ts", "src/modules/wallet/engine.ts", "src/modules/wallet/entitlements.ts", "src/modules/wallet/resolver.ts", "src/modules/wallet/wallet.ts"]);
     const sw = (await import("node:fs")).readFileSync("src/modules/billing/switching.ts", "utf8");
     expect(sw).not.toMatch(/creditAccount\.|"CreditAccount"|assignPlan/);
     expect(sw.match(/planKey: c\.toPlan/g)?.length ?? 0).toBe(sw.match(/billingSubscription\.update\(\{ where: \{ id: s\.id \}, data: \{[^}]*planKey: c\.toPlan/g)?.length ?? -1);

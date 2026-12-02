@@ -3,7 +3,7 @@ import type Stripe from "stripe";
 import { getStripe } from "@/lib/stripe";
 
 /**
- * The ONLY Stripe calls the E2B Premium Pass flow may make, behind one small interface so the services can be tested without the
+ * The ONLY Stripe calls the E2B Premium Pass and E2C subscription flows may make, behind one small interface so the services can be tested without the
  * network (tests install a fake through `__setStripeGatewayForTests`). Every call:
  *  - uses the server's restricted sandbox key (getStripe() returns null for anything else: sk_, live, organization, missing);
  *  - has an explicit timeout, so a slow Stripe call can never hold a database transaction open past its own limit;
@@ -16,6 +16,10 @@ export interface StripeGateway {
   createCheckoutSession(params: Stripe.Checkout.SessionCreateParams, idempotencyKey: string): Promise<Stripe.Checkout.Session>;
   retrieveCheckoutSession(sessionId: string): Promise<Stripe.Checkout.Session>;
   expireCheckoutSession(sessionId: string): Promise<Stripe.Checkout.Session>;
+  /** E2C: the authoritative subscription (its single item's price expanded). */
+  retrieveSubscription(subscriptionId: string): Promise<Stripe.Subscription>;
+  /** E2C: the authoritative invoice (lines with their periods and prices). */
+  retrieveInvoice(invoiceId: string): Promise<Stripe.Invoice>;
 }
 
 export class StripeUnavailableError extends Error {
@@ -52,6 +56,12 @@ export const restrictedKeyGateway: StripeGateway = {
   },
   async expireCheckoutSession(sessionId) {
     return client().checkout.sessions.expire(sessionId, {}, { timeout: STRIPE_WRITE_TIMEOUT_MS });
+  },
+  async retrieveSubscription(subscriptionId) {
+    return client().subscriptions.retrieve(subscriptionId, { expand: ["items.data.price"] }, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
+  },
+  async retrieveInvoice(invoiceId) {
+    return client().invoices.retrieve(invoiceId, { expand: ["lines.data"] }, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
   },
 };
 

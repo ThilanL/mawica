@@ -76,6 +76,8 @@ function fakeGateway(opts: FakeOpts = {}) {
     },
     async retrieveCheckoutSession(id) { calls.retrieve.push(id); return { ...byId.get(id)! }; },
     async expireCheckoutSession(id) { calls.expire.push(id); const s = byId.get(id); if (s) s.status = "expired"; return { ...s! }; },
+    async retrieveSubscription() { throw new Error("subscriptions are not used here (E2C)"); },
+    async retrieveInvoice() { throw new Error("invoices are not used here (E2C)"); },
   };
   return { gateway, calls, sessions: byId };
 }

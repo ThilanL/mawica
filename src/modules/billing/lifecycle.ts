@@ -80,7 +80,20 @@ function validate(f: VerifiedBillingFact): void {
  */
 export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Promise<FactOutcome> {
   validate(fact);
-  return db.$transaction(async (tx) => {
+  return db.$transaction((tx) => applyValidatedFact(tx, fact, now), { timeout: 15_000, maxWait: 15_000 });
+}
+
+/**
+ * The same, inside the CALLER's transaction (E2C: the Stripe webhook and the subscription sweep, which already hold the per-object
+ * advisory lock). Identical rules; a failure rolls back the caller's whole transaction.
+ */
+export async function applyBillingFactTx(tx: Tx, fact: VerifiedBillingFact, now: Date): Promise<FactOutcome> {
+  validate(fact);
+  return applyValidatedFact(tx, fact, now);
+}
+
+async function applyValidatedFact(tx: Tx, fact: VerifiedBillingFact, now: Date): Promise<FactOutcome> {
+  {
     const s = await lockSubscription(tx, { ref: fact.subscriptionRef });
     if (!s) throw new BillingFactRejectedError("UNKNOWN_SUBSCRIPTION", "Unknown subscription");
     if (s.accountId !== fact.accountId) throw new BillingFactRejectedError("OWNERSHIP_MISMATCH", "Fact does not belong to this account");
@@ -248,7 +261,7 @@ export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Pr
       await syncScheduleHolds(tx, s.accountId, now); // Phase 3E: pause / release scheduled deliveries in the same transaction
     }
     return { outcome: "APPLIED", state: lifecycleStateOf(s, now), kinds };
-  }, { timeout: 15_000, maxWait: 15_000 });
+  }
 }
 
 /**

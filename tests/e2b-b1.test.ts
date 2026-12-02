@@ -35,6 +35,8 @@ function fakeGateway(opts: FakeOpts = {}): { gateway: StripeGateway; calls: Call
     async createCheckoutSession() { throw new Error("not used in B1"); },
     async retrieveCheckoutSession() { throw new Error("not used in B1"); },
     async expireCheckoutSession() { throw new Error("not used in B1"); },
+    async retrieveSubscription() { throw new Error("subscriptions are not used here (E2C)"); },
+    async retrieveInvoice() { throw new Error("invoices are not used here (E2C)"); },
   };
   return { gateway, calls };
 }
@@ -120,7 +122,8 @@ describe("server-side price resolution", () => {
   it("refuses catalogue codes that are not purchasable in E2B without calling Stripe", async () => {
     const f = fakeGateway();
     __setStripeGatewayForTests(f.gateway);
-    for (const code of ["plus_month", "plus_year", "corporate_month", "unlimited_year", "event"] as const) {
+    // E2C made plus_month / plus_year purchasable (product mawica_plus); Corporate, Unlimited and Event stay closed (master plan §4).
+    for (const code of ["corporate_month", "corporate_year", "unlimited_month", "unlimited_year", "event"] as const) {
       await expect(resolveCataloguePrice(code)).rejects.toMatchObject({ problem: "NOT_PURCHASABLE_IN_E2B" });
     }
     expect(f.calls.listPrices).toBe(0);
@@ -285,7 +288,8 @@ describe("Stripe gateway surface", () => {
   it("can only list prices, create customers and create, read or expire Checkout Sessions (no update, delete, refund or payment call)", () => {
     const src = readFileSync(path.resolve(__dirname, "../src/modules/billing/stripe-gateway.ts"), "utf8");
     const calls = [...src.matchAll(/client\(\)\.([\w.]+)\(/g)].map((m) => m[1]).sort();
-    expect(calls).toEqual(["checkout.sessions.create", "checkout.sessions.expire", "checkout.sessions.retrieve", "customers.create", "prices.list"]);
+    // E2C adds two READS only (subscription and invoice re-fetch for the adapter).
+    expect(calls).toEqual(["checkout.sessions.create", "checkout.sessions.expire", "checkout.sessions.retrieve", "customers.create", "invoices.retrieve", "prices.list", "subscriptions.retrieve"]);
     expect(src).not.toMatch(/email\s*:|\.update\(|\.del\(|refunds|paymentIntents\.(create|confirm|capture)/);
   });
 });

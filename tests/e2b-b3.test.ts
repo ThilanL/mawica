@@ -85,6 +85,8 @@ function fakeStripe() {
       r.phase = "expired";
       return build(id);
     },
+    async retrieveSubscription() { throw new Error("subscriptions are not used here (E2C)"); },
+    async retrieveInvoice() { throw new Error("invoices are not used here (E2C)"); },
   };
   return {
     gateway, calls, recs,
