@@ -6,6 +6,7 @@ import { DeliveryNotice } from "@/components/account/DeliveryNotice";
 import { deliveryOverview } from "@/modules/scheduling/service";
 import { db } from "@/lib/db";
 import { getSessionUser } from "@/modules/auth/session";
+import { subscriptionCheckoutOpen } from "@/modules/billing/purchase-gate";
 
 export const metadata: Metadata = { title: "Your account | mawica.", robots: { index: false } };
 // Reads the session at request time. Blocking (not streamed) so a signed-out visit gets a real 307 redirect.
@@ -35,6 +36,15 @@ export default async function AccountPage() {
           </span>
           <span aria-hidden className="text-2xl">&rarr;</span>
         </Link>
+        {subscriptionCheckoutOpen() && (
+          <Link href="/account/membership" className="mt-4 flex items-center justify-between gap-4 rounded-[1.75rem] bg-white/80 p-6 shadow-soft ring-1 ring-midnight/5 transition hover:-translate-y-0.5 focus-visible:outline-offset-4">
+            <span>
+              <span className="block text-sm font-semibold uppercase tracking-[0.18em] text-ink-soft">Membership</span>
+              <span className="mt-1 block font-display text-2xl">Your plan and billing</span>
+            </span>
+            <span aria-hidden className="text-2xl">&rarr;</span>
+          </Link>
+        )}
         <Link href="/account/scheduled" className="mt-4 flex items-center justify-between gap-4 rounded-[1.75rem] bg-white/80 p-6 shadow-soft ring-1 ring-midnight/5 transition hover:-translate-y-0.5 focus-visible:outline-offset-4">
           <span>
             <span className="block text-sm font-semibold uppercase tracking-[0.18em] text-ink-soft">Scheduled cards</span>

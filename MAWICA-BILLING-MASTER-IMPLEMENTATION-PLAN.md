@@ -23,7 +23,7 @@ There are five separate statuses. "Implemented" never implies any later column.
 | E2D lifecycle, Customer Portal, renewals, cancellations, switching | ✅ Plus only (see §7) | ✅ 1018/1018 ×3 | ⏳ **pending** (needs M4 and M6) | ⏳ | ❌ |
 | E2E refunds, account deletion, financial reconciliation (real adapters) | ✅ (see §7) | ✅ 1029/1029 ×3 | ⏳ **pending** (needs M6) | ⏳ | ❌ |
 | E2F integration and operational recovery | ✅ (see §7) | ✅ 1033/1033 ×3 | ⏳ **pending** (sandbox window) | ⏳ | ❌ (no scheduler) |
-| E3 customer-facing billing experience | ⏳ | ⏳ | ⏳ | ⏳ | ❌ |
+| E3 customer-facing billing experience | ✅ (see §7) | ✅ 1046/1046 ×3 | ⏳ **pending** (sandbox window) | ⏳ | ❌ |
 | Corporate / Unlimited / Event | blocked on decisions (§4) | | | | |
 
 Legend: ✅ done · ⏳ not yet · ❌ not ready.
@@ -139,11 +139,12 @@ These must be done before the consolidated sandbox window:
 - Runbook §1 (job), §3 (disputes now recorded automatically) and new §15 Stripe operations: routine pass, outage, missed webhooks (`scripts/e2b-b5-webhook-replay.mts`), stuck orders, stuck changes, orphan schedules, refunds awaiting Stripe, monthly finance report, gate close, restricted key rotation, webhook secret rotation, live mode.
 - `tests/e2f-operations.test.ts`: one customer's billing life recovered by the pass alone, outage isolation, script guards.
 
-### E3: customer-facing billing experience
-- A membership page (plans, current state, renew date, grace and suspension banners, cancel-scheduled notice, Portal entry).
-- Pricing comparison wired to the catalogue.
-- Purchase result pages for subscriptions.
-- Everything is gated, and the copy is checked against policy.
+### E3: customer-facing billing experience (implemented)
+- `/account/membership` (404 while the subscription gate is closed; sign-in required): current plan, renewal date, pending, grace (with its deadline), suspended, renewal-unverified and cancel-scheduled notices, open-change notice, and every E2C/E2D action (subscribe monthly or annual, switch interval, move to Free with a confirmation step, keep Plus, withdraw a change, Stripe payment method and invoices).
+- It is also the Stripe Checkout return page (`?checkout=<id>`, `&cancelled=1`) and the Portal return URL; after Checkout it polls the owner-only status API (2 s, 60 s at most) and never grants anything.
+- Plans: Free and Plus only, from the catalogue (`membershipOffer`, display labels in AUD); Corporate and Unlimited are named as coming later with no price or button (decisions Q3/Q4/Q5/Q10, Q6 open). No separate public pricing page (none exists today; not invented).
+- Browser code (`src/components/billing/membership.ts`) imports no server or billing module and navigates only to `checkout.stripe.com` or `billing.stripe.com`.
+- The account page links to it only behind the gate.
 
 ## 6. Consolidated sandbox test plan (master)
 
@@ -317,3 +318,14 @@ Narrowed guard tests (they now allow exactly these): e2b-b1 gateway surface (the
 - No scheduler exists (runbook §1 production blocker); the pass runs only when an operator starts it.
 - `reconcileAll` is global: with `accountId` the Stripe steps are scoped but the integrity problems are not (the command is for operators, so this is intended).
 - The pass makes Stripe calls one after another; a large backlog is bounded by each sweep's batch size and needs repeated runs.
+
+
+### 2 December 2026: E3 customer-facing membership page (automated tests only)
+- Added the gated membership page and view, the catalogue-derived offer, the browser helper, the gated account link and `tests/e3-membership.test.tsx` (text-only: 404s, sign-in return, offer from the catalogue, wording per state, helper routes, keys and host checks, import guard). The billing-config guard now allows the account page the subscription gate only, and the membership page the gate and the offer only.
+
+**Validation:** suite 1046/1046 ×3 on a fresh database (`mawica_test_e3_20261202`); TypeScript clean; ESLint 0 errors; `prisma validate` and an empty `migrate diff`; production build; client-bundle secret scan 0; `git diff --check` clean. No migration. **No real Stripe call was made; no screenshots.**
+
+**Residual risks:**
+- Copy is checked against the approved policies but not yet reviewed by the owner in a browser (sandbox window).
+- The view has no client-side rendering test beyond its first render and the pure describer; button behaviour is covered through the helper and the E2D routes.
+- The Portal button answers "not available yet" until M4 (Portal configuration) is approved.

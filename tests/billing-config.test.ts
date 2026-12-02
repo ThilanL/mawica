@@ -102,10 +102,15 @@ describe("payment feature gates (all purchasing disabled in Phase 2)", () => {
     const E2B_ROUTES = [path.join("src", "app", "api", "billing", "checkout", "premium-pass", "route.ts"), path.join("src", "app", "api", "billing", "orders", "[id]", "route.ts"), ...E2C_ROUTES];
     const ui = walk("src/app").concat(walk("src/components")).filter((f) => !f.startsWith(path.join("src", "app", "api", "stripe")) && !E2B_ROUTES.includes(f));
     // E2B B4: these server files may read ONLY the purchase gate (a boolean); no other billing, pricing or Stripe code.
+    const ACCOUNT_PAGE = path.join("src", "app", "(site)", "account", "page.tsx");
+    const MEMBERSHIP_PAGE = path.join("src", "app", "(site)", "account", "membership", "page.tsx");
     const GATE_ONLY = [path.join("src", "app", "(site)", "account", "purchase", "guard.ts"), path.join("src", "app", "(site)", "account", "wallet", "page.tsx"), path.join("src", "app", "(site)", "create", "page.tsx")];
     const offenders = ui.filter((f) => {
       let src = readFileSync(f, "utf8");
       if (GATE_ONLY.includes(f)) src = src.replace(/import \{ premiumCheckoutOpen \} from "@\/modules\/billing\/purchase-gate";/, "");
+      // E3: the account page may read only the subscription gate; the membership page only that gate and the catalogue-derived offer.
+      if (f === ACCOUNT_PAGE) src = src.replace(/import \{ subscriptionCheckoutOpen \} from "@\/modules\/billing\/purchase-gate";/, "");
+      if (f === MEMBERSHIP_PAGE) src = src.replace(/import \{ subscriptionCheckoutOpen \} from "@\/modules\/billing\/purchase-gate";/, "").replace(/import \{ membershipOffer \} from "@\/modules\/billing\/membership-offer";/, "");
       return /@\/modules\/billing\/|@\/lib\/stripe|from\s+["']stripe["']/.test(src);
     });
     expect(offenders).toEqual([]);
