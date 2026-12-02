@@ -8,12 +8,17 @@ import { LINK_DELIVERY_NOTICE } from "@/modules/delivery/notices";
 import { WhenFields } from "./WhenFields";
 import { evaluateWhen, type When } from "./when";
 import { useBrowserZone } from "./useTimeZones";
+import { premiumPublishSource } from "@/components/billing/premium-source";
 
 type CardInput = { templateKey: string; recipientName: string; senderName: string; message: string; musicTrackId: string; mediaId?: string };
-type Done = { deliverAtUtc: string; timeZone: string; premium: boolean; cardsRemaining: number; premiumRemaining: number };
+type Done = { deliverAtUtc: string; timeZone: string; premium: boolean; usedPass: boolean; cardsRemaining: number; premiumRemaining: number; passesRemaining: number };
 
 /** Schedule-for-later form for the creation flow (signed-in users). All rules are enforced again on the server. */
-export function SchedulePanel({ card, premium, cards, premiumCredits, monthsAhead, onEditCard }: { card: CardInput; premium: boolean; cards: number | null; premiumCredits: number | null; monthsAhead: number; onEditCard: () => void }) {
+/**
+ * `passes`: bought premium passes usable for any card. `reservedKey`: the publish key of a pass bought for THIS card (only while the
+ * card is unchanged since purchase); it is sent as the Idempotency-Key so the engine uses that earmarked pass, as for publishing.
+ */
+export function SchedulePanel({ card, premium, cards, premiumCredits, passes = 0, reservedKey = null, monthsAhead, onEditCard }: { card: CardInput; premium: boolean; cards: number | null; premiumCredits: number | null; passes?: number; reservedKey?: string | null; monthsAhead: number; onEditCard: () => void }) {
   const zone = useBrowserZone();
   const [now] = useState(() => new Date());
   const [when, setWhen] = useState<When>({ localDate: "", localTime: "09:00", timeZone: "" });
@@ -26,20 +31,24 @@ export function SchedulePanel({ card, premium, cards, premiumCredits, monthsAhea
   const [done, setDone] = useState<Done | null>(null);
   const idem = useRef<string | null>(null);
 
-  const noCredit = premium ? (premiumCredits !== null && premiumCredits < 1) || (cards !== null && cards < 1) : cards !== null && cards < 1;
+  // Unknown balances (null) never block: the server decides. Premium follows the engine's spend order (passes included).
+  const source = premium ? premiumPublishSource({ cards: cards ?? 1, premium: premiumCredits ?? 1, passes }, !!reservedKey) : null;
+  const noCredit = premium ? source === "none" : cards !== null && cards < 1;
+  const usesPass = source === "this-card-pass" || source === "pass";
+  const reserves = !premium ? "1 card" : source === "this-card-pass" ? "the premium pass you bought for this card" : usesPass ? "1 premium pass" : "1 card and 1 premium credit";
   const change = (next: When) => { idem.current = null; setError(null); setConfirming(false); setWhen(next); };
 
   async function submit() {
     if (busy || ev.status !== "ready") return;
     setBusy(true); setError(null);
-    idem.current ??= crypto.randomUUID();
+    idem.current ??= reservedKey ?? crypto.randomUUID();
     try {
       const res = await fetch("/api/schedules", {
         method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "idempotency-key": idem.current },
         body: JSON.stringify({ ...card, saveRecipient: true, schedule: { localDate: w.localDate, localTime: w.localTime, timeZone: w.timeZone, ...(w.ambiguity ? { ambiguity: w.ambiguity } : {}) } }),
       });
       const j = await res.json().catch(() => ({}));
-      if (res.ok) { setDone({ deliverAtUtc: j.schedule.deliverAtUtc, timeZone: j.schedule.timeZone, premium, cardsRemaining: j.wallet.cardsRemaining, premiumRemaining: j.wallet.premiumRemaining }); return; }
+      if (res.ok) { setDone({ deliverAtUtc: j.schedule.deliverAtUtc, timeZone: j.schedule.timeZone, premium, usedPass: usesPass, cardsRemaining: j.wallet.cardsRemaining, premiumRemaining: j.wallet.premiumRemaining, passesRemaining: j.wallet.passesRemaining ?? 0 }); return; }
       setConfirming(false);
       if (res.status === 401) setError("Please sign in again to schedule this card.");
       else if (res.status === 402) setError(j.code === "INSUFFICIENT_PREMIUM_CREDITS" ? "You don't have a premium credit available, so nothing was scheduled or used." : "You've used all your cards for this month, so nothing was scheduled or used.");
@@ -57,7 +66,7 @@ export function SchedulePanel({ card, premium, cards, premiumCredits, monthsAhea
         <h2 className="mt-2 font-display text-3xl">It&rsquo;s on its way</h2>
         <p className="mt-3 text-ivory/90">Your card for {card.recipientName} will be delivered on {describeInstant(new Date(done.deliverAtUtc), done.timeZone)}.</p>
         <p className="mt-3 text-sm text-ivory/90">{LINK_DELIVERY_NOTICE}</p>
-        <p className="mt-3 text-sm text-ivory/75">Its link stays private until then. You have {done.cardsRemaining} card{done.cardsRemaining === 1 ? "" : "s"}{done.premium ? ` and ${done.premiumRemaining} premium credit${done.premiumRemaining === 1 ? "" : "s"}` : ""} left this month.</p>
+        <p className="mt-3 text-sm text-ivory/75">Its link stays private until then. You have {done.cardsRemaining} card{done.cardsRemaining === 1 ? "" : "s"}{done.premium && !done.usedPass ? ` and ${done.premiumRemaining} premium credit${done.premiumRemaining === 1 ? "" : "s"}` : ""} left this month{done.usedPass ? `, and ${done.passesRemaining} premium pass${done.passesRemaining === 1 ? "" : "es"}` : ""}.</p>
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
           <Link href="/account/scheduled" className="inline-flex items-center justify-center rounded-full bg-ivory px-6 py-3 text-sm font-semibold text-midnight transition hover:bg-white focus-visible:outline-offset-4">View scheduled cards</Link>
           <a href="/create" className="inline-flex items-center justify-center rounded-full border border-white/30 px-6 py-3 text-sm font-semibold text-ivory transition hover:bg-white/10 focus-visible:outline-offset-4">Make another card</a>
@@ -73,16 +82,16 @@ export function SchedulePanel({ card, premium, cards, premiumCredits, monthsAhea
         <div className="mt-4"><WhenFields value={w} onChange={change} now={now} monthsAhead={monthsAhead} serverMessage={error} /></div>
         <p className="mt-4 text-sm text-midnight">{LINK_DELIVERY_NOTICE}</p>
         <p className="mt-3 text-sm text-midnight">
-          Scheduling reserves <strong>1 card</strong>{premium && <> and <strong>1 premium credit</strong></>} now. Cancel before delivery and it&rsquo;s released while it is still within the allowance period it came from.
+          Scheduling reserves <strong>{reserves}</strong> now. Cancel before delivery and it&rsquo;s released{usesPass ? " (a pass always comes back)" : " while it is still within the allowance period it came from"}.
           {" "}You can schedule up to {monthsAhead} calendar month{monthsAhead === 1 ? "" : "s"} ahead.
         </p>
-        {noCredit && <p role="alert" className="mt-3 rounded-2xl bg-[#fdecf1] px-4 py-3 text-sm text-[#7a1738]">{premium && premiumCredits !== null && premiumCredits < 1 ? "You have no premium credits left, so this card can't be scheduled." : "You've used all your cards for this month, so nothing can be scheduled yet."}</p>}
+        {noCredit && <p role="alert" className="mt-3 rounded-2xl bg-[#fdecf1] px-4 py-3 text-sm text-[#7a1738]">{premium && premiumCredits !== null && premiumCredits < 1 ? "You have no premium credits or passes left, so this card can't be scheduled." : premium ? "You've used all your cards for this month and have no premium pass, so this card can't be scheduled yet." : "You've used all your cards for this month, so nothing can be scheduled yet."}</p>}
       </div>
 
       {confirming && ev.status === "ready" && (
         <div role="alertdialog" aria-labelledby="sc-title" className="mt-4 rounded-[1.5rem] bg-white p-5 shadow-soft ring-2 ring-lavender">
           <p id="sc-title" className="font-semibold">Schedule this card for {card.recipientName}?</p>
-          <p className="mt-1 text-sm text-ink-soft">Delivered on {ev.summary}. This reserves 1 card{premium ? " and 1 premium credit" : ""}.</p>
+          <p className="mt-1 text-sm text-ink-soft">Delivered on {ev.summary}. This reserves {reserves}.</p>
           <div className="mt-4 flex flex-wrap gap-3">
             <Button onClick={submit} disabled={busy}>{busy ? "Scheduling…" : "Confirm and schedule"}</Button>
             <Button variant="ghost" onClick={() => setConfirming(false)} disabled={busy}>Not yet</Button>

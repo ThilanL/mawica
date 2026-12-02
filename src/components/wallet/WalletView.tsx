@@ -8,7 +8,7 @@ type Wallet = {
   plan: { key: string; name: string; purchasable: boolean };
   period: { start: string; end: string; nextReset: string };
   sends: { limit: number; used: number; remaining: number };
-  premium: { perPeriodLimit: number; remaining: number; welcomeCredit: number; periodCredit: number };
+  premium: { perPeriodLimit: number; remaining: number; welcomeCredit: number; periodCredit: number; passes?: number; passesForAnyCard?: number };
   schedulingMonthsAhead: number | null;
 };
 type Activity = { at: string; type: "card_published" | "card_scheduled" | "card_cancelled" | "welcome_gift"; premium: boolean; card: { title: string; slug: string } | null };
@@ -76,8 +76,9 @@ export function WalletView({ purchaseEnabled = false }: { purchaseEnabled?: bool
           <h2 id="w-premium" className={eyebrow}>Premium credits</h2>
           <p className="mt-4 font-display text-5xl leading-none">{w.premium.remaining}</p>
           <p className="mt-3 text-ink-soft">
-            {w.premium.remaining === 0 ? "No premium credits right now." : w.premium.welcomeCredit > 0 ? "Your welcome gift: one premium card, yours to use whenever you like. It doesn't expire." : "Included with your plan this month."}
+            {w.premium.remaining === 0 ? ((w.premium.passes ?? 0) > 0 ? "No plan premium credits right now." : "No premium credits right now.") : w.premium.welcomeCredit > 0 ? "Your welcome gift: one premium card, yours to use whenever you like. It doesn't expire." : "Included with your plan this month."}
           </p>
+          <PassesLine passes={w.premium.passes ?? 0} forAnyCard={w.premium.passesForAnyCard ?? 0} />
           {purchaseEnabled && <div className="mt-5"><BuyPremiumPass body={{ purpose: "general" }} size="md" /></div>}
         </section>
         <section aria-labelledby="w-usage" className={card}>
@@ -150,5 +151,17 @@ function Skeleton() {
       <div className="rounded-[1.75rem] bg-white/70 p-8"><div className={`${bar} h-4 w-40`} /><div className={`${bar} mt-6 h-4 w-3/4`} /><div className={`${bar} mt-4 h-4 w-2/3`} /></div>
       <span className="sr-only">Loading…</span>
     </div>
+  );
+}
+
+/** Bought premium passes (E2B). Shown apart from plan credits: a pass is one premium card on its own and doesn't expire. */
+export function PassesLine({ passes, forAnyCard }: { passes: number; forAnyCard: number }) {
+  if (passes < 1) return null;
+  const setAside = Math.max(0, passes - forAnyCard);
+  return (
+    <p className="mt-3 rounded-2xl bg-blush/60 px-4 py-3 text-sm text-midnight">
+      <strong>{passes} premium pass{passes === 1 ? "" : "es"}</strong> you bought. Each one publishes a premium card and doesn&rsquo;t expire.
+      {setAside > 0 && <> {setAside === passes ? (passes === 1 ? "It's" : "They're") : `${setAside} ${setAside === 1 ? "is" : "are"}`} set aside for the card you were making when you bought {setAside === 1 ? "it" : "them"}, for up to 7 days after purchase; after that {setAside === 1 ? "it works" : "they work"} for any premium card.</>}
+    </p>
   );
 }

@@ -578,3 +578,29 @@ Full suite 3× on the fresh database `mawica_test_e2b4_20261202`: **976/976** ea
 **Checks:** TypeScript clean; ESLint on `src`, `tests` and `scripts` exit 0; Prisma valid; build compiled; secret scan 0 in 1,051 source files and 0 in 131 client-bundle files; whitespace clean.
 
 **Stripe:** no network call, no Stripe object, no migration, no dependency change in B4.
+
+### B5 preparation and E2B code completion (2 December 2026, committed)
+The test plan is `STRIPE-E2B-B5-SANDBOX-TEST-PLAN.md`. Safety review passed; Key A expiry is owner-confirmed (Dashboard check recommended).
+
+**Corrections made before opening the gates:**
+- **Cancelled page:** it reads the verified order status before any no-charge claim (`cancelledViewFor`).
+- **Card reservation:** guidance after a verified paid card purchase, with "Go back to the version you paid for". The entitlement policy is unchanged.
+- **Bought passes now visible and usable in the UI:**
+  - `walletSummary.premium.passes` and `passesForAnyCard`;
+  - the wallet's `PassesLine`;
+  - the wizard's `premiumPublishSource()`, which mirrors the engine spend order;
+  - a card-purchase offer at the publish step when nothing is left.
+- **Scheduling with passes:** SchedulePanel uses the same `premiumPublishSource()`. It sends the purchase key for an unchanged paid card, and `POST /api/schedules` returns `passesRemaining`.
+
+**Tooling (local B5 database `mawica_e2b5_sandbox_20261202`):**
+- `scripts/e2b-b5-env.sh`, plus the status, otp, close-account and webhook-replay scripts;
+- `stripe-key-preflight.mts --runtime`;
+- `STRIPE-E2B-B5-GATE-FLIP.patch`, not applied.
+
+**Tests:** full suite 3× on `mawica_test_e2b5_20261202`: **984/984** each run.
+
+**Checks:** TypeScript clean. ESLint on src, tests and scripts: 0 errors. Prisma valid. Build compiled. Secret scan 0. Whitespace clean.
+
+**Stripe and gates:** no Stripe object created; gates all off; credentials unchanged.
+
+**Real Stripe API compatibility and the manual payment scenarios are PENDING the consolidated sandbox test** (see `MAWICA-BILLING-MASTER-IMPLEMENTATION-PLAN.md`). E2B has not passed real-payment testing.

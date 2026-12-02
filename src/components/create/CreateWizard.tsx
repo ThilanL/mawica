@@ -9,6 +9,8 @@ import { MusicField } from "@/components/create/MusicField";
 import { CardArt } from "@/components/landing/CardArt";
 import { Button } from "@/components/ui/Button";
 import { BuyPremiumPass } from "@/components/billing/BuyPremiumPass";
+import { premiumPublishSource } from "@/components/billing/premium-source";
+import { readAttempt } from "@/components/billing/purchase";
 import { LIMITS } from "@/modules/cards/schema";
 import { hasTemporaryArtwork } from "@/content/artwork";
 import { defaultMusicForTemplate, isMusicTrackId, type MusicTrackId } from "@/modules/music/catalogue";
@@ -37,8 +39,23 @@ const STEPS: { id: Exclude<Step, "published">; label: string }[] = [
 ];
 
 /** What the wizard knows about the visitor's wallet. Display only: the server enforces everything on publish. */
-type Member = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; monthsAhead: number };
+/** `passes`: bought premium passes usable for ANY card (not set aside for another one). A pass publishes a premium card on its own. */
+type Member = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; passes: number; monthsAhead: number };
 const DRAFT_KEY = "mawica.draft";
+type Reserved = { key: string; templateKey: AnyTemplateKey; fields: Fields; musicTrackId: MusicTrackId; mediaId: string | null };
+
+/** True only if this tab's card purchase for exactly this publish key is verified PAID with its pass granted (owner-only status API). */
+async function paidCardPurchaseFor(publishKey: string): Promise<boolean> {
+  const a = readAttempt();
+  if (!a?.orderId || a.body.purpose !== "card" || a.body.publishKey !== publishKey) return false;
+  try {
+    const res = await fetch(`/api/billing/orders/${encodeURIComponent(a.orderId)}`, { cache: "no-store", credentials: "same-origin" });
+    const o = res.ok ? ((await res.json()) as { status?: string; passGranted?: boolean }) : null;
+    return !!o?.passGranted && o.status === "PAID";
+  } catch {
+    return false; // guidance is a convenience; publishing works without it
+  }
+}
 
 const inputCls = "mt-2 block w-full rounded-2xl border border-midnight/25 bg-white px-4 py-3 text-base text-midnight shadow-sm placeholder:text-midnight/45";
 
@@ -61,6 +78,9 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
   const idemKey = useRef<string | null>(null);
   // E2B: set when publishing failed only for lack of a premium credit; offers a pass bought for THIS card (same publish key).
   const [needPass, setNeedPass] = useState<string | null>(null);
+  // E2B: the exact version of this card a PAID card-specific pass was bought for (restored from the draft after Checkout). Publishing
+  // that version with its original key uses the pass (engine rule 1). Editing needs a new key, so the person is told what happens.
+  const [reserved, setReserved] = useState<Reserved | null>(null);
 
   // Switching template swaps in that template's default message only if the user has not edited the current one.
   // Music resets to the catalogue default for the new template (Christmas → Snowlight; otherwise none).
@@ -82,7 +102,7 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
         const w = await fetch("/api/wallet", { cache: "no-store", credentials: "same-origin" });
         if (!w.ok) return;
         const j = await w.json();
-        if (live) setMember({ state: "member", cards: j.wallet.sends.remaining, premium: j.wallet.premium.remaining, monthsAhead: j.wallet.schedulingMonthsAhead ?? 1 });
+        if (live) setMember({ state: "member", cards: j.wallet.sends.remaining, premium: j.wallet.premium.remaining, passes: j.wallet.premium.passesForAnyCard ?? 0, monthsAhead: j.wallet.schedulingMonthsAhead ?? 1 });
       } catch { /* hints are optional: the server decides */ }
     })();
     return () => { live = false; };
@@ -105,13 +125,36 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
         if (d.mode === "later") setMode("later");
         if (typeof d.mediaId === "string" && templateAllowsMedia(d.templateKey)) photo.restore(d.mediaId);
         // After buying a pass for this card: publishing again with the same key uses the pass set aside for it (engine rule 1).
-        if (typeof d.publishKey === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(d.publishKey)) idemKey.current = d.publishKey;
+        if (typeof d.publishKey === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(d.publishKey)) {
+          idemKey.current = d.publishKey;
+          const snap: Reserved = {
+            key: d.publishKey, templateKey: d.templateKey, musicTrackId: isMusicTrackId(d.musicTrackId) ? d.musicTrackId : defaultMusicForTemplate(d.templateKey),
+            fields: { recipientName: f.recipientName!.slice(0, LIMITS.name), senderName: f.senderName!.slice(0, LIMITS.name), message: f.message!.slice(0, LIMITS.message) },
+            mediaId: typeof d.mediaId === "string" && templateAllowsMedia(d.templateKey) ? d.mediaId : null,
+          };
+          if (purchaseEnabled) void paidCardPurchaseFor(snap.key).then((paid) => { if (paid) setReserved(snap); });
+        }
         setStep("preview");
       } catch { /* storage unavailable or malformed: start fresh */ }
     }, 0);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- restore once on mount; photo.restore is stable enough for this one-shot
   }, []);
+
+  const unchangedSincePurchase = () => !!reserved && templateKey === reserved.templateKey && musicTrackId === reserved.musicTrackId
+    && fields.recipientName === reserved.fields.recipientName && fields.senderName === reserved.fields.senderName && fields.message === reserved.fields.message
+    && (mediaAllowed ? photo.mediaId ?? null : null) === reserved.mediaId;
+
+  function backToPaidVersion() {
+    if (!reserved) return;
+    setTemplateKey(reserved.templateKey);
+    setFields(reserved.fields);
+    setMusicTrackId(reserved.musicTrackId);
+    if (reserved.mediaId && reserved.mediaId !== photo.mediaId) photo.restore(reserved.mediaId);
+    idemKey.current = reserved.key;
+    setNeedPass(null);
+    setErrors({});
+  }
 
   function saveDraft(publishKey?: string) {
     try {
@@ -157,7 +200,8 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
     ev.preventDefault();
     const e = validateLocal();
     setErrors(e);
-    idemKey.current = null; // content may have changed: a new publish attempt gets a new key
+    // Content may have changed: a new publish attempt gets a new key, except the unchanged version a pass was bought for (same request).
+    idemKey.current = reserved && unchangedSincePurchase() ? reserved.key : null;
     if (Object.keys(e).length === 0) setStep("preview");
   }
 
@@ -177,6 +221,7 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
       const data = await res.json().catch(() => ({}));
       if (res.status === 201 || res.status === 200) {
         idemKey.current = null;
+        setReserved(null);
         setPublished({ slug: data.slug, url: data.url, premiumRemaining: typeof data.premiumRemaining === "number" ? data.premiumRemaining : undefined });
         setStep("published");
       } else if (res.status === 400 && data.errors) {
@@ -228,6 +273,12 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
           <ul className="list-inside list-disc">{errorSummary.map((m) => <li key={m}>{m}</li>)}</ul>
         </div>
       )}
+      {reserved && step === "preview" && !unchangedSincePurchase() && (
+        <div className="mx-auto mb-6 max-w-xl rounded-2xl bg-white/80 px-5 py-4 ring-1 ring-midnight/10">
+          <p className="text-midnight">You&rsquo;ve changed this card since buying its premium pass, so the pass can&rsquo;t be used for this version. It stays set aside for the original version until 7 days after purchase, then works for any premium card.</p>
+          <div className="mt-3"><Button variant="secondary" size="md" onClick={backToPaidVersion}>Go back to the version you paid for</Button></div>
+        </div>
+      )}
       {purchaseEnabled && needPass && step === "preview" && (
         <div className="mx-auto mb-6 max-w-xl rounded-2xl bg-white/80 px-5 py-4 ring-1 ring-midnight/10">
           <p className="mb-3 text-midnight">Buy a pass for this card and come straight back to publish it. Your card is kept in this tab.</p>
@@ -261,6 +312,7 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
       {step === "personalise" && (
         <form onSubmit={toPreview} noValidate className="mx-auto max-w-xl" aria-labelledby="pers-h">
           <h1 id="pers-h" className="text-center font-display text-4xl sm:text-5xl">Make it personal</h1>
+          {reserved && <p className="mx-auto mt-4 max-w-md rounded-2xl bg-white/80 px-4 py-3 text-center text-sm text-midnight ring-1 ring-midnight/10"><strong>You bought a premium pass for this card.</strong> It&rsquo;s set aside for this card exactly as it was when you bought it. Publish it without changes to use the pass. If you change it, the pass stays set aside for the original version until 7 days after purchase, then works for any premium card.</p>}
           {premium && <p className="mx-auto mt-4 max-w-md rounded-2xl bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] px-4 py-3 text-center text-sm text-midnight"><strong>Premium card.</strong> Previewing is free. Publishing uses 1 card and 1 premium credit from your wallet.</p>}
           <div className="mt-10 space-y-6">
             <Field label="Recipient's name" error={errors.recipientName} count={fields.recipientName.length} max={LIMITS.name}>
@@ -294,7 +346,7 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
           <DeliveryChoice mode={mode} onChange={(m) => { setConfirming(false); setMode(m); }} />
           {mode === "later" ? (
             member.state === "member" ? (
-              <SchedulePanel card={{ templateKey, ...fields, musicTrackId, ...(mediaAllowed && photo.mediaId ? { mediaId: photo.mediaId } : {}) }} premium={premium} cards={member.cards} premiumCredits={member.premium} monthsAhead={member.monthsAhead} onEditCard={() => setStep("personalise")} />
+              <SchedulePanel card={{ templateKey, ...fields, musicTrackId, ...(mediaAllowed && photo.mediaId ? { mediaId: photo.mediaId } : {}) }} premium={premium} cards={member.cards} premiumCredits={member.premium} passes={member.passes} reservedKey={reserved && unchangedSincePurchase() ? reserved.key : null} monthsAhead={member.monthsAhead} onEditCard={() => setStep("personalise")} />
             ) : (
               <div className="mx-auto mt-8 max-w-md rounded-[1.5rem] bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] p-5 text-left ring-1 ring-midnight/5">
                 <p className="text-xs font-semibold uppercase tracking-[0.2em]" style={{ color: ink }}>Schedule for later</p>
@@ -303,7 +355,7 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
               </div>
             )
           ) : premium ? (
-            <PremiumPublish member={member} busy={busy} confirming={confirming} recipient={fields.recipientName} onEdit={() => { setConfirming(false); setStep("personalise"); }} onAsk={() => setConfirming(true)} onCancel={() => setConfirming(false)} onPublish={publish} onSignIn={signInToPublish} />
+            <PremiumPublish member={member} paidForThisCard={!!reserved && unchangedSincePurchase()} buy={purchaseEnabled && !needPass ? <BuyPremiumPass body={() => ({ purpose: "card", publishKey: (idemKey.current ??= crypto.randomUUID()) })} beforeLeave={() => saveDraft(idemKey.current ?? undefined)} /> : null} busy={busy} confirming={confirming} recipient={fields.recipientName} onEdit={() => { setConfirming(false); setStep("personalise"); }} onAsk={() => setConfirming(true)} onCancel={() => setConfirming(false)} onPublish={publish} onSignIn={signInToPublish} />
           ) : (
             <StandardPublish member={member} busy={busy} onEdit={() => setStep("personalise")} onPublish={publish} onSignIn={signInToPublish} />
           )}
@@ -407,7 +459,7 @@ function PremiumChoice({ tkey, selected, onChoose, member, badge }: { tkey: Prem
   const t = premiumTemplates[tkey];
   const note =
     member.state === "member"
-      ? member.premium > 0 ? `You have ${member.premium} premium credit${member.premium === 1 ? "" : "s"}.` : "You have no premium credits left. You can still preview it."
+      ? member.premium > 0 ? `You have ${member.premium} premium credit${member.premium === 1 ? "" : "s"}.` : member.passes > 0 ? `You have ${member.passes} premium pass${member.passes === 1 ? "" : "es"}.` : "You have no premium credits left. You can still preview it."
       : member.state === "guest" ? "Sign in to publish. Previewing is free." : "Sign in to publish. Previewing is free.";
   return (
     <button type="button" role="radio" aria-checked={selected} tabIndex={selected ? 0 : -1} data-key={tkey} onClick={onChoose}
@@ -427,17 +479,20 @@ function PremiumChoice({ tkey, selected, onChoose, member, badge }: { tkey: Prem
   );
 }
 
-function PremiumPublish({ member, busy, confirming, recipient, onEdit, onAsk, onCancel, onPublish, onSignIn }: { member: Member; busy: boolean; confirming: boolean; recipient: string; onEdit: () => void; onAsk: () => void; onCancel: () => void; onPublish: () => void; onSignIn: () => void }) {
-  const none = member.state === "member" && (member.premium < 1 || member.cards < 1);
+function PremiumPublish({ member, paidForThisCard, buy, busy, confirming, recipient, onEdit, onAsk, onCancel, onPublish, onSignIn }: { member: Member; paidForThisCard: boolean; buy: React.ReactNode; busy: boolean; confirming: boolean; recipient: string; onEdit: () => void; onAsk: () => void; onCancel: () => void; onPublish: () => void; onSignIn: () => void }) {
+  const source = member.state === "member" ? premiumPublishSource(member, paidForThisCard) : null;
+  const none = source === "none";
+  const uses = source === "allowance" ? "1 card and 1 premium credit" : "1 premium pass";
   return (
     <div id="premium-publish" className="mx-auto mt-8 max-w-md">
       <div className="rounded-[1.5rem] bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] p-5 text-left ring-1 ring-midnight/5">
         <p className="text-xs font-semibold uppercase tracking-[0.2em]" style={{ color: ink }}>Premium card</p>
         {member.state === "member" ? (
           <p className="mt-2 text-midnight">
-            {none
-              ? member.premium < 1 ? "You have no premium credits left, so this card can't be published. Your preview is free." : "You've used all your cards for this month, so this card can't be published yet."
-              : <>Publishing uses <strong>1 card</strong> and <strong>1 premium credit</strong>. You&rsquo;ll have {member.premium - 1} premium credit{member.premium - 1 === 1 ? "" : "s"} and {member.cards - 1} card{member.cards - 1 === 1 ? "" : "s"} left this month.</>}
+            {source === "this-card-pass" ? <>Publishing uses the <strong>premium pass you bought for this card</strong>.</>
+              : source === "pass" ? <>Publishing uses <strong>1 premium pass</strong>. You&rsquo;ll have {member.passes - 1} premium pass{member.passes - 1 === 1 ? "" : "es"} left.</>
+              : source === "allowance" ? <>Publishing uses <strong>1 card</strong> and <strong>1 premium credit</strong>. You&rsquo;ll have {member.premium - 1} premium credit{member.premium - 1 === 1 ? "" : "s"} and {member.cards - 1} card{member.cards - 1 === 1 ? "" : "s"} left this month.</>
+              : member.premium < 1 ? "You have no premium credits or passes left, so this card can't be published yet. Your preview is free." : "You've used all your cards for this month, so this card can't be published with a premium credit. Your preview is free."}
           </p>
         ) : (
           <p className="mt-2 text-midnight">Sign in to publish this premium card. Publishing uses <strong>1 card</strong> and <strong>1 premium credit</strong>; every new account gets one premium credit as a welcome gift.</p>
@@ -446,7 +501,7 @@ function PremiumPublish({ member, busy, confirming, recipient, onEdit, onAsk, on
       {confirming && (
         <div role="alertdialog" aria-labelledby="pc-title" className="mt-4 rounded-[1.5rem] bg-white p-5 text-left shadow-soft ring-2 ring-lavender">
           <p id="pc-title" className="font-semibold">Publish Lumi&rsquo;s Wish for {recipient}?</p>
-          <p className="mt-1 text-sm text-ink-soft">This uses 1 card and 1 premium credit and can&rsquo;t be undone.</p>
+          <p className="mt-1 text-sm text-ink-soft">This uses {uses} and can&rsquo;t be undone.</p>
           <div className="mt-4 flex flex-wrap gap-3">
             <Button onClick={onPublish} disabled={busy}>{busy ? "Publishing…" : "Confirm and publish"}</Button>
             <Button variant="ghost" onClick={onCancel} disabled={busy}>Not yet</Button>
@@ -457,7 +512,7 @@ function PremiumPublish({ member, busy, confirming, recipient, onEdit, onAsk, on
         <div className="mt-6 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <Button variant="secondary" onClick={onEdit} disabled={busy}>Edit</Button>
           {member.state === "member" ? (
-            <Button onClick={onAsk} disabled={busy || none}>{none ? "No premium credit available" : "Publish with 1 premium credit"}</Button>
+            none ? (buy ?? <Button disabled>No premium credit available</Button>) : <Button onClick={onAsk} disabled={busy}>{source === "allowance" ? "Publish with 1 premium credit" : "Publish with 1 premium pass"}</Button>
           ) : (
             <Button onClick={onSignIn}>Sign in to publish</Button>
           )}

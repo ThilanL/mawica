@@ -90,7 +90,7 @@ describe("POST /api/schedules", () => {
     expect(res.status).toBe(201);
     const j = await res.json();
     expect(j.schedule).toMatchObject({ status: "SCHEDULED", deliverAtUtc: "2026-11-20T09:00:00.000Z", creditsReserved: 1, version: 0 });
-    expect(j.wallet).toEqual({ cardsRemaining: 9, premiumRemaining: 1 });
+    expect(j.wallet).toEqual({ cardsRemaining: 9, premiumRemaining: 1, passesRemaining: 0 });
     expect(JSON.stringify(j)).not.toMatch(/slug|reservation|ownerId|idempotency|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}.*cardId/i);
     const card = await db.card.findFirstOrThrow({ where: { ownerId: u.id } });
     expect(card.status).toBe("SCHEDULED");
@@ -210,12 +210,12 @@ describe("GET/PATCH/DELETE and cross-account access", () => {
   it("cancel is idempotent (200 twice), releases the credit once, and hides the card", async () => {
     const u = await mkUser(); as(u);
     const j = await (await create(body({ templateKey: "lumis-wish" }))).json();
-    expect(j.wallet).toEqual({ cardsRemaining: 9, premiumRemaining: 0 });
+    expect(j.wallet).toEqual({ cardsRemaining: 9, premiumRemaining: 0, passesRemaining: 0 });
     const c1 = await cancel(j.schedule.id), c2 = await cancel(j.schedule.id);
     expect([c1.status, c2.status]).toEqual([200, 200]);
     expect([(await c1.json()).changed, (await c2.json()).changed]).toEqual([true, false]);
     const again = await (await create(body({ templateKey: "lumis-wish", message: "again" }))).json();
-    expect(again.wallet).toEqual({ cardsRemaining: 9, premiumRemaining: 0 }); // credits were restored once, so a new premium schedule works
+    expect(again.wallet).toEqual({ cardsRemaining: 9, premiumRemaining: 0, passesRemaining: 0 }); // credits were restored once, so a new premium schedule works
     const row = await db.scheduledDelivery.findUniqueOrThrow({ where: { id: j.schedule.id }, include: { card: true } });
     expect(row.card.status).toBe("CANCELLED");
     const edit = await patch(j.schedule.id, { ...when("2026-11-25"), version: 1 });

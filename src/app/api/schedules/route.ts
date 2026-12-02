@@ -28,6 +28,6 @@ export async function POST(request: Request) {
   try {
     const out = await createSchedule(parsed.data, a.user, { idempotencyKey: key });
     const w = await walletSummary(a.user);
-    return json({ schedule: out.schedule, wallet: { cardsRemaining: w.sends.remaining, premiumRemaining: w.premium.remaining } }, out.replay ? 200 : 201);
+    return json({ schedule: out.schedule, wallet: { cardsRemaining: w.sends.remaining, premiumRemaining: w.premium.remaining, passesRemaining: w.premium.passesForAnyCard } }, out.replay ? 200 : 201);
   } catch (e) { return errorResponse(e); }
 }
