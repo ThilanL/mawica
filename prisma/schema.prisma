@@ -228,6 +228,8 @@ enum EntitlementPeriod {
 enum GrantUnit {
   TOTAL
   PREMIUM
+  /// One purchased premium card send (AUD $2.99). Self-contained: no TOTAL credit needed. Always amount 1, source PURCHASE, never expires.
+  PREMIUM_PASS
 }
 
 enum GrantSource {
@@ -235,6 +237,8 @@ enum GrantSource {
   PLAN_PERIOD
   PURCHASE
   ADJUSTMENT
+  /// Recurring allowance of a live paid subscription (Phase 3B): grantKey "sub:<subscription>:<rule>:<period start>:<unit>".
+  SUBSCRIPTION_PERIOD
 }
 
 enum LedgerKind {
@@ -245,6 +249,10 @@ enum LedgerKind {
   EXPIRE
   REFUND
   ADJUST
+  /// Premium pass refund in progress: the pass is taken out of the spendable balance (delta < 0) so it cannot be redeemed meanwhile.
+  REFUND_HOLD
+  /// The refund failed or was withdrawn: the held pass is returned to the customer (delta > 0).
+  REFUND_RELEASE
 }
 
 enum ReservationStatus {
@@ -279,7 +287,8 @@ model PlanEntitlement {
 
 model CreditAccount {
   id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  /// SetNull: deleting a user keeps the ledger (anonymised); the welcome tombstone is what stops a second gift.
+  /// SetNull: deleting a user keeps the ledger, pseudonymised (linked only to this opaque wallet id; still personal information while
+  /// re-identifiable through payment records); the welcome tombstone is what stops a second gift.
   userId       String?             @unique @db.Uuid
   user         User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
   planKey      String              @default("free") @db.VarChar(40)
@@ -294,6 +303,14 @@ model CreditAccount {
   billingSubscriptions BillingSubscription[]
   billingOrders        BillingOrder[]
   billingPayments      BillingPayment[]
+  /// Phase 3F: set once when the account owner confirmed deletion. A closed wallet never reserves, sends, schedules or switches again,
+  /// and delayed billing facts never recreate paid entitlements for it. Never cleared (database trigger).
+  closedAt             DateTime?            @db.Timestamptz(3)
+  refundRequests       RefundRequest[]
+  deletions            AccountDeletion[]
+  financialResolutions FinancialResolution[]
+  legalHolds           LegalHold[]
+  premiumPasses        PremiumPass[]
 }
 
 model CreditGrant {
@@ -312,6 +329,7 @@ model CreditGrant {
   validTo   DateTime?     @db.Timestamptz(3)
   createdAt DateTime      @default(now()) @db.Timestamptz(3)
   ledger    LedgerEntry[]
+  premiumPass PremiumPass?
 
   @@unique([accountId, grantKey])
   @@index([accountId, unit, validTo])
@@ -329,10 +347,13 @@ model CreditReservation {
   /// Plain id (no FK) on purpose: settled reservations are immutable, so a referential action must never need to update them.
   cardId         String?           @unique @db.Uuid
   deliverAt      DateTime?         @db.Timestamptz(3)
+  /// Unlimited membership send: no credit was consumed; this row is the auditable usage record. Immutable (trigger).
+  unlimited      Boolean           @default(false)
   createdAt      DateTime          @default(now()) @db.Timestamptz(3)
   settledAt      DateTime?         @db.Timestamptz(3)
   ledger         LedgerEntry[]
   scheduledDelivery ScheduledDelivery?
+  premiumPasses  PremiumPass[]
 
   @@unique([accountId, idempotencyKey])
   @@index([accountId, createdAt])
@@ -382,6 +403,10 @@ enum ScheduleStatus {
   PUBLISHED
   CANCELLED
   FAILED
+  /// Phase 3E: delivery paused by the membership lifecycle (holdReason SUSPENDED | RENEWAL_UNVERIFIED). Never claimed by the worker.
+  PAUSED
+  /// Phase 3E: waits for the customer (holdReason OVERDUE: its time passed while paused; NEEDS_ENTITLEMENT: Unlimited ended and no credit).
+  AWAITING_CONFIRMATION
 }
 
 enum AttemptStatus {
@@ -461,6 +486,20 @@ model ScheduledDelivery {
   leaseExpiresAt   DateTime?         @db.Timestamptz(3)
   lastErrorCategory String?          @db.VarChar(40)
   attempts         DeliveryAttempt[]
+  /// Phase 3E hold: current reason while PAUSED / AWAITING_CONFIRMATION, NULL otherwise (CHECK).
+  holdReason       String?           @db.VarChar(30)
+  /// Last pause (kept after the hold ends): when, why, and the lifecycle episode that caused it (subscription id + episode marker).
+  pausedAt         DateTime?         @db.Timestamptz(3)
+  lastPauseReason  String?           @db.VarChar(30)
+  holdRef          String?           @db.VarChar(200)
+  /// When the last pause ended (recovery or the membership leaving the paused state).
+  resumedAt        DateTime?         @db.Timestamptz(3)
+  /// Last explicit customer confirmation (send now / new time) of a held card.
+  confirmedAt      DateTime?         @db.Timestamptz(3)
+  /// The delivery time the customer first chose, kept when a held card is moved to a new time.
+  originalDeliverAtUtc DateTime?     @db.Timestamptz(3)
+  /// The Unlimited usage reservation this schedule replaced with a credit or pass at delivery (approved "recheck Unlimited" policy).
+  supersededReservationId String?    @db.Uuid
 
   @@unique([ownerId, idempotencyKey])
   @@index([ownerId, status, deliverAtUtc])
@@ -588,7 +627,7 @@ model BillingCustomer {
   id                String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   accountId         String                @db.Uuid
   account           CreditAccount         @relation(fields: [accountId], references: [id], onDelete: Restrict)
-  /// SetNull: deleting a user keeps finance records (anonymised), like the wallet itself.
+  /// SetNull: deleting a user keeps finance records pseudonymised (opaque wallet id only, never described as anonymous), like the wallet itself.
   userId            String?               @db.Uuid
   user              User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
   stripeCustomerRef String                @unique @db.VarChar(255)
@@ -626,6 +665,12 @@ model BillingSubscription {
   /// Fixed 72-hour deadline from the first failed renewal payment of `graceInvoiceId`; never extended by retries.
   graceEndsAt          DateTime?               @db.Timestamptz(3)
   graceInvoiceId       String?                 @db.VarChar(255)
+  /// Phase 3C: occurredAt of the FIRST verified failed renewal of `graceInvoiceId` (Stripe's attempt time, not processing time).
+  /// graceEndsAt = graceStartedAt + 72 h, fixed (CHECK).
+  graceStartedAt       DateTime?               @db.Timestamptz(3)
+  /// Phase 3C: why an ENDED subscription ended (CANCELLED_AT_PERIOD_END, INITIAL_PAYMENT_FAILED, BILLING_ENDED, ACCOUNT_DELETED reserved for 3F).
+  endedReason          String?                 @db.VarChar(40)
+  endedAt              DateTime?               @db.Timestamptz(3)
   cancelAtPeriodEnd    Boolean                 @default(false)
   canceledAt           DateTime?               @db.Timestamptz(3)
   pendingPlanKey       String?                 @db.VarChar(40)
@@ -637,7 +682,10 @@ model BillingSubscription {
   createdAt            DateTime                @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime                @updatedAt @db.Timestamptz(3)
   payments             BillingPayment[]
+  lifecycleEvents      SubscriptionLifecycleEvent[]
+  changes              SubscriptionChange[]
 
+  refundRequests       RefundRequest[]
   @@index([accountId, entitlementState])
   @@index([customerId])
 }
@@ -670,6 +718,8 @@ model BillingOrder {
   createdAt               DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt               DateTime           @updatedAt @db.Timestamptz(3)
   payments                BillingPayment[]
+  premiumPasses           PremiumPass[]
+  refundRequests          RefundRequest[]
 
   @@unique([accountId, idempotencyKey])
   @@index([accountId, createdAt])
@@ -698,6 +748,8 @@ model BillingPayment {
   createdAt             DateTime             @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime             @updatedAt @db.Timestamptz(3)
 
+  refundRequests        RefundRequest[]
+
   @@index([accountId, createdAt])
   @@index([stripeInvoiceId])
 }
@@ -723,4 +775,490 @@ model StripeEvent {
 
   @@index([status, receivedAt])
   @@index([objectId, stripeCreatedAt])
+}
+
+// ============================ Premium passes (Stripe Phase 3A) ============================
+// A purchased premium pass IS a CreditGrant (unit PREMIUM_PASS, amount 1, source PURCHASE, grantKey "purchase:<order id>:<n>") in
+// the existing append-only ledger: its balance lives in CreditGrant.remaining and every change is a LedgerEntry. PremiumPass adds
+// the purchase reference, lifecycle status, card-specific earmark and refund timestamps; PremiumPassEvent is the append-only audit
+// trail (actor + reason + evidence). No second wallet: nothing here holds a balance.
+
+enum PremiumPassStatus {
+  /// Spendable (CreditGrant.remaining = 1). May be earmarked for one card (intentRef) until intentExpiresAt.
+  AVAILABLE
+  /// Reserved by a pending send (scheduled card or in-flight publish): remaining = 0, reservationId set.
+  HELD
+  /// Spent on a published card: remaining = 0, reservationId = the committed reservation.
+  REDEEMED
+  /// A refund was approved and is being processed: remaining = 0 (REFUND_HOLD), cannot be redeemed.
+  REFUND_PENDING
+  /// Money returned. Terminal.
+  REFUNDED
+  /// Phase 3F: given up at account deletion with the customer's informed confirmation (compensating ADJUST −1). Terminal.
+  FORFEITED
+}
+
+enum PremiumPassEventKind {
+  PURCHASED
+  EARMARK_RELEASED
+  HELD
+  RELEASED
+  REDEEMED
+  REDEMPTION_REVERSED
+  REFUND_PENDING
+  REFUND_FAILED
+  REFUNDED
+  ADJUSTED
+  // Phase 3F
+  FORFEITED
+  /// Money returned for an already-used pass under a staff-authorised statutory remedy. No balance change, no new pass.
+  STATUTORY_REFUNDED
+}
+
+enum AuditActorType {
+  SYSTEM
+  CUSTOMER
+  STAFF
+}
+
+model PremiumPass {
+  id              String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId       String             @db.Uuid
+  account         CreditAccount      @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  /// The ledger grant that carries this pass's balance (exactly one pass per grant).
+  grantId         String             @unique @db.Uuid
+  grant           CreditGrant        @relation(fields: [grantId], references: [id], onDelete: Restrict)
+  /// The verified purchase (E1 BillingOrder). Immutable.
+  orderId         String             @db.Uuid
+  order           BillingOrder       @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  /// 1..quantity within the order.
+  ordinal         Int
+  status          PremiumPassStatus  @default(AVAILABLE)
+  /// Card-specific purchase: sha256 of (account id, publish Idempotency-Key). Honoured until intentExpiresAt (purchase + 7 days).
+  intentRef       String?            @db.VarChar(64)
+  intentExpiresAt DateTime?          @db.Timestamptz(3)
+  /// The reservation holding (HELD) or that redeemed (REDEEMED) this pass.
+  reservationId   String?            @db.Uuid
+  reservation     CreditReservation? @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  purchasedAt     DateTime           @db.Timestamptz(3)
+  redeemedAt      DateTime?          @db.Timestamptz(3)
+  refundPendingAt DateTime?          @db.Timestamptz(3)
+  refundedAt      DateTime?          @db.Timestamptz(3)
+  createdAt       DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime           @updatedAt @db.Timestamptz(3)
+  events          PremiumPassEvent[]
+  refundRequests  RefundRequest[]
+
+  @@unique([orderId, ordinal])
+  @@index([accountId, status])
+  @@index([accountId, intentRef])
+}
+
+/// Append-only (database trigger). One row per pass state change or audited operation.
+model PremiumPassEvent {
+  id            BigInt               @id @default(autoincrement())
+  passId        String               @db.Uuid
+  pass          PremiumPass          @relation(fields: [passId], references: [id], onDelete: Restrict)
+  kind          PremiumPassEventKind
+  actorType     AuditActorType
+  /// Staff principal id, user id or system component name. Never an email.
+  actorId       String?              @db.VarChar(80)
+  reason        String?              @db.VarChar(120)
+  /// Reference to supporting evidence (refund id, delivery attempt, ticket). Never personal data.
+  evidenceRef   String?              @db.VarChar(120)
+  ledgerEntryId BigInt?
+  reservationId String?              @db.Uuid
+  createdAt     DateTime             @default(now()) @db.Timestamptz(3)
+
+  @@index([passId, createdAt])
+}
+
+// ============================ Subscription lifecycle (Stripe Phase 3C) ============================
+// BillingSubscription stays the ONE subscription record (E1). These tables add an append-only audit of verified billing facts and
+// lifecycle transitions, and a notification outbox of intents that are never sent in Phase 3C.
+
+enum SubscriptionLifecycleKind {
+  /// A verified billing fact was received (stored once per fact id, whatever its effect).
+  FACT_RECEIVED
+  ACTIVATED
+  PAYMENT_PENDING
+  INITIAL_PAYMENT_FAILED
+  RENEWED
+  RENEWAL_FAILED
+  GRACE_STARTED
+  SUSPENDED
+  RECOVERED
+  CANCELLATION_SCHEDULED
+  CANCELLATION_REVOKED
+  EXPIRED
+  ENDED
+  /// A fact that could not change state (older coverage, already-paid invoice, unknown cycle).
+  STALE_IGNORED
+  /// Phase 3D: subscription switching (see SubscriptionChange).
+  CHANGE_REQUESTED
+  CHANGE_SCHEDULED
+  CHANGE_APPLIED
+  CHANGE_FAILED
+  CHANGE_CANCELLED
+  CHANGE_SUPERSEDED
+}
+
+/// Append-only (trigger). `dedupeKey` makes every fact and every worker transition idempotent per subscription.
+model SubscriptionLifecycleEvent {
+  id             BigInt                    @id @default(autoincrement())
+  subscriptionId String                    @db.Uuid
+  subscription   BillingSubscription       @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  accountId      String                    @db.Uuid
+  kind           SubscriptionLifecycleKind
+  /// "fact:<fact id>" for billing facts, "<transition>:<scope>" for worker transitions (e.g. "suspend:<invoice>").
+  dedupeKey      String                    @db.VarChar(200)
+  fromState      String?                   @db.VarChar(20)
+  toState        String?                   @db.VarChar(20)
+  invoiceRef     String?                   @db.VarChar(255)
+  coveredFrom    DateTime?                 @db.Timestamptz(3)
+  coveredTo      DateTime?                 @db.Timestamptz(3)
+  /// When the fact happened at the billing provider (authoritative time), or the transition instant.
+  occurredAt     DateTime                  @db.Timestamptz(3)
+  recordedAt     DateTime                  @default(now()) @db.Timestamptz(3)
+  detail         String?                   @db.VarChar(120)
+
+  @@unique([subscriptionId, dedupeKey, kind])
+  @@index([accountId, occurredAt])
+}
+
+enum NotificationIntentKind {
+  SUBSCRIPTION_ACTIVATED
+  RENEWAL_SUCCEEDED
+  RENEWAL_PAYMENT_FAILED
+  GRACE_STARTED
+  MEMBERSHIP_SUSPENDED
+  PAYMENT_RECOVERED
+  CANCELLATION_SCHEDULED
+  MEMBERSHIP_EXPIRED
+  // Phase 3E (in-app, P3-8)
+  SCHEDULED_DELIVERIES_PAUSED
+  SCHEDULED_DELIVERIES_RESUMED
+  OVERDUE_CARDS_NEED_CONFIRMATION
+  CARD_NEEDS_ENTITLEMENT
+}
+
+/// Outbox of customer notification INTENTS. Nothing reads or sends them in Phase 3C (no email/SMS/push). Unique dedupeKey: one
+/// intent per event, however often the cause is processed. No personal data: the account id is the only reference.
+model NotificationIntent {
+  id         String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId  String                 @db.Uuid
+  kind       NotificationIntentKind
+  dedupeKey  String                 @unique @db.VarChar(200)
+  subjectRef String?                @db.VarChar(255)
+  createdAt  DateTime               @default(now()) @db.Timestamptz(3)
+  /// Always NULL in Phase 3C: no channel delivers intents yet.
+  sentAt     DateTime?              @db.Timestamptz(3)
+  /// Phase 3E: why (e.g. SUSPENDED / RENEWAL_UNVERIFIED / RECOVERED / MEMBERSHIP_ENDED), so in-app wording stays accurate.
+  reason     String?                @db.VarChar(30)
+  /// Phase 3E: the customer dismissed it in the in-app history. Never touches sentAt (no external delivery).
+  acknowledgedAt DateTime?          @db.Timestamptz(3)
+
+  @@index([accountId, createdAt])
+}
+
+// ============================ Subscription switching (Stripe Phase 3D) ============================
+// One row per requested membership change on the ONE subscription record. Holds the durable transition identity, its lifecycle,
+// the verified settlement reference (never card data) and the P3-3/P3-4 allowance carry that the allocator applies to exactly one
+// entitlement period. The lifecycle audit (SubscriptionLifecycleEvent) records every step.
+
+enum SubscriptionChangeKind {
+  /// Free → paid: the first verified payment of a new subscription (records the Free usage carried into its first period).
+  ACTIVATION
+  /// Same interval, higher tier (Plus → Unlimited): immediate after verified settlement, anchor kept.
+  UPGRADE
+  /// Same interval, lower tier (Unlimited → Plus): at the next renewal.
+  DOWNGRADE
+  /// Same tier, monthly → annual (immediate after settlement, new anchor) or annual → monthly (at the end of the paid term).
+  INTERVAL_CHANGE
+  /// Paid → Free: through a verified cancellation at the end of the paid period.
+  TO_FREE
+}
+
+enum SubscriptionChangeStatus {
+  REQUESTED
+  AWAITING_SETTLEMENT
+  SCHEDULED
+  APPLIED
+  FAILED
+  CANCELLED
+  SUPERSEDED
+}
+
+enum SettlementKind {
+  CHARGE
+  CREDIT
+  ZERO
+}
+
+model SubscriptionChange {
+  id                    String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  subscriptionId        String                   @db.Uuid
+  subscription          BillingSubscription      @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  accountId             String                   @db.Uuid
+  kind                  SubscriptionChangeKind
+  status                SubscriptionChangeStatus @default(REQUESTED)
+  /// Caller idempotency key (one change per key per subscription).
+  requestKey            String                   @db.VarChar(80)
+  fromPlan              String                   @db.VarChar(40)
+  fromInterval          BillingInterval
+  toPlan                String                   @db.VarChar(40)
+  toInterval            BillingInterval
+  /// IMMEDIATE (after verified settlement) or AT_RENEWAL (at effectiveAt = the paid-through boundary).
+  effectiveMode         String                   @db.VarChar(12)
+  effectiveAt           DateTime?                @db.Timestamptz(3)
+  /// Verified settlement (provider-authoritative, integer minor units, AUD only). No card data.
+  settlementFactId      String?                  @db.VarChar(150)
+  settlementInvoiceRef  String?                  @db.VarChar(255)
+  settlementKind        SettlementKind?
+  settlementAmountMinor Int?
+  settlementCurrency    String?                  @db.Char(3)
+  anchorBefore          DateTime?                @db.Timestamptz(3)
+  anchorAfter           DateTime?                @db.Timestamptz(3)
+  /// P3-3 / P3-4: membership usage carried into the target period (deducted from its allowance once).
+  carryTotal            Int                      @default(0)
+  carryPremium          Int                      @default(0)
+  carryPeriodStart      DateTime?                @db.Timestamptz(3)
+  failureReason         String?                  @db.VarChar(60)
+  appliedAt             DateTime?                @db.Timestamptz(3)
+  createdAt             DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime                 @updatedAt @db.Timestamptz(3)
+
+  @@unique([subscriptionId, requestKey])
+  @@index([accountId, createdAt])
+  @@index([subscriptionId, status])
+}
+
+// ============================ Refunds, account deletion and retention (Stripe Phase 3F) ============================
+// One authoritative refund record per refund (RefundRequest) with an append-only history (RefundEvent). Money never moves here: a
+// simulated provider adapter records an intent and only a VERIFIED settlement fact completes or fails a refund. Every financial row
+// references the wallet with Restrict, so no user or content deletion can cascade into financial records.
+
+enum RefundSubject {
+  PREMIUM_PASS
+  SUBSCRIPTION_PAYMENT
+  PAYMENT
+}
+
+enum RefundBasis {
+  VOLUNTARY_14_DAY
+  STATUTORY
+  DUPLICATE_PAYMENT
+  DEFECTIVE_SERVICE
+}
+
+enum RefundStatus {
+  REQUESTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  AWAITING_PROVIDER
+  REFUNDED
+  FAILED
+  CANCELLED
+}
+
+model RefundRequest {
+  id                  String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId           String               @db.Uuid
+  account             CreditAccount        @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  subject             RefundSubject
+  basis               RefundBasis
+  status              RefundStatus         @default(REQUESTED)
+  /// Idempotency key of the request (unique per wallet).
+  requestKey          String               @db.VarChar(80)
+  passId              String?              @db.Uuid
+  pass                PremiumPass?         @relation(fields: [passId], references: [id], onDelete: Restrict)
+  orderId             String?              @db.Uuid
+  order               BillingOrder?        @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  paymentId           String?              @db.Uuid
+  payment             BillingPayment?      @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  subscriptionId      String?              @db.Uuid
+  subscription        BillingSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  /// Integer minor units, AUD. Never above the original refundable payment (database trigger).
+  amountMinor         Int
+  currency            String               @default("aud") @db.Char(3)
+  /// The VERIFIED purchase / payment time the eligibility window is measured from.
+  purchasedAt         DateTime             @db.Timestamptz(3)
+  /// Applicable billing coverage (subscription refunds).
+  coverageFrom        DateTime?            @db.Timestamptz(3)
+  coverageTo          DateTime?            @db.Timestamptz(3)
+  requestedByType     AuditActorType
+  requestedById       String               @db.VarChar(80)
+  requestReason       String?              @db.VarChar(300)
+  decidedByType       AuditActorType?
+  decidedById         String?              @db.VarChar(80)
+  decidedByRole       String?              @db.VarChar(20)
+  decisionReason      String?              @db.VarChar(300)
+  evidenceRef         String?              @db.VarChar(200)
+  /// KEEP_COVERAGE | END_COVERAGE_NOW (subscription) · PASS_WITHDRAWN (unused pass held out of balance) · NO_CHANGE.
+  entitlementDecision String?              @db.VarChar(20)
+  /// Simulated provider reference (no Stripe call in Phase 3F).
+  providerRefundRef   String?              @db.VarChar(255)
+  failureReason       String?              @db.VarChar(120)
+  requestedAt         DateTime             @db.Timestamptz(3)
+  decidedAt           DateTime?            @db.Timestamptz(3)
+  settledAt           DateTime?            @db.Timestamptz(3)
+  createdAt           DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime             @default(now()) @db.Timestamptz(3)
+  events              RefundEvent[]
+  resolutions         FinancialResolution[]
+  legalHolds          LegalHold[]
+
+  @@unique([accountId, requestKey])
+  @@index([accountId, createdAt])
+  @@index([status, updatedAt])
+}
+
+/// Append-only refund history. factId is unique per refund, so a duplicated settlement fact is a no-op.
+model RefundEvent {
+  id          BigInt         @id @default(autoincrement())
+  refundId    String         @db.Uuid
+  refund      RefundRequest  @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  fromStatus  String?        @db.VarChar(20)
+  toStatus    String         @db.VarChar(20)
+  actorType   AuditActorType
+  actorId     String         @db.VarChar(80)
+  actorRole   String?        @db.VarChar(20)
+  reason      String?        @db.VarChar(300)
+  evidenceRef String?        @db.VarChar(200)
+  factId      String?        @db.VarChar(150)
+  amountMinor Int?
+  occurredAt  DateTime       @db.Timestamptz(3)
+  recordedAt  DateTime       @default(now()) @db.Timestamptz(3)
+
+  @@unique([refundId, factId])
+  @@index([refundId, id])
+}
+
+enum AccountDeletionStatus {
+  REQUESTED
+  IDENTITY_CONFIRMED
+  ACCOUNT_RESTRICTED
+  BILLING_CANCELLATION_PENDING
+  FINANCIAL_RESOLUTION_PENDING
+  DATA_REMOVAL_PENDING
+  COMPLETED
+  RETRY_REQUIRED
+}
+
+/// Durable, resumable account deletion. Survives the user row (userId is an opaque id kept for the restore safeguard; never the email).
+/// `reference` is the account-independent reference given to the customer.
+model AccountDeletion {
+  id                     String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId              String                @db.Uuid
+  account                CreditAccount         @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  userId                 String                @db.Uuid
+  reference              String                @unique @db.VarChar(20)
+  status                 AccountDeletionStatus @default(REQUESTED)
+  /// Where a RETRY_REQUIRED deletion resumes.
+  resumeAt               AccountDeletionStatus?
+  requestKey             String                @db.VarChar(80)
+  forfeitureAcknowledged Boolean               @default(false)
+  /// Counts and values only (no names, emails or card content).
+  summary                Json
+  requestedAt            DateTime              @db.Timestamptz(3)
+  identityConfirmedAt    DateTime?             @db.Timestamptz(3)
+  restrictedAt           DateTime?             @db.Timestamptz(3)
+  billingConfirmedAt     DateTime?             @db.Timestamptz(3)
+  financialRecordedAt    DateTime?             @db.Timestamptz(3)
+  dataRemovedAt          DateTime?             @db.Timestamptz(3)
+  completedAt            DateTime?             @db.Timestamptz(3)
+  attempts               Int                   @default(0)
+  lastError              String?               @db.VarChar(200)
+  /// Phase 3G: bounded exponential backoff for retries, escalation to staff, and the independent deletion-registry record.
+  nextAttemptAt          DateTime?             @db.Timestamptz(3)
+  escalatedAt            DateTime?             @db.Timestamptz(3)
+  escalationReason       String?               @db.VarChar(60)
+  /// Set when billing cancellation was never confirmed and personal data was removed anyway (bounded wait); never means "confirmed".
+  billingUnconfirmedAt   DateTime?             @db.Timestamptz(3)
+  registeredAt           DateTime?             @db.Timestamptz(3)
+  updatedAt              DateTime              @default(now()) @db.Timestamptz(3)
+  resolutions            FinancialResolution[]
+
+  @@unique([accountId, requestKey])
+  @@index([userId])
+  @@index([status, updatedAt])
+}
+
+enum FinancialResolutionKind {
+  REFUND_OPEN_AT_CLOSURE
+  REFUND_FAILED_AFTER_CLOSURE
+  PAYMENT_AFTER_CLOSURE
+  ARREARS_AT_CLOSURE
+  /// Phase 3G: money received for a subscription that had already ended (e.g. after a refund that ended coverage).
+  PAYMENT_AFTER_SUBSCRIPTION_END
+  /// Phase 3G: a deletion proceeded with data removal while the provider had not yet confirmed the cancellation.
+  CANCELLATION_UNCONFIRMED
+}
+
+/// Account-independent record of a financial matter left open by an account deletion (or arising after it). Contact email is held
+/// ONLY while the matter is open, with its purpose and a deadline, and is erased on resolution (database CHECK).
+model FinancialResolution {
+  id                 String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reference          String                  @db.VarChar(20)
+  accountId          String                  @db.Uuid
+  account            CreditAccount           @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  deletionId         String?                 @db.Uuid
+  deletion           AccountDeletion?        @relation(fields: [deletionId], references: [id], onDelete: Restrict)
+  kind               FinancialResolutionKind
+  status             String                  @default("OPEN") @db.VarChar(10)
+  dedupeKey          String                  @unique @db.VarChar(200)
+  refundId           String?                 @db.Uuid
+  refund             RefundRequest?          @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  invoiceRef         String?                 @db.VarChar(255)
+  subscriptionId     String?                 @db.Uuid
+  amountMinor        Int?
+  currency           String                  @default("aud") @db.Char(3)
+  contactEmail       String?                 @db.VarChar(254)
+  contactPurpose     String?                 @db.VarChar(120)
+  contactRetainUntil DateTime?               @db.Timestamptz(3)
+  createdAt          DateTime                @default(now()) @db.Timestamptz(3)
+  resolvedAt         DateTime?               @db.Timestamptz(3)
+  resolutionNote     String?                 @db.VarChar(300)
+
+  @@index([accountId, status])
+  @@index([reference])
+}
+
+/// Legal hold: while active, retention cleanup never touches the held account's or refund's records.
+model LegalHold {
+  id         String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  scope      String         @db.VarChar(10)
+  accountId  String?        @db.Uuid
+  account    CreditAccount? @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  refundId   String?        @db.Uuid
+  refund     RefundRequest? @relation(fields: [refundId], references: [id], onDelete: Restrict)
+  reason     String         @db.VarChar(300)
+  placedBy   String         @db.VarChar(80)
+  placedAt   DateTime       @db.Timestamptz(3)
+  releasedBy String?        @db.VarChar(80)
+  releasedAt DateTime?      @db.Timestamptz(3)
+
+  @@index([accountId])
+  @@index([refundId])
+}
+
+/// Audit of every retention-cleanup decision (dry runs included).
+model RetentionRun {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  mode       String    @db.VarChar(10)
+  category   String    @db.VarChar(40)
+  cutoff     DateTime  @db.Timestamptz(3)
+  candidates Int
+  deleted    Int       @default(0)
+  excluded   Int       @default(0)
+  planHash   String    @db.VarChar(64)
+  actorType  AuditActorType
+  actorId    String    @db.VarChar(80)
+  outcome    String    @db.VarChar(40)
+  detail     String?   @db.VarChar(300)
+  startedAt  DateTime  @db.Timestamptz(3)
+  finishedAt DateTime? @db.Timestamptz(3)
+
+  @@index([category, startedAt])
 }

@@ -23,6 +23,18 @@ All items below are **[APPROVED]** by the business owner.
 | Unlimited | Unlimited regular and premium; explicit unlimited entitlement; no large finite balance; no hidden commercial quotas; configurable technical abuse controls. **Thresholds and customer-facing terms still need approval before Unlimited becomes purchasable.** | D2d (Q6 remains open) |
 | Stripe commercial settings | **Q20 Adaptive Pricing: disabled initially. Q21 Managed Payments: disabled initially.** AUD. 50% annual discount. Hosted Checkout. Customer Portal. Cancellation at the end of the paid period. No automatic tax collection until obligations are confirmed. Tax-threshold monitoring: **review and recommend** (recommendation in `STRIPE-PHASE-2-FOUNDATIONS-REPORT.md` §6). Future Apple / Google in-app payment requirements stay documented (§2.4 C5, §9.1). **No Stripe Dashboard changes without separate approval.** | D6 (cancellation), Q20, Q21 |
 
+### 0.0 Revision 4: Phase 3 commercial policies (owner instruction, 27 Nov 2026), all [APPROVED]
+| Area | Approved decision | Resolves |
+|---|---|---|
+| Refunds | Unused purchased passes: voluntary refund within **14 days of purchase**. Used passes: no automatic change-of-mind refund. Duplicate payments reconciled and refunded. Technical failures: entitlement restoration or refund as appropriate. **Australian Consumer Law and statutory rights always prevail**; the 14-day window never restricts statutory remedies. Subscription refunds are assessed under policy and consumer law. | D5, Q8 |
+| Trials | No paid trials at launch. Free membership is the trial. No trial subscriptions. | D9, Q9 |
+| Promotional codes | Future feature; disabled at launch; not implemented in Phase 3. | D9, Q9 |
+| Switching | Upgrades take effect immediately **after verified settlement** of the prorated amount. Downgrades at the next renewal. Cancellation keeps benefits to the end of the paid period (except immediate deletion or another approved policy). No duplicate grants; cycling cannot create credits. | D6, Q19 (direct tier switching) |
+| Account deletion | Allowed with an active subscription.<br>**Billing:** cancel future billing; confirm before irreversible deletion; prevent further scheduled charges.<br>**Deliveries:** cancel pending scheduled deliveries.<br>**Data:** keep only legally, financially and security-required records, with no unnecessary personal data.<br>**Failure:** if billing cancellation fails, keep a recoverable deletion-pending state with safe retries. | D12, Q11 |
+| Scheduled cards | **Pause ALL scheduled deliveries** (every card type) during suspension. Passes and Free allowances do not bypass the pause.<br>**Preserve:** schedules and recipients.<br>**Notify** the customer.<br>**Paused deliveries** consume nothing.<br>**After recovery:** overdue cards need explicit confirmation; future schedules resume after validation.<br>**No duplicates.** | Q23 (supersedes the earlier "deliver" proposal) |
+
+Open after revision 4: the Phase 3 decisions P3-1 to P3-8 in `STRIPE-PHASE-3-ENTITLEMENTS-PLAN.md` §8; Q3–Q5, Q10 (Corporate, Phase 5); Q6 (Unlimited fair use); Q7, Q12, Q13, Q17.
+
 ### 0.1 Remaining unresolved decisions after revision 3
 | Q | Decision | Blocks |
 |---|---|---|

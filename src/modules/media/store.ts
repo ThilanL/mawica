@@ -11,11 +11,16 @@ type Tx = Prisma.TransactionClient;
 export interface MediaStore {
   put(tx: Tx, mediaId: string, data: Buffer): Promise<void>;
   get(mediaId: string): Promise<Buffer | null>;
+  /** Phase 3F: removes the stored bytes (idempotent). Only ever called for media owned by the account being deleted. */
+  delete(tx: Tx, mediaId: string): Promise<void>;
 }
 
 export const postgresMediaStore: MediaStore = {
   async put(tx, mediaId, data) {
     await tx.cardMediaBlob.create({ data: { mediaId, data: new Uint8Array(data) } });
+  },
+  async delete(tx, mediaId) {
+    await tx.cardMediaBlob.deleteMany({ where: { mediaId } }); // idempotent
   },
   async get(mediaId) {
     const row = await db.cardMediaBlob.findUnique({ where: { mediaId }, select: { data: true } });

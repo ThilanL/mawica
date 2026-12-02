@@ -52,6 +52,8 @@ export type WalletSummary = {
   sends: { limit: number; used: number; remaining: number };
   premium: { perPeriodLimit: number; remaining: number; welcomeCredit: number; periodCredit: number };
   schedulingMonthsAhead: number | null;
+  /** Unlimited membership (explicit entitlement, no balance). When true, `sends` and `premium.perPeriodLimit` are not limits. */
+  unlimited: boolean;
 };
 
 /** Server-computed view of the wallet. Never reads or accepts anything from the client except the session user. */
@@ -68,6 +70,7 @@ export async function walletSummary(user: { id: string; email: string; emailVeri
       sends: { limit: entitlements.sendsTotal, used: Math.max(0, entitlements.sendsTotal - remaining), remaining },
       premium: { perPeriodLimit: entitlements.sendsPremium, remaining: b.premium, welcomeCredit: b.premiumFromWelcome, periodCredit: b.premiumFromPeriod },
       schedulingMonthsAhead: entitlements.scheduleMonthsAhead,
+      unlimited: entitlements.unlimited === true,
     };
   }, { timeout: 15000, maxWait: 15000 });
 }

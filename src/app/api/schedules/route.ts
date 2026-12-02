@@ -1,6 +1,6 @@
 import { authorize, errorResponse, json, readJson, zodErrors } from "@/modules/scheduling/http";
 import { createScheduleSchema } from "@/modules/scheduling/schema";
-import { createSchedule, listSchedules } from "@/modules/scheduling/service";
+import { createSchedule, deliveryOverview, listSchedules } from "@/modules/scheduling/service";
 import { IDEMPOTENCY_KEY_RE } from "@/modules/wallet/publish";
 import { walletSummary } from "@/modules/wallet/wallet";
 
@@ -8,7 +8,11 @@ import { walletSummary } from "@/modules/wallet/wallet";
 export async function GET(request: Request) {
   const a = await authorize(request, { mutating: false, bucket: "list", limit: 240 });
   if ("response" in a) return a.response;
-  try { return json({ schedules: await listSchedules(a.user.id) }); } catch (e) { return errorResponse(e); }
+  try {
+    const now = new Date();
+    const [schedules, delivery] = await Promise.all([listSchedules(a.user.id, now), deliveryOverview(a.user.id, now)]);
+    return json({ schedules, delivery }); // `delivery` (Phase 3E): why deliveries are paused, if they are, and what needs the customer
+  } catch (e) { return errorResponse(e); }
 }
 
 /** Schedule a card: reserves its credits and creates the private SCHEDULED card + delivery in one transaction. */

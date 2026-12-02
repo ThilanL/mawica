@@ -27,8 +27,22 @@ export async function authorize(request: Request, opts: { mutating: boolean; buc
 
 export async function readJson(request: Request, max: number): Promise<{ body: unknown } | { response: Response }> {
   if (!request.headers.get("content-type")?.includes("application/json")) return { response: json({ error: "Unsupported content type" }, 415) };
-  const raw = await request.text();
-  if (raw.length > max) return { response: json({ error: "Request too large" }, 413) };
+  // Phase 3G (F11): refuse by declared length first, then read at most `max` BYTES from the stream (never the whole body first).
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (declared > max) return { response: json({ error: "Request too large" }, 413) };
+  const reader = request.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  if (reader) {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > max) { await reader.cancel().catch(() => {}); return { response: json({ error: "Request too large" }, 413) }; }
+      chunks.push(value);
+    }
+  }
+  const raw = Buffer.concat(chunks).toString("utf8");
   try { return { body: JSON.parse(raw) }; } catch { return { response: json({ error: "Invalid JSON" }, 400) }; }
 }
 

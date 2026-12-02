@@ -20,6 +20,8 @@ export type Entitlements = {
   scheduleMonthsAhead: number | null;
   /** Months per allowance period for the plan's per-period entitlements. */
   periodMonths: number;
+  /** Explicit unlimited entitlement (Unlimited membership): sends are recorded but no balance is consumed. Never true for account plans. */
+  unlimited?: boolean;
 };
 
 export class UnsupportedPlanError extends Error {}
@@ -42,5 +44,6 @@ export async function loadEntitlements(db: Reader, planKey: string): Promise<Ent
     welcomePremium: get(ENTITLEMENT_KEYS.welcomePremium)?.value ?? 0,
     scheduleMonthsAhead: get(ENTITLEMENT_KEYS.scheduleMonthsAhead)?.value ?? null,
     periodMonths,
+    unlimited: false,
   };
 }

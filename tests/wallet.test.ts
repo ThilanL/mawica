@@ -384,7 +384,17 @@ describe("plans can only change through the internal server operation", () => {
     const grep = (pat: string) => execFileSync("grep", ["-rln", pat, "src", "--include=*.ts", "--include=*.tsx"], { encoding: "utf8" }).split("\n").filter(Boolean).filter((f) => !f.includes("generated")).sort();
     expect(grep("assignPlan")).toEqual(["src/modules/wallet/wallet.ts"]);
     // planKey: the wallet engine owns it; the scheduling service only reads it (a type field) to find the account's horizon.
-    expect(grep("planKey")).toEqual(["src/modules/scheduling/service.ts", "src/modules/wallet/engine.ts", "src/modules/wallet/entitlements.ts", "src/modules/wallet/wallet.ts"]);
+    // Phase 3B: the membership allocator (wallet module) and read-only resolver also READ it; neither may ever write it.
+    // Phase 3D: the switching service records a VERIFIED plan change on the BillingSubscription row (its own planKey column); it
+    // never touches the wallet account's plan (CreditAccount.planKey stays owned by the wallet module).
+    expect(grep("planKey")).toEqual(["src/modules/billing/switching.ts", "src/modules/scheduling/service.ts", "src/modules/wallet/allowances.ts", "src/modules/wallet/engine.ts", "src/modules/wallet/entitlements.ts", "src/modules/wallet/resolver.ts", "src/modules/wallet/wallet.ts"]);
+    const sw = (await import("node:fs")).readFileSync("src/modules/billing/switching.ts", "utf8");
+    expect(sw).not.toMatch(/creditAccount\.|"CreditAccount"|assignPlan/);
+    expect(sw.match(/planKey: c\.toPlan/g)?.length ?? 0).toBe(sw.match(/billingSubscription\.update\(\{ where: \{ id: s\.id \}, data: \{[^}]*planKey: c\.toPlan/g)?.length ?? -1);
+    for (const f of ["src/modules/scheduling/service.ts", "src/modules/wallet/allowances.ts", "src/modules/wallet/resolver.ts"]) {
+      const src = (await import("node:fs")).readFileSync(f, "utf8");
+      expect(src, f).not.toMatch(/SET "planKey"|data:\s*\{[^}]*planKey|creditAccount\.update/);
+    }
     const svc = (await import("node:fs")).readFileSync("src/modules/scheduling/service.ts", "utf8");
     expect(svc).not.toMatch(/planKey\s*[:=]\s*["'`]|SET "planKey"|data:\s*\{[^}]*planKey/);
   });

@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { loadEntitlements, type Entitlements } from "./entitlements";
 import { periodFor, type Period } from "./periods";
+import { ensureAllowances, plannedSubscriptionGrants, type Membership } from "./allowances";
+import { PLAN_ENTITLEMENTS } from "@/modules/billing/catalogue";
 
 /**
  * The credit transaction engine. Every function takes a transaction client: callers own the transaction so that spending
@@ -32,7 +34,7 @@ export function requestHash(request: unknown): string {
   return createHash("sha256").update(JSON.stringify(canon(request))).digest("hex");
 }
 
-type GrantInput = { accountId: string; unit: Unit; source: "WELCOME" | "PLAN_PERIOD" | "PURCHASE" | "ADJUSTMENT"; grantKey: string; amount: number; remaining?: number; validFrom: Date; validTo: Date | null; reason?: string };
+type GrantInput = { accountId: string; unit: Unit | "PREMIUM_PASS"; source: "WELCOME" | "PLAN_PERIOD" | "PURCHASE" | "ADJUSTMENT"; grantKey: string; amount: number; remaining?: number; validFrom: Date; validTo: Date | null; reason?: string };
 
 /** Creates a grant and its GRANT ledger entry. Returns null (and writes nothing) when this grantKey already exists: idempotent. */
 export async function grantCredit(tx: Tx, g: GrantInput): Promise<string | null> {
@@ -48,10 +50,56 @@ export async function grantCredit(tx: Tx, g: GrantInput): Promise<string | null>
 
 type AccountRef = { id: string; planKey: string; periodAnchor: Date };
 
-export type PeriodInfo = { period: Period; entitlements: Entitlements };
+export type PeriodInfo = { period: Period; entitlements: Entitlements; membership: Membership };
 
-/** Creates the current period's grants if missing (idempotent, safe under concurrency). There is no reset job. */
+/** Entitlements of a live paid subscription for the period containing `now` (amounts from the authoritative catalogue). */
+async function subscriptionEntitlements(tx: Tx, m: Extract<Membership, { source: "SUBSCRIPTION" }>, now: Date): Promise<Entitlements> {
+  const planned = plannedSubscriptionGrants(m, now);
+  const amount = (unit: "TOTAL" | "PREMIUM") => planned.find((g) => g.unit === unit)?.amount ?? 0;
+  // Scheduling horizon: Plus keeps its seeded value; Corporate/Unlimited horizons are not decided yet (P3-10), so none is granted.
+  const scheduleMonthsAhead = m.planKey === "plus" ? (await loadEntitlements(tx, "plus")).scheduleMonthsAhead : null;
+  return {
+    planKey: m.planKey, name: PLAN_ENTITLEMENTS[m.planKey].name, purchasable: false,
+    sendsTotal: amount("TOTAL"), sendsPremium: amount("PREMIUM"), welcomePremium: 0, scheduleMonthsAhead,
+    periodMonths: m.planKey === "corporate" && m.interval === "YEAR" ? 12 : 1, unlimited: m.planKey === "unlimited",
+  };
+}
+
+/**
+ * Creates the current period's allowance if missing (idempotent, safe under concurrency). There is no reset job.
+ * A live paid subscription is allocated by allowances.ts (subscription anchor, paid coverage). Otherwise the account plan path is
+ * exactly the pre-Phase-3B behaviour, with the Free reconciliation of P3-6 (allowances.ts) run first.
+ */
+/** Re-runs allocation for an account after a membership change (used by the subscription lifecycle, in its transaction). */
+export async function reallocateAccount(tx: Tx, accountId: string, now: Date): Promise<PeriodInfo> {
+  const account = await tx.creditAccount.findUniqueOrThrow({ where: { id: accountId }, select: { id: true, planKey: true, periodAnchor: true } });
+  return ensurePeriodGrants(tx, account, now);
+}
+
+/** Phase 3F: the owner confirmed account deletion. Nothing can be reserved, sent, scheduled or switched for this wallet any more. */
+export class AccountClosedError extends Error { constructor() { super("This account is closed"); } }
+
+/**
+ * Refuses a closed wallet. The wallet row is locked FOR NO KEY UPDATE: it conflicts with the closure (an UPDATE of a non-key column),
+ * so a spend and a concurrent account closure serialise (either the spend commits first and the deletion then cancels / releases it,
+ * or it sees the closure), while foreign-key checks from ledger inserts (KEY SHARE) are never blocked. Lock order everywhere:
+ * subscription row (if any) → wallet row → grants / schedules.
+ */
+export async function assertWalletOpen(tx: Tx, accountId: string): Promise<void> {
+  const [a] = await tx.$queryRaw<{ closedAt: Date | null }[]>`SELECT "closedAt" FROM "CreditAccount" WHERE id = ${accountId}::uuid FOR NO KEY UPDATE`;
+  if (a?.closedAt) throw new AccountClosedError();
+}
+
+/** The wallet reference the engine needs, by account id (Phase 3E: used by delivery revalidation, which never reads the plan itself). */
+export async function accountRef(tx: Tx, accountId: string): Promise<AccountRef> {
+  return tx.creditAccount.findUniqueOrThrow({ where: { id: accountId }, select: { id: true, planKey: true, periodAnchor: true } });
+}
+
 export async function ensurePeriodGrants(tx: Tx, account: AccountRef, now: Date): Promise<PeriodInfo> {
+  const alloc = await ensureAllowances(tx, account, now);
+  if (alloc.membership.source === "SUBSCRIPTION") {
+    return { period: alloc.period, entitlements: await subscriptionEntitlements(tx, alloc.membership, now), membership: alloc.membership };
+  }
   const entitlements = await loadEntitlements(tx, account.planKey);
   const period = periodFor(account.periodAnchor, now, entitlements.periodMonths);
   const stamp = period.start.toISOString();
@@ -59,7 +107,7 @@ export async function ensurePeriodGrants(tx: Tx, account: AccountRef, now: Date)
   if (entitlements.sendsPremium > 0) {
     await grantCredit(tx, { accountId: account.id, unit: "PREMIUM", source: "PLAN_PERIOD", grantKey: `period:${account.planKey}:${stamp}:PREMIUM`, amount: entitlements.sendsPremium, validFrom: period.start, validTo: period.end });
   }
-  return { period, entitlements };
+  return { period, entitlements, membership: alloc.membership };
 }
 
 async function spendOne(tx: Tx, accountId: string, unit: Unit, reservationId: string, now: Date) {
@@ -84,10 +132,15 @@ export type ReserveResult = { reservationId: string; replay: boolean; status: "H
  */
 export async function reserveCredits(tx: Tx, account: AccountRef, opts: { key: string; request: unknown; premium: boolean; deliverAt?: Date | null; now: Date }): Promise<ReserveResult> {
   const hash = requestHash(opts.request);
-  await ensurePeriodGrants(tx, account, opts.now);
+  await assertWalletOpen(tx, account.id); // Phase 3F: a closed wallet never reserves (manual sends, schedules, revalidation)
+  const info = await ensurePeriodGrants(tx, account, opts.now);
+  // Unlimited membership: no artificial balance is decremented; the reservation itself (unlimited = true) is the auditable usage
+  // record. A premium send still uses a pass bought for THIS card first (approved Phase 3A rule 1); general passes are kept.
+  const earmarked = opts.premium && info.entitlements.unlimited ? await pickPass(tx, account.id, opts.now, intentRefFor(account.id, opts.key)) : null;
+  const unlimited = info.entitlements.unlimited === true && !earmarked;
   const ins = await tx.$queryRaw<{ id: string }[]>`
-    INSERT INTO "CreditReservation" ("accountId","idempotencyKey","requestHash",premium,"deliverAt")
-    VALUES (${account.id}::uuid, ${opts.key}, ${hash}, ${opts.premium}, ${opts.deliverAt ?? null})
+    INSERT INTO "CreditReservation" ("accountId","idempotencyKey","requestHash",premium,"deliverAt",unlimited)
+    VALUES (${account.id}::uuid, ${opts.key}, ${hash}, ${opts.premium}, ${opts.deliverAt ?? null}, ${unlimited})
     ON CONFLICT ("accountId","idempotencyKey") DO NOTHING RETURNING id::text`;
   if (!ins[0]) {
     const [ex] = await tx.$queryRaw<{ id: string; requestHash: string; status: ReserveResult["status"]; cardId: string | null }[]>`
@@ -95,9 +148,92 @@ export async function reserveCredits(tx: Tx, account: AccountRef, opts: { key: s
     if (ex.requestHash !== hash) throw new IdempotencyKeyReuseError();
     return { reservationId: ex.id, replay: true, status: ex.status, cardId: ex.cardId };
   }
-  await spendOne(tx, account.id, "TOTAL", ins[0].id, opts.now); // fixed order TOTAL -> PREMIUM (no deadlocks, welcome credit untouched when TOTAL is empty)
-  if (opts.premium) await spendOne(tx, account.id, "PREMIUM", ins[0].id, opts.now);
+  if (unlimited) return { reservationId: ins[0].id, replay: false, status: "HELD", cardId: null };
+  if (earmarked) {
+    await spendPass(tx, account.id, earmarked, ins[0].id);
+    return { reservationId: ins[0].id, replay: false, status: "HELD", cardId: null };
+  }
+  if (!opts.premium) {
+    await spendOne(tx, account.id, "TOTAL", ins[0].id, opts.now); // standard sends never use premium passes
+    return { reservationId: ins[0].id, replay: false, status: "HELD", cardId: null };
+  }
+  await spendPremium(tx, account.id, ins[0].id, opts.key, opts.now);
   return { reservationId: ins[0].id, replay: false, status: "HELD", cardId: null };
+}
+
+/** sha256(account id | Idempotency-Key): identifies "this card" for a card-specific premium pass purchase (the earmark). */
+export function intentRefFor(accountId: string, idempotencyKey: string): string {
+  return createHash("sha256").update(`premium-intent|${accountId}|${idempotencyKey}`).digest("hex");
+}
+
+/** Locks (FOR UPDATE) the next spendable grant of one unit without spending it. */
+async function pickGrant(tx: Tx, accountId: string, unit: Unit, now: Date): Promise<string | null> {
+  const rows = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id::text FROM "CreditGrant"
+     WHERE "accountId" = ${accountId}::uuid AND unit = ${unit}::"GrantUnit" AND remaining > 0
+       AND "validFrom" <= ${now} AND ("validTo" IS NULL OR "validTo" > ${now})
+     ORDER BY "validTo" NULLS LAST, id
+     LIMIT 1 FOR UPDATE`;
+  return rows[0]?.id ?? null;
+}
+
+async function decrementGrant(tx: Tx, accountId: string, grantId: string, unit: Unit | "PREMIUM_PASS", reservationId: string): Promise<void> {
+  const updated = await tx.$executeRaw`UPDATE "CreditGrant" SET remaining = remaining - 1 WHERE id = ${grantId}::uuid AND remaining > 0`;
+  if (updated !== 1) throw new InsufficientCreditsError(unit === "TOTAL" ? "TOTAL" : "PREMIUM");
+  await tx.$executeRaw`INSERT INTO "LedgerEntry" ("accountId","grantId","reservationId",kind,delta) VALUES (${accountId}::uuid, ${grantId}::uuid, ${reservationId}::uuid, 'RESERVE', -1)`;
+}
+
+/**
+ * Locks the next spendable premium pass. `intentRef` given: only the pass earmarked for THAT card (while its earmark is active).
+ * Otherwise: only general passes (never earmarked, or earmark expired / released), oldest purchase first.
+ */
+async function pickPass(tx: Tx, accountId: string, now: Date, intentRef: string | null): Promise<{ grantId: string; passId: string } | null> {
+  const rows = intentRef
+    ? await tx.$queryRaw<{ grantId: string; passId: string }[]>`
+        SELECT g.id::text AS "grantId", p.id::text AS "passId" FROM "CreditGrant" g JOIN "PremiumPass" p ON p."grantId" = g.id
+         WHERE g."accountId" = ${accountId}::uuid AND g.unit = 'PREMIUM_PASS' AND g.remaining > 0 AND p.status = 'AVAILABLE'
+           AND p."intentRef" = ${intentRef} AND p."intentExpiresAt" > ${now}
+         ORDER BY p."purchasedAt", p.id LIMIT 1 FOR UPDATE OF g, p`
+    : await tx.$queryRaw<{ grantId: string; passId: string }[]>`
+        SELECT g.id::text AS "grantId", p.id::text AS "passId" FROM "CreditGrant" g JOIN "PremiumPass" p ON p."grantId" = g.id
+         WHERE g."accountId" = ${accountId}::uuid AND g.unit = 'PREMIUM_PASS' AND g.remaining > 0 AND p.status = 'AVAILABLE'
+           AND (p."intentRef" IS NULL OR p."intentExpiresAt" <= ${now})
+         ORDER BY p."purchasedAt", p.id LIMIT 1 FOR UPDATE OF g, p`;
+  return rows[0] ?? null;
+}
+
+async function spendPass(tx: Tx, accountId: string, pass: { grantId: string; passId: string }, reservationId: string): Promise<void> {
+  await decrementGrant(tx, accountId, pass.grantId, "PREMIUM_PASS", reservationId);
+  const held = await tx.$executeRaw`UPDATE "PremiumPass" SET status = 'HELD', "reservationId" = ${reservationId}::uuid, "updatedAt" = now() WHERE id = ${pass.passId}::uuid AND status = 'AVAILABLE'`;
+  if (held !== 1) throw new InsufficientCreditsError("PREMIUM");
+  await tx.$executeRaw`INSERT INTO "PremiumPassEvent" ("passId", kind, "actorType", "actorId", "reservationId") VALUES (${pass.passId}::uuid, 'HELD', 'SYSTEM', 'wallet-engine', ${reservationId}::uuid)`;
+}
+
+/**
+ * Premium send, approved order (STRIPE-PHASE-1B-DECISIONS.md D20, Phase 3 instruction):
+ *  1. A pass purchased specifically for THIS card (earmark matches the request's Idempotency-Key, still within 7 days) is used first:
+ *     the explicit purchase intent is respected even if an allowance is available.
+ *  2. Otherwise the allowance: 1 TOTAL + 1 PREMIUM (period premium or the welcome gift), exactly as before Phase 3.
+ *  3. Otherwise a general purchased pass alone. A pass is a self-contained premium send: no TOTAL credit is needed.
+ *  4. Otherwise InsufficientCreditsError: "TOTAL" when the regular allowance is empty, else "PREMIUM" (unchanged messages).
+ * Locks are always taken in the order TOTAL -> PREMIUM -> PREMIUM_PASS (or a single earmarked pass alone), so concurrent sends
+ * cannot deadlock. Earmarked passes of OTHER cards are never touched.
+ */
+async function spendPremium(tx: Tx, accountId: string, reservationId: string, key: string, now: Date): Promise<void> {
+  const earmarked = await pickPass(tx, accountId, now, intentRefFor(accountId, key));
+  if (earmarked) return spendPass(tx, accountId, earmarked, reservationId);
+  const total = await pickGrant(tx, accountId, "TOTAL", now);
+  if (total) {
+    const premium = await pickGrant(tx, accountId, "PREMIUM", now);
+    if (premium) {
+      await decrementGrant(tx, accountId, total, "TOTAL", reservationId);
+      await decrementGrant(tx, accountId, premium, "PREMIUM", reservationId);
+      return;
+    }
+  }
+  const general = await pickPass(tx, accountId, now, null);
+  if (general) return spendPass(tx, accountId, general, reservationId);
+  throw new InsufficientCreditsError(total ? "PREMIUM" : "TOTAL");
 }
 
 export type SettleResult = { settled: boolean; status: "HELD" | "COMMITTED" | "RELEASED" };
@@ -127,6 +263,14 @@ export async function settleReservation(tx: Tx, accountId: string, reservationId
       await tx.$executeRaw`INSERT INTO "LedgerEntry" ("accountId","grantId","reservationId",kind,delta,reason) VALUES (${accountId}::uuid, ${s.grantId}::uuid, ${reservationId}::uuid, 'RELEASE', ${restored}, ${restored ? null : "grant expired"})`;
     }
   }
+  // Premium passes held by this reservation follow it, in the same transaction: commit = redeemed; release = available again
+  // (a pass never expires, so its release always restores the credit above).
+  const passes = outcome === "COMMIT"
+    ? await tx.$queryRaw<{ id: string }[]>`UPDATE "PremiumPass" SET status = 'REDEEMED', "redeemedAt" = ${opts.now}, "updatedAt" = now() WHERE "reservationId" = ${reservationId}::uuid AND status = 'HELD' RETURNING id::text`
+    : await tx.$queryRaw<{ id: string }[]>`UPDATE "PremiumPass" SET status = 'AVAILABLE', "reservationId" = NULL, "updatedAt" = now() WHERE "reservationId" = ${reservationId}::uuid AND status = 'HELD' RETURNING id::text`;
+  for (const p of passes) {
+    await tx.$executeRaw`INSERT INTO "PremiumPassEvent" ("passId", kind, "actorType", "actorId", "reservationId") VALUES (${p.id}::uuid, ${outcome === "COMMIT" ? "REDEEMED" : "RELEASED"}::"PremiumPassEventKind", 'SYSTEM', 'wallet-engine', ${reservationId}::uuid)`;
+  }
   return { settled: true, status };
 }
 
@@ -146,7 +290,8 @@ export async function expireGrants(tx: Tx, accountId: string, now: Date): Promis
     INSERT INTO "LedgerEntry" ("accountId","grantId",kind,delta,reason) SELECT ${accountId}::uuid, id, 'EXPIRE', -gone, 'period ended' FROM upd`;
 }
 
-export type Balances = { total: number; premium: number; premiumFromWelcome: number; premiumFromPeriod: number };
+/** `passes` counts spendable purchased premium passes (including ones earmarked for a specific card); never mixed into `premium`. */
+export type Balances = { total: number; premium: number; premiumFromWelcome: number; premiumFromPeriod: number; passes: number };
 
 /** Spendable credit right now (valid grants only). */
 export async function balances(tx: Tx, accountId: string, now: Date): Promise<Balances> {
@@ -158,7 +303,8 @@ export async function balances(tx: Tx, accountId: string, now: Date): Promise<Ba
     total: sum((r) => r.unit === "TOTAL"),
     premium: sum((r) => r.unit === "PREMIUM"),
     premiumFromWelcome: sum((r) => r.unit === "PREMIUM" && r.source === "WELCOME"),
-    premiumFromPeriod: sum((r) => r.unit === "PREMIUM" && r.source === "PLAN_PERIOD"),
+    premiumFromPeriod: sum((r) => r.unit === "PREMIUM" && (r.source === "PLAN_PERIOD" || r.source === "SUBSCRIPTION_PERIOD")),
+    passes: sum((r) => (r.unit as string) === "PREMIUM_PASS"),
   };
 }
 
