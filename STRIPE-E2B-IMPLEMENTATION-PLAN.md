@@ -486,7 +486,7 @@ Full suite 3× on the fresh database `mawica_test_e2b2_20261202`: **918/918** ea
 
 **Stripe:** no network call and no Stripe object in B2. All Stripe calls in the tests are a fake gateway.
 
-### B3: complete (2 December 2026, committed)
+### B3: complete (2 December 2026, committed 1d75f6e)
 **Fulfilment** (`checkout/fulfil.ts`): `applyCheckoutSession` applies the **re-fetched** session's current state. All four `checkout.session.*` handlers and the sweep use it, so events in any order converge on the same result:
 
 | Session state | Effect |
@@ -541,3 +541,40 @@ Full suite 3× on the fresh database `mawica_test_e2b3_20261202`: **960/960** ea
 **Checks:** TypeScript clean; ESLint on `src`, `tests` and `scripts` exit 0; Prisma valid; build compiled; secret scan 0 in 1,044 source files and 0 in 130 client-bundle files; whitespace clean. The sweep script refuses (exit 2) a bad mode, no usable key, and a non-local deploy.
 
 **Stripe:** no network call, no Stripe object, and no migration in B3. `package.json` gains one script (`billing:sweep`); no dependency changes.
+
+### B4: complete (2 December 2026, committed)
+**Pages** (`/account/purchase/success`, `/account/purchase/cancelled`; shared guard `account/purchase/guard.ts`):
+- 404 while purchasing is closed (both gates AND the D-1 runtime guard); 404 for a malformed order id
+- sign-in required (redirects back to the same page); `noindex, nofollow`; `instant = false`
+- **Production build check:** with the committed gates both pages are prerendered as static **404** responses (`.meta` status 404, "could not be found"), so a build cannot serve them. In `next dev` they are evaluated per request.
+- **Success** (`PurchaseSuccess`): polls the owner-only status API every 2 s for up to 60 s. It shows "Confirming your payment…", then "1 premium pass added" (a card purchase says the pass is set aside for 7 days and links "Finish your card"), "No payment was taken" (expired or failed), "No payment found for this order" (404), or "Still processing; your pass will appear in your wallet shortly". It never grants.
+- **Cancelled** (`PurchaseCancelled`): "No payment was taken. Nothing was charged." "Try again" resumes the same order (same Idempotency-Key and body from this tab) while its session is open, and otherwise starts a new one once. A card purchase links back to the card.
+
+**Entry points** (rendered only when the server passes `purchaseEnabled = premiumCheckoutOpen()`; false in committed code):
+- Wallet: "Buy a premium pass (AUD 2.99)" under Premium credits (`purpose = general`)
+- Publish flow: after `INSUFFICIENT_PREMIUM_CREDITS` (402) on the preview step, an offer to buy a pass for this card (`purpose = card`, `publishKey` = the draft's publish key)
+  - Before leaving for Stripe, the draft is saved in this tab's sessionStorage **with its publish key** (the existing sign-in draft mechanism, extended). On return to `/create` the draft is restored with the same key, so publishing again uses the pass earmarked for that card (engine rule 1). A 402 rolls back its reservation, so the same key can be reused.
+  - **Caveat (existing approved rule, unchanged):** if the person edits the card after buying, the wizard starts a new publish key. The earmarked pass is then not used for that card, and becomes a general pass after 7 days.
+- `/create` is prerendered, so its purchase flag is fixed at build time (false). In `next dev` it is evaluated per request.
+
+**Browser helper** (`components/billing/purchase.ts`; no server, billing or Stripe imports):
+- sends only the purpose and the publish key, with a random Idempotency-Key per attempt
+- navigates only to `https://checkout.stripe.com` (refuses other hosts, plain http and URLs with credentials)
+- keeps the last attempt (order id, key, body; no payment data) in this tab's sessionStorage for resume
+- shows the server's short message for refusals
+
+**Wording:** "Buy a premium pass (AUD 2.99)". The price label is tested against the catalogue (299 cents). No "free" claims in the new components.
+
+**Existing test narrowed (owner to review):** `tests/billing-config.test.ts`, "no page imports billing code". Exactly three server files (`account/purchase/guard.ts`, the wallet page and the create page) may import `premiumCheckoutOpen` from `billing/purchase-gate`, and nothing else from billing. Each must call it. Every other page and component is unchanged.
+
+**Tests:** `tests/e2b-b4.test.tsx` (16), text only, no screenshots:
+- committed state: both pages 404 to everyone; wallet and create pass `purchaseEnabled=false`; the wizard renders no buy offer
+- gate open (test seam): malformed or missing order is 404; a visitor is redirected to sign-in and back; initial texts of success and cancelled; both entry pages enable the offer
+- wording and price label; entry points gated in source; the draft carries and restores the publish key; browser billing code imports nothing server-side
+- purchase helper: host allow-list, attempt stored without the URL, refusal of a non-Stripe URL, resume with the same key then one fresh retry, messages
+
+Full suite 3× on the fresh database `mawica_test_e2b4_20261202`: **976/976** each run.
+
+**Checks:** TypeScript clean; ESLint on `src`, `tests` and `scripts` exit 0; Prisma valid; build compiled; secret scan 0 in 1,051 source files and 0 in 131 client-bundle files; whitespace clean.
+
+**Stripe:** no network call, no Stripe object, no migration, no dependency change in B4.

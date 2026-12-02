@@ -3,6 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { WalletView } from "@/components/wallet/WalletView";
 import { getSessionUser } from "@/modules/auth/session";
+import { premiumCheckoutOpen } from "@/modules/billing/purchase-gate";
 
 export const metadata: Metadata = { title: "Card wallet | mawica.", robots: { index: false } };
 // Reads the session at request time (same pattern as /account). All numbers come from /api/wallet in the browser.
@@ -17,7 +18,7 @@ export default async function WalletPage() {
         <Link href="/account" className="text-sm font-semibold text-ink-soft underline underline-offset-4 hover:text-midnight">&larr; Your account</Link>
         <p className="mt-6 text-sm font-semibold uppercase tracking-[0.22em]" style={{ color: "#a63d78" }}>Your cards</p>
         <h1 className="mt-2 font-display text-4xl leading-tight sm:text-5xl">My Card Wallet</h1>
-        <div className="mt-8"><WalletView /></div>
+        <div className="mt-8"><WalletView purchaseEnabled={premiumCheckoutOpen()} /></div>
       </div>
     </main>
   );

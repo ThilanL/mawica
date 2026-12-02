@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { MusicField } from "@/components/create/MusicField";
 import { CardArt } from "@/components/landing/CardArt";
 import { Button } from "@/components/ui/Button";
+import { BuyPremiumPass } from "@/components/billing/BuyPremiumPass";
 import { LIMITS } from "@/modules/cards/schema";
 import { hasTemporaryArtwork } from "@/content/artwork";
 import { defaultMusicForTemplate, isMusicTrackId, type MusicTrackId } from "@/modules/music/catalogue";
@@ -41,7 +42,7 @@ const DRAFT_KEY = "mawica.draft";
 
 const inputCls = "mt-2 block w-full rounded-2xl border border-midnight/25 bg-white px-4 py-3 text-base text-midnight shadow-sm placeholder:text-midnight/45";
 
-export function CreateWizard() {
+export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: boolean } = {}) {
   const router = useRouter();
   const [step, setStep] = useState<Step>("choose");
   const [templateKey, setTemplateKey] = useState<AnyTemplateKey>("snow-globe");
@@ -58,6 +59,8 @@ export function CreateWizard() {
   const mediaAllowed = templateAllowsMedia(templateKey);
   const honeypot = useRef<HTMLInputElement>(null);
   const idemKey = useRef<string | null>(null);
+  // E2B: set when publishing failed only for lack of a premium credit; offers a pass bought for THIS card (same publish key).
+  const [needPass, setNeedPass] = useState<string | null>(null);
 
   // Switching template swaps in that template's default message only if the user has not edited the current one.
   // Music resets to the catalogue default for the new template (Christmas → Snowlight; otherwise none).
@@ -92,7 +95,7 @@ export function CreateWizard() {
         const raw = window.sessionStorage.getItem(DRAFT_KEY);
         if (!raw) return;
         window.sessionStorage.removeItem(DRAFT_KEY);
-        const d = JSON.parse(raw) as { templateKey?: string; fields?: Partial<Fields>; mode?: string; mediaId?: string; musicTrackId?: string };
+        const d = JSON.parse(raw) as { templateKey?: string; fields?: Partial<Fields>; mode?: string; mediaId?: string; musicTrackId?: string; publishKey?: string };
         if (!d.templateKey || !isAnyTemplateKey(d.templateKey) || !d.fields) return;
         const f = d.fields;
         if ([f.recipientName, f.senderName, f.message].some((v) => typeof v !== "string")) return;
@@ -101,6 +104,8 @@ export function CreateWizard() {
         setMusicTrackId(isMusicTrackId(d.musicTrackId) ? d.musicTrackId : defaultMusicForTemplate(d.templateKey));
         if (d.mode === "later") setMode("later");
         if (typeof d.mediaId === "string" && templateAllowsMedia(d.templateKey)) photo.restore(d.mediaId);
+        // After buying a pass for this card: publishing again with the same key uses the pass set aside for it (engine rule 1).
+        if (typeof d.publishKey === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(d.publishKey)) idemKey.current = d.publishKey;
         setStep("preview");
       } catch { /* storage unavailable or malformed: start fresh */ }
     }, 0);
@@ -108,7 +113,7 @@ export function CreateWizard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- restore once on mount; photo.restore is stable enough for this one-shot
   }, []);
 
-  function signInToPublish() {
+  function saveDraft(publishKey?: string) {
     try {
       window.sessionStorage.setItem(DRAFT_KEY, JSON.stringify({
         templateKey,
@@ -116,8 +121,13 @@ export function CreateWizard() {
         mode,
         musicTrackId,
         ...(mediaAllowed && photo.mediaId ? { mediaId: photo.mediaId } : {}),
+        ...(publishKey ? { publishKey } : {}),
       }));
-    } catch { /* the draft is a convenience only; sign-in still works without it */ }
+    } catch { /* the draft is a convenience only; sign-in and purchase still work without it */ }
+  }
+
+  function signInToPublish() {
+    saveDraft();
     router.push("/sign-in?next=/create");
   }
 
@@ -154,6 +164,7 @@ export function CreateWizard() {
   async function publish() {
     setBusy(true);
     setErrors({});
+    setNeedPass(null);
     // One key per publish attempt, reused if the same attempt is retried, so a double click or a network retry can never make two cards.
     idemKey.current ??= crypto.randomUUID();
     setConfirming(false);
@@ -177,6 +188,7 @@ export function CreateWizard() {
         return;
       } else if (res.status === 402 && data.code === "INSUFFICIENT_PREMIUM_CREDITS") {
         setErrors({ form: "You don't have a premium credit available, so this card wasn't published and nothing was used." });
+        if (purchaseEnabled && idemKey.current) setNeedPass(idemKey.current);
       } else if (res.status === 402) {
         const when = data.resetsAt ? ` Your allowance renews on ${new Date(data.resetsAt).toLocaleDateString(undefined, { day: "numeric", month: "long" })}.` : "";
         setErrors({ form: `You've used all your cards for this month.${when}` });
@@ -214,6 +226,12 @@ export function CreateWizard() {
       {errorSummary.length > 0 && (
         <div role="alert" className="mx-auto mb-6 max-w-xl rounded-2xl border border-[#a3254f]/30 bg-[#fdecf1] px-5 py-4 text-[#7a1738]">
           <ul className="list-inside list-disc">{errorSummary.map((m) => <li key={m}>{m}</li>)}</ul>
+        </div>
+      )}
+      {purchaseEnabled && needPass && step === "preview" && (
+        <div className="mx-auto mb-6 max-w-xl rounded-2xl bg-white/80 px-5 py-4 ring-1 ring-midnight/10">
+          <p className="mb-3 text-midnight">Buy a pass for this card and come straight back to publish it. Your card is kept in this tab.</p>
+          <BuyPremiumPass body={{ purpose: "card", publishKey: needPass }} beforeLeave={() => saveDraft(needPass)} />
         </div>
       )}
 

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { BuyPremiumPass } from "@/components/billing/BuyPremiumPass";
 
 type Wallet = {
   plan: { key: string; name: string; purchasable: boolean };
@@ -26,7 +27,8 @@ async function getJson(path: string) {
   return res.json();
 }
 
-export function WalletView() {
+/** `purchaseEnabled` comes from the server (E2B gates AND the D-1 runtime guard); false in committed code, so no buy button renders. */
+export function WalletView({ purchaseEnabled = false }: { purchaseEnabled?: boolean } = {}) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
 
@@ -76,6 +78,7 @@ export function WalletView() {
           <p className="mt-3 text-ink-soft">
             {w.premium.remaining === 0 ? "No premium credits right now." : w.premium.welcomeCredit > 0 ? "Your welcome gift: one premium card, yours to use whenever you like. It doesn't expire." : "Included with your plan this month."}
           </p>
+          {purchaseEnabled && <div className="mt-5"><BuyPremiumPass body={{ purpose: "general" }} size="md" /></div>}
         </section>
         <section aria-labelledby="w-usage" className={card}>
           <h2 id="w-usage" className={eyebrow}>This month</h2>

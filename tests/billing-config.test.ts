@@ -96,8 +96,15 @@ describe("payment feature gates (all purchasing disabled in Phase 2)", () => {
     // E2B B2: exactly two server routes may reach billing code, both behind the purchase gate (404 while closed). No page or component.
     const E2B_ROUTES = [path.join("src", "app", "api", "billing", "checkout", "premium-pass", "route.ts"), path.join("src", "app", "api", "billing", "orders", "[id]", "route.ts")];
     const ui = walk("src/app").concat(walk("src/components")).filter((f) => !f.startsWith(path.join("src", "app", "api", "stripe")) && !E2B_ROUTES.includes(f));
-    const offenders = ui.filter((f) => /@\/modules\/billing\/|@\/lib\/stripe|from\s+["']stripe["']/.test(readFileSync(f, "utf8")));
+    // E2B B4: these server files may read ONLY the purchase gate (a boolean); no other billing, pricing or Stripe code.
+    const GATE_ONLY = [path.join("src", "app", "(site)", "account", "purchase", "guard.ts"), path.join("src", "app", "(site)", "account", "wallet", "page.tsx"), path.join("src", "app", "(site)", "create", "page.tsx")];
+    const offenders = ui.filter((f) => {
+      let src = readFileSync(f, "utf8");
+      if (GATE_ONLY.includes(f)) src = src.replace(/import \{ premiumCheckoutOpen \} from "@\/modules\/billing\/purchase-gate";/, "");
+      return /@\/modules\/billing\/|@\/lib\/stripe|from\s+["']stripe["']/.test(src);
+    });
     expect(offenders).toEqual([]);
+    for (const f of GATE_ONLY) expect(readFileSync(f, "utf8")).toMatch(/premiumCheckoutOpen\(\)/);
     for (const f of E2B_ROUTES) expect(readFileSync(f, "utf8")).toMatch(/await authorizeBilling\(request/);
   });
 });
