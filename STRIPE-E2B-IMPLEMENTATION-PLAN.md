@@ -430,7 +430,7 @@ Decisions D-1 to D-7 were approved as recommended.
 
 **Stripe and gates:** no Stripe object was created (the only network call was one read-only price list with the E1 key). The gates are unchanged (all off).
 
-### B2: complete (2 December 2026, committed)
+### B2: complete (2 December 2026, committed e039b21)
 **Runtime guard (D-1):** `purchase-gate.ts`. `premiumCheckoutOpen()` = code gates `checkout` AND `premiumPurchases` AND `purchaseRuntimeAllowed()`. The runtime half requires all of:
 - a restricted sandbox key (`rk_test_`)
 - `livePayments` off
@@ -485,3 +485,59 @@ Full suite 3× on the fresh database `mawica_test_e2b2_20261202`: **918/918** ea
 **Checks:** TypeScript clean. ESLint on `src`, `tests` and `scripts`: exit 0. Prisma valid. Build compiled; both routes are listed as dynamic. Secret scan clean. Whitespace clean.
 
 **Stripe:** no network call and no Stripe object in B2. All Stripe calls in the tests are a fake gateway.
+
+### B3: complete (2 December 2026, committed)
+**Fulfilment** (`checkout/fulfil.ts`): `applyCheckoutSession` applies the **re-fetched** session's current state. All four `checkout.session.*` handlers and the sweep use it, so events in any order converge on the same result:
+
+| Session state | Effect |
+|---|---|
+| complete and paid | every §8 check, then PENDING, EXPIRED or FAILED → PAID; `BillingPayment` (keyed by charge); `grantPremiumPasses`; all in one transaction |
+| complete, unpaid, PaymentIntent failed | PENDING → FAILED (`ASYNC_PAYMENT_FAILED`) |
+| complete, unpaid, PaymentIntent processing | no change (`AWAITING_PAYMENT`) |
+| expired | PENDING → EXPIRED (`SESSION_EXPIRED`) |
+| open | no change |
+
+- **Identity checks on every transition:** order reference and metadata, ownership via `resolveOwnership`, and the order's own Customer.
+- **Paid checks:** amount, currency, exactly one line item (price id, lookup key, quantity 1), PaymentIntent (succeeded, 299 aud, customer, order metadata), charge (paid, captured, succeeded, 299 aud, sandbox, same PaymentIntent).
+- **Mismatches:** IGNORED with a specific outcome and an allow-listed audit log line; nothing changes.
+- **Locks:** the per-session advisory lock (the same one `process.ts` takes), then the wallet row, then the order row.
+- **Closed wallet:** the order is PAID (`PAID_AFTER_CLOSURE`), the payment is recorded, **no pass** is granted, and a `PAYMENT_AFTER_CLOSURE` finance matter is opened (dedupe `after_closure:order:<id>`).
+- **Money after expiry or failure:** recorded and fulfilled (`PAID_AFTER_EXPIRED`, `PAID_AFTER_FAILED`).
+
+**Webhook** (`webhook/handlers.ts`): the four checkout types now use a real handler. Every other type stays a deferred no-op.
+- A session with no Mawica Checkout order is IGNORED (`NOT_MAWICA_ORDER`) **without** calling Stripe.
+- A failed re-fetch throws, so the event is FAILED and Stripe retries.
+- D-3 is in place: fulfilment does not check the purchase gates.
+
+**Sweep** (`checkout/sweep.ts`, run with `npm run billing:sweep`, script `scripts/e2b-sweep.mts`):
+- `reconcilePendingCheckoutOrders` re-checks PENDING Checkout orders older than 5 minutes. It also closes orders that never got a session (`NO_SESSION`), so they stop counting towards the pending cap.
+- `expire-open` (rollback, §16 step 2) expires open sessions; one that completed meanwhile is fulfilled instead.
+- Network calls run outside transactions; each order is applied in its own transaction under the same per-session lock.
+- An optional `accountId` scopes a run to one wallet.
+- The script refuses unless run locally with a restricted sandbox key (D-1). It prints counts only.
+
+**Reconciliation** (`integrity.ts`, three new checks on Checkout orders):
+- `CHECKOUT_PAID_NOT_FULFILLED`: paid with fewer passes than quantity, unless the wallet is closed and its finance matter exists
+- `CHECKOUT_PAYMENT_MISMATCH`: paid with no `BillingPayment` that matches the order's PaymentIntent, amount and currency
+- `CHECKOUT_UNPAID_WITH_EFFECTS`: an unpaid order that has a pass or a payment record
+
+**Existing tests narrowed (owner to review):**
+- `tests/premium-passes.test.ts`: the files allowed to reference `grantPremiumPasses` are now exactly `wallet/passes.ts` and `billing/checkout/fulfil.ts`.
+- `tests/phase3-reconciliation.test.ts`: the "webhook handlers grant nothing" test is retitled. Its assertions are unchanged: the processor and registry contain no grant code, and no refund route exists.
+
+**Tests:** `tests/e2b-b3.test.ts` (42), through the real signed webhook route with a fake Stripe:
+- PAID with exactly one pass, payment and grant while the gates are closed (D-3); the card earmark is 7 days from payment
+- replay; a second event type; 10 concurrent deliveries; webhook plus sweep at the same time
+- a crash after the grant, before commit, rolls back fully and the retry succeeds; a Stripe timeout means retry; a foreign session makes no Stripe call
+- 20 §8 tamper cases plus cross-user payment: nothing granted
+- stale expired event; expired after paid; EXPIRED → PAID; async failure; closed wallet
+- sweep outcomes, idempotence, rollback and error counting
+- three reconciliation injections (rolled back); source invariants
+
+A mutation check (charge-captured check removed) made the matching test fail; the code was restored.
+
+Full suite 3× on the fresh database `mawica_test_e2b3_20261202`: **960/960** each run.
+
+**Checks:** TypeScript clean; ESLint on `src`, `tests` and `scripts` exit 0; Prisma valid; build compiled; secret scan 0 in 1,044 source files and 0 in 130 client-bundle files; whitespace clean. The sweep script refuses (exit 2) a bad mode, no usable key, and a non-local deploy.
+
+**Stripe:** no network call, no Stripe object, and no migration in B3. `package.json` gains one script (`billing:sweep`); no dependency changes.

@@ -48,6 +48,17 @@ const CHECKS: Record<string, string> = {
   FINANCIAL_RECORD_LOSS: `SELECT d.id::text AS ref FROM "AccountDeletion" d WHERE d.status = 'COMPLETED' AND summary ? 'passes'
                             AND (SELECT COUNT(*) FROM "PremiumPass" p WHERE p."accountId" = d."accountId")
                               < COALESCE((d.summary->'passes'->>'available')::int, 0) + COALESCE((d.summary->'passes'->>'reserved')::int, 0) + COALESCE((d.summary->'passes'->>'refundPending')::int, 0)`,
+  // E2B Checkout orders (stripePriceId set). Every paid one has its payment record and its pass (or, on a closed wallet, an open
+  // finance matter); no unpaid one has either; the payment record agrees with the order.
+  CHECKOUT_PAID_NOT_FULFILLED: `SELECT o.id::text AS ref FROM "BillingOrder" o JOIN "CreditAccount" a ON a.id = o."accountId"
+                                  WHERE o."stripePriceId" IS NOT NULL AND o.status::text IN ('PAID','PARTIALLY_REFUNDED','REFUNDED','DISPUTED')
+                                    AND (SELECT COUNT(*) FROM "PremiumPass" p WHERE p."orderId" = o.id) < o.quantity
+                                    AND NOT (a."closedAt" IS NOT NULL AND EXISTS (SELECT 1 FROM "FinancialResolution" f WHERE f."dedupeKey" = 'after_closure:order:' || o.id::text))`,
+  CHECKOUT_PAYMENT_MISMATCH: `SELECT o.id::text AS ref FROM "BillingOrder" o WHERE o."stripePriceId" IS NOT NULL AND o.status::text IN ('PAID','PARTIALLY_REFUNDED','REFUNDED','DISPUTED')
+                                AND NOT EXISTS (SELECT 1 FROM "BillingPayment" b WHERE b."orderId" = o.id AND b."accountId" = o."accountId"
+                                                 AND b."stripePaymentIntentId" = o."stripePaymentIntentId" AND b.amount = o."amountTotal" AND b.currency = o.currency)`,
+  CHECKOUT_UNPAID_WITH_EFFECTS: `SELECT o.id::text AS ref FROM "BillingOrder" o WHERE o."stripePriceId" IS NOT NULL AND o.status::text IN ('PENDING','EXPIRED','FAILED')
+                                   AND (EXISTS (SELECT 1 FROM "PremiumPass" p WHERE p."orderId" = o.id) OR EXISTS (SELECT 1 FROM "BillingPayment" b WHERE b."orderId" = o.id))`,
   OPEN_MATTER_WITHOUT_CONTACT_PURPOSE: `SELECT id::text AS ref FROM "FinancialResolution" WHERE status = 'OPEN' AND "contactEmail" IS NOT NULL AND ("contactPurpose" IS NULL OR "contactRetainUntil" IS NULL)`,
 };
 

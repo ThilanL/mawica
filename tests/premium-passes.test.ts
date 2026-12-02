@@ -357,7 +357,8 @@ describe("database guarantees", () => {
 describe("boundaries", () => {
   it("nothing outside the wallet module can create passes (no route, page, webhook or component), and every payment gate is still off", () => {
     const hits = execFileSync("grep", ["-rln", "grantPremiumPasses", "src", "--include=*.ts", "--include=*.tsx"], { encoding: "utf8" }).split("\n").filter(Boolean).filter((f) => !f.includes("generated")).sort();
-    expect(hits).toEqual(["src/modules/wallet/passes.ts"]);
+    // E2B B3: the single approved crediting path is verified Checkout fulfilment (plan §8); still no route, page, webhook or component.
+    expect(hits).toEqual(["src/modules/billing/checkout/fulfil.ts", "src/modules/wallet/passes.ts"]);
     expect(Object.values(PAYMENT_GATES).every((v) => v === false)).toBe(true);
   });
   it("the pass service is server-only", () => {

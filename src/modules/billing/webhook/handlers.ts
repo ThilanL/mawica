@@ -2,6 +2,8 @@ import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import type { StripeEvent } from "@/lib/stripe";
 import { resolveOwnership } from "@/modules/billing/ownership";
+import { applyCheckoutSession, hasCheckoutOrder } from "@/modules/billing/checkout/fulfil";
+import { stripeGateway } from "@/modules/billing/stripe-gateway";
 
 type Tx = Prisma.TransactionClient;
 
@@ -36,7 +38,9 @@ export type EventHandler = (tx: Tx, event: StripeEvent, ctx: HandlerContext) => 
  *  5. Ownership comes from Stripe's object graph (resolveOwnership); metadata is a cross-check only.
  *  6. A handler that cannot complete must THROW (the whole transaction, including the claim, rolls back and Stripe retries).
  *     Returning IGNORED is only for events that are intentionally not acted on.
- *  7. Paid effects run only behind the matching payment feature gate (modules/billing/flags.ts). In Phase 2 every gate is off.
+ *  7. Paid effects run only behind the matching payment feature gate (modules/billing/flags.ts): an order or subscription can only
+ *     come into existence while its gate is open. E2B decision D-3: a Checkout order created while open is still fulfilled after the
+ *     gate closes. All non-checkout types remain deferred no-ops.
  */
 export const SUPPORTED_EVENT_TYPES = [
   "checkout.session.completed",
@@ -73,7 +77,31 @@ const deferred: EventHandler = async (tx, event, ctx) => {
   return { status: "PROCESSED", outcome: ctx.newerEventProcessed ? "DEFERRED_SUPERSEDED_SNAPSHOT" : "DEFERRED_PHASE2" };
 };
 
-const registry = new Map<string, EventHandler>(SUPPORTED_EVENT_TYPES.map((t) => [t, deferred]));
+/**
+ * E2B (B3): the four Checkout Session types share one handler. It never trusts the payload: it re-fetches the session (8 s timeout,
+ * one retry) and applies its CURRENT state (checkout/fulfil.ts), so any of the four events, in any order, converges on the same result.
+ * Sessions without a Mawica Checkout order are ignored without calling Stripe. A failed re-fetch throws, so Stripe retries the event.
+ * Decision D-3: an order that existed while purchasing was open is fulfilled even if the gates have closed since (money taken is honoured).
+ */
+const checkoutSession: EventHandler = async (tx, event) => {
+  const obj = event.data.object as unknown as { id?: unknown; object?: unknown };
+  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  if (obj.object !== "checkout.session" || typeof obj.id !== "string") return { status: "IGNORED", outcome: "NOT_A_CHECKOUT_SESSION" };
+  if (!(await hasCheckoutOrder(tx, obj.id))) return { status: "IGNORED", outcome: "NOT_MAWICA_ORDER" };
+  const session = await stripeGateway().retrieveCheckoutSession(obj.id);
+  const r = await applyCheckoutSession(tx, session, { eventAt: new Date(event.created * 1000) });
+  return { status: r.status, outcome: r.outcome };
+};
+
+export const CHECKOUT_EVENT_TYPES = [
+  "checkout.session.completed",
+  "checkout.session.async_payment_succeeded",
+  "checkout.session.async_payment_failed",
+  "checkout.session.expired",
+] as const satisfies readonly SupportedEventType[];
+
+const registry = new Map<string, EventHandler>(SUPPORTED_EVENT_TYPES.map((t) => [t, (CHECKOUT_EVENT_TYPES as readonly string[]).includes(t) ? checkoutSession : deferred]));
+const realHandler = (t: string): EventHandler => ((CHECKOUT_EVENT_TYPES as readonly string[]).includes(t) ? checkoutSession : deferred);
 
 export function handlerFor(type: string): EventHandler | null {
   return registry.get(type) ?? null;
@@ -83,6 +111,6 @@ export function handlerFor(type: string): EventHandler | null {
 export function __setHandlerForTests(type: string, handler: EventHandler | null): void {
   if (!process.env.VITEST) throw new Error("__setHandlerForTests is only available under the test runner");
   if (handler) registry.set(type, handler);
-  else if ((SUPPORTED_EVENT_TYPES as readonly string[]).includes(type)) registry.set(type, deferred);
+  else if ((SUPPORTED_EVENT_TYPES as readonly string[]).includes(type)) registry.set(type, realHandler(type));
   else registry.delete(type);
 }

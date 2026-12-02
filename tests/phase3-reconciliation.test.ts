@@ -199,7 +199,9 @@ describe("release gate inventory (server-side enforcement)", () => {
     const forbidden = /@\/modules\/billing\/(lifecycle|switching|refunds|integrity|provider-adapters)|@\/modules\/retention\/cleanup|@\/modules\/wallet\/passes|applyBillingFact|grantPremiumPasses|approveRefund|applyRefundOutcome|executeRetentionCleanup|placeLegalHold|reapplyDeletionsFromRegistry/;
     expect(app.filter((f) => forbidden.test(readFileSync(f, "utf8")))).toEqual([]);
   });
-  it("real Stripe entitlement processing is off: the webhook handlers grant nothing", () => {
+  // E2B B3: the four checkout.session.* handlers fulfil verified Premium Pass orders through checkout/fulfil.ts (proven in
+  // tests/e2b-b3.test.ts); the processor and handler registry themselves still contain no grant code, and every other type stays deferred.
+  it("the webhook processor and handler registry grant nothing directly; no refund route exists", () => {
     const h = readFileSync("src/modules/billing/webhook/handlers.ts", "utf8") + readFileSync("src/modules/billing/webhook/process.ts", "utf8");
     expect(h).not.toMatch(/applyBillingFact|grantPremiumPasses|reserveCredits|ensureAllowances|creditGrant\.create|INSERT INTO "CreditGrant"|approveRefund|applyRefundOutcome/);
     expect(existsSync("src/app/api/refunds")).toBe(false);
