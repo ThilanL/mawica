@@ -49,6 +49,7 @@ export function retentionDeadline(category: RetentionCategory, anchor: Date): Da
 /** Records with an anchor strictly before this cutoff are past their deadline at `now`. */
 export function cutoffFor(category: RetentionCategory, now: Date): Date | null {
   const p = RETENTION_POLICY[category].period;
-  if (typeof p === "string") return p === "IMMEDIATE" ? now : null;
+  // UNTIL_RESOLVED rows carry their own hard deadline (e.g. contactRetainUntil), compared with `now` (Phase 3G, F4).
+  if (typeof p === "string") return p === "IMMEDIATE" || p === "UNTIL_RESOLVED" ? now : null;
   return "years" in p ? addYearsUTC(now, -p.years) : new Date(now.getTime() - p.days * 86_400_000);
 }

@@ -5,8 +5,11 @@ import { db } from "@/lib/db";
 import { postgresMediaStore, type MediaStore } from "@/modules/media/store";
 import { cancelAllForOwner } from "@/modules/scheduling/service";
 import { forfeitPass, passRefundEligibility, VOLUNTARY_REFUND_DAYS } from "@/modules/wallet/passes";
+import { settleReservation } from "@/modules/wallet/engine";
 import { lifecycleStateOf, type SubRow } from "@/modules/billing/lifecycle-core";
 import { openResolution } from "./resolutions";
+import { configuredDeletionRegistry, RegistryUnavailableError, type DeletionRegistry } from "./registry";
+import { simulatedCancellationAdapter, type CancellationAdapter } from "@/modules/billing/provider-adapters";
 
 /**
  * Account deletion (Stripe Phase 3F, P3-2). Durable and resumable: one AccountDeletion row moves through
@@ -37,10 +40,18 @@ export class DeletionRejectedError extends Error {
   constructor(public readonly code: "RECENT_AUTH_REQUIRED" | "CONFIRMATION_REQUIRED" | "FORFEITURE_NOT_ACKNOWLEDGED" | "NOT_FOUND" | "MALFORMED", message: string) { super(message); }
 }
 
-/** Simulated billing-cancellation adapter (Phase 3F). A future Stripe adapter needs its own authorisation. */
-export interface CancellationAdapter { requestCancellation(s: { subscriptionId: string; stripeSubscriptionId: string }): Promise<{ requested: true }> }
-export const simulatedCancellationAdapter: CancellationAdapter = { async requestCancellation() { return { requested: true }; } };
-export type DeletionDeps = { media?: MediaStore; cancellation?: CancellationAdapter };
+export { simulatedCancellationAdapter, type CancellationAdapter } from "@/modules/billing/provider-adapters";
+/** registry: undefined → the configured one; null → none configured (deletions stop before data removal and escalate). */
+export type DeletionDeps = { media?: MediaStore; cancellation?: CancellationAdapter; registry?: DeletionRegistry | null };
+
+// Phase 3G approved operational design: bounded exponential backoff, escalation to staff, never a false completion, and no indefinite
+// retention of personal data while a provider cancellation stays unconfirmed. Configurable here; documented in the billing runbook.
+export const RETRY_BASE_MS = 5 * 60_000;
+export const RETRY_MAX_MS = 6 * 3_600_000;
+export const ESCALATE_AFTER_ATTEMPTS = 6;
+export const BILLING_ESCALATE_AFTER_MS = 7 * 86_400_000;
+export const BILLING_PROCEED_AFTER_MS = 30 * 86_400_000;
+export const retryDelayMs = (attempts: number) => Math.min(RETRY_MAX_MS, RETRY_BASE_MS * 2 ** Math.max(0, attempts - 1));
 
 // ------------------------------------------------------------------ summary shown before confirmation
 
@@ -109,7 +120,9 @@ export type DeletionView = { id: string; status: DeletionStatus; reference: stri
 
 /**
  * The signed-in owner confirms deletion. `authenticatedAt` is when their current session was created (recent sign-in required).
- * Idempotent per requestKey and per account (one open deletion). Runs the restriction step immediately (sessions revoked, wallet closed).
+ * Idempotent per requestKey and per account (one open deletion). The RESTRICTION happens in the same transaction as the confirmation
+ * (Phase 3G, F7/F8): the wallet is closed, every session revoked, schedules cancelled and passes forfeited atomically with the
+ * confirmation, and the forfeiture acknowledgement is checked against the pass rows locked in that transaction.
  */
 export async function requestAccountDeletion(input: {
   user: { id: string; email: string }; authenticatedAt: Date; requestKey: string; confirmation: string; acknowledgeForfeiture: boolean; now: Date;
@@ -123,23 +136,31 @@ export async function requestAccountDeletion(input: {
   const created = await db.$transaction(async (tx) => {
     const acc = await tx.creditAccount.findUnique({ where: { userId: input.user.id }, select: { id: true } });
     if (!acc) throw new DeletionRejectedError("NOT_FOUND", "No account");
-    await tx.$queryRaw`SELECT id FROM "CreditAccount" WHERE id = ${acc.id}::uuid FOR UPDATE`; // one request at a time per account
+    await tx.$queryRaw`SELECT id FROM "CreditAccount" WHERE id = ${acc.id}::uuid FOR NO KEY UPDATE`; // one request at a time per account (wallet → grants/passes → schedules)
     const [existing] = await tx.$queryRaw<{ id: string; status: DeletionStatus; reference: string; requestedAt: Date }[]>`
       SELECT id::text, status::text AS status, reference, "requestedAt" FROM "AccountDeletion"
        WHERE "accountId" = ${acc.id}::uuid AND ("requestKey" = ${input.requestKey} OR status <> 'COMPLETED') ORDER BY "requestedAt" DESC LIMIT 1`;
     if (existing) return { id: existing.id, fresh: false };
-    if (summary.passes.forfeitable > 0 && !input.acknowledgeForfeiture) {
+    const [f] = await tx.$queryRaw<{ n: bigint }[]>`
+      SELECT COUNT(*) AS n FROM (SELECT p.id FROM "PremiumPass" p JOIN "CreditGrant" g ON g.id = p."grantId"
+        WHERE p."accountId" = ${acc.id}::uuid AND p.status::text IN ('AVAILABLE','HELD')
+          AND NOT EXISTS (SELECT 1 FROM "RefundRequest" r WHERE r."passId" = p.id AND r.status IN ('REQUESTED','UNDER_REVIEW','APPROVED','AWAITING_PROVIDER'))
+        FOR UPDATE OF g, p) x`;
+    const forfeitable = Number(f.n); // counted with the pass rows locked: what the customer acknowledges is what is forfeited
+    if (forfeitable > 0 && !input.acknowledgeForfeiture) {
       throw new DeletionRejectedError("FORFEITURE_NOT_ACKNOWLEDGED", "Please confirm that you understand what happens to your remaining premium passes.");
     }
-    const snapshot = { passes: { available: summary.passes.available, reserved: summary.passes.reserved, refundPending: summary.passes.refundPending, forfeitable: summary.passes.forfeitable, originalValueMinor: summary.passes.originalValueMinor },
+    const snapshot = { passes: { available: summary.passes.available, reserved: summary.passes.reserved, refundPending: summary.passes.refundPending, forfeitable, originalValueMinor: summary.passes.originalValueMinor },
       refundsOpen: summary.refunds.open, membership: summary.membership ? { plan: summary.membership.plan, state: summary.membership.state, arrears: summary.membership.arrears } : null,
       scheduledCards: summary.scheduledCards, publishedCards: summary.publishedCards, personalMedia: summary.personalMedia };
+    const reference = newReference();
     const [row] = await tx.$queryRaw<{ id: string }[]>`
       INSERT INTO "AccountDeletion" ("accountId","userId",reference,status,"requestKey","forfeitureAcknowledged",summary,"requestedAt","updatedAt")
-      VALUES (${acc.id}::uuid, ${input.user.id}::uuid, ${newReference()}, 'REQUESTED', ${input.requestKey}, ${input.acknowledgeForfeiture}, ${JSON.stringify(snapshot)}::jsonb, ${input.now}, ${input.now})
+      VALUES (${acc.id}::uuid, ${input.user.id}::uuid, ${reference}, 'REQUESTED', ${input.requestKey}, ${input.acknowledgeForfeiture}, ${JSON.stringify(snapshot)}::jsonb, ${input.now}, ${input.now})
       RETURNING id::text`;
     await tx.$executeRaw`UPDATE "AccountDeletion" SET status = 'IDENTITY_CONFIRMED', "identityConfirmedAt" = ${input.now}, "updatedAt" = ${input.now} WHERE id = ${row.id}::uuid`;
-    await tx.auditLog.create({ data: { action: "account.deletion_confirmed", actorId: input.user.id, meta: { forfeitable: summary.passes.forfeitable } } });
+    await restrict(tx, { id: row.id, accountId: acc.id, userId: input.user.id, status: "IDENTITY_CONFIRMED", resumeAt: null, reference }, input.now);
+    await tx.auditLog.create({ data: { action: "account.deletion_confirmed", actorId: input.user.id, meta: { forfeitable } } });
     return { id: row.id, fresh: true };
   }, { timeout: 15_000, maxWait: 15_000 });
   await advanceDeletion(created.id, input.now, deps);
@@ -174,8 +195,17 @@ export async function advanceDeletion(id: string, now: Date, deps: DeletionDeps 
       await db.$transaction(async (tx) => {
         const d = await lockDeletion(tx, id);
         if (d.status === "COMPLETED" || d.status === "RETRY_REQUIRED" || d.status === "REQUESTED") return;
-        await tx.$executeRaw`UPDATE "AccountDeletion" SET status = 'RETRY_REQUIRED', "resumeAt" = ${d.status}::"AccountDeletionStatus", attempts = attempts + 1,
-                               "lastError" = ${(e instanceof Error ? e.message : "error").replace(/[^\w .:-]/g, "").slice(0, 200)}, "updatedAt" = ${now} WHERE id = ${id}::uuid`;
+        const [row] = await tx.$queryRaw<{ attempts: number; escalatedAt: Date | null }[]>`SELECT attempts, "escalatedAt" FROM "AccountDeletion" WHERE id = ${id}::uuid`;
+        const attempts = Number(row.attempts) + 1;
+        const escalate = !row.escalatedAt && (attempts >= ESCALATE_AFTER_ATTEMPTS || e instanceof RegistryUnavailableError);
+        // The account stays restricted throughout; nothing is restored. Bounded exponential backoff; persistent failure → staff.
+        await tx.$executeRaw`UPDATE "AccountDeletion" SET status = 'RETRY_REQUIRED', "resumeAt" = ${d.status}::"AccountDeletionStatus", attempts = ${attempts},
+                               "lastError" = ${(e instanceof Error ? e.message : "error").replace(/[^\w .:-]/g, "").slice(0, 200)}, "updatedAt" = ${now},
+                               "nextAttemptAt" = ${new Date(now.getTime() + retryDelayMs(attempts))},
+                               "escalatedAt" = CASE WHEN ${escalate} THEN ${now} ELSE "escalatedAt" END,
+                               "escalationReason" = CASE WHEN ${escalate} THEN ${e instanceof RegistryUnavailableError ? "DELETION_REGISTRY_UNAVAILABLE" : "PERSISTENT_STEP_FAILURE"} ELSE "escalationReason" END
+                          WHERE id = ${id}::uuid`;
+        if (escalate) await tx.auditLog.create({ data: { action: "account.deletion_escalated", meta: { deletionId: id, attempts } } });
       });
       return "RETRY_REQUIRED";
     }
@@ -193,14 +223,19 @@ async function step(tx: Tx, d: DRow, now: Date, deps: DeletionDeps): Promise<Del
       return d.resumeAt!;
     case "REQUESTED":
       return "REQUESTED"; // identity not confirmed: nothing happens
-    case "IDENTITY_CONFIRMED":
+    case "IDENTITY_CONFIRMED": {
+      // Recorded OUTSIDE the database first (restore protection). No registry → this step fails and escalates; access stays revoked.
+      const registry = deps.registry === undefined ? configuredDeletionRegistry() : deps.registry;
+      if (!registry) throw new RegistryUnavailableError("not configured");
+      await registry.record({ userId: d.userId, accountId: d.accountId, reference: d.reference, stage: "CONFIRMED", at: now.toISOString() });
       await restrict(tx, d, now);
       await move(tx, d.id, "ACCOUNT_RESTRICTED", now, "restrictedAt");
       return "ACCOUNT_RESTRICTED";
+    }
     case "ACCOUNT_RESTRICTED": {
       const subs = await tx.$queryRaw<{ id: string; ref: string }[]>`
         SELECT id::text, "stripeSubscriptionId" AS ref FROM "BillingSubscription" WHERE "accountId" = ${d.accountId}::uuid AND "entitlementState" <> 'ENDED' AND NOT "cancelAtPeriodEnd"`;
-      for (const s of subs) await (deps.cancellation ?? simulatedCancellationAdapter).requestCancellation({ subscriptionId: s.id, stripeSubscriptionId: s.ref });
+      for (const s of subs) await (deps.cancellation ?? simulatedCancellationAdapter).requestCancellation({ subscriptionId: s.id, stripeSubscriptionId: s.ref, reason: "ACCOUNT_DELETION" });
       if (subs.length) await tx.auditLog.create({ data: { action: "account.deletion_cancellation_requested", meta: { subscriptions: subs.length } } });
       await move(tx, d.id, "BILLING_CANCELLATION_PENDING", now);
       return "BILLING_CANCELLATION_PENDING";
@@ -209,7 +244,24 @@ async function step(tx: Tx, d: DRow, now: Date, deps: DeletionDeps): Promise<Del
       // Completed only on VERIFIED provider facts: every subscription has ended or has its cancellation confirmed.
       const [open] = await tx.$queryRaw<{ n: bigint }[]>`
         SELECT COUNT(*) AS n FROM "BillingSubscription" WHERE "accountId" = ${d.accountId}::uuid AND "entitlementState" <> 'ENDED' AND NOT ("cancelAtPeriodEnd" AND "entitlementState" <> 'PENDING')`;
-      if (Number(open.n) > 0) return "WAIT";
+      if (Number(open.n) > 0) {
+        const [w] = await tx.$queryRaw<{ restrictedAt: Date; escalatedAt: Date | null }[]>`SELECT "restrictedAt", "escalatedAt" FROM "AccountDeletion" WHERE id = ${d.id}::uuid`;
+        const waited = now.getTime() - w.restrictedAt.getTime();
+        if (waited < BILLING_ESCALATE_AFTER_MS) return "WAIT";
+        if (!w.escalatedAt) {
+          await tx.$executeRaw`UPDATE "AccountDeletion" SET "escalatedAt" = ${now}, "escalationReason" = 'BILLING_CANCELLATION_UNCONFIRMED', "updatedAt" = ${now} WHERE id = ${d.id}::uuid`;
+          await tx.auditLog.create({ data: { action: "account.deletion_escalated", meta: { deletionId: d.id, reason: "billing cancellation unconfirmed" } } });
+        }
+        if (waited < BILLING_PROCEED_AFTER_MS) return "WAIT";
+        // Bounded wait over: personal data is not kept indefinitely. The cancellation stays an OPEN matter (never marked confirmed);
+        // a later verified fact resolves it, and any later payment is recorded for refund review (closed wallet).
+        const [u] = await tx.$queryRaw<{ email: string }[]>`SELECT email FROM "user" WHERE id = ${d.userId}::uuid`;
+        const pending = await tx.$queryRaw<{ id: string }[]>`
+          SELECT id::text FROM "BillingSubscription" WHERE "accountId" = ${d.accountId}::uuid AND "entitlementState" <> 'ENDED' AND NOT ("cancelAtPeriodEnd" AND "entitlementState" <> 'PENDING')`;
+        for (const p of pending) await openResolution(tx, { accountId: d.accountId, kind: "CANCELLATION_UNCONFIRMED", dedupeKey: `cancel_unconfirmed:${p.id}`, subscriptionId: p.id, contactEmail: u?.email ?? null, now });
+        await move(tx, d.id, "FINANCIAL_RESOLUTION_PENDING", now, "billingUnconfirmedAt");
+        return "FINANCIAL_RESOLUTION_PENDING";
+      }
       await move(tx, d.id, "FINANCIAL_RESOLUTION_PENDING", now, "billingConfirmedAt");
       return "FINANCIAL_RESOLUTION_PENDING";
     }
@@ -217,10 +269,15 @@ async function step(tx: Tx, d: DRow, now: Date, deps: DeletionDeps): Promise<Del
       await recordOpenMatters(tx, d, now);
       await move(tx, d.id, "DATA_REMOVAL_PENDING", now, "financialRecordedAt");
       return "DATA_REMOVAL_PENDING";
-    case "DATA_REMOVAL_PENDING":
+    case "DATA_REMOVAL_PENDING": {
+      const registry = deps.registry === undefined ? configuredDeletionRegistry() : deps.registry;
+      if (!registry) throw new RegistryUnavailableError("not configured");
+      await registry.record({ userId: d.userId, accountId: d.accountId, reference: d.reference, stage: "COMPLETED", at: now.toISOString() });
       await removePersonalData(tx, d.userId, now, deps.media ?? postgresMediaStore);
+      await tx.$executeRaw`UPDATE "AccountDeletion" SET "registeredAt" = ${now}, "nextAttemptAt" = NULL WHERE id = ${d.id}::uuid`;
       await move(tx, d.id, "COMPLETED", now, "dataRemovedAt");
       return "COMPLETED";
+    }
     case "COMPLETED":
       return "COMPLETED";
   }
@@ -228,10 +285,16 @@ async function step(tx: Tx, d: DRow, now: Date, deps: DeletionDeps): Promise<Del
 
 /** Close the wallet, revoke sessions, cancel undelivered schedules (releasing reservations), forfeit remaining passes. */
 async function restrict(tx: Tx, d: DRow, now: Date): Promise<void> {
-  await tx.$queryRaw`SELECT id FROM "CreditAccount" WHERE id = ${d.accountId}::uuid FOR UPDATE`;
+  await tx.$queryRaw`SELECT id FROM "CreditAccount" WHERE id = ${d.accountId}::uuid FOR NO KEY UPDATE`; // never blocks ledger FK checks (F6)
   await tx.$executeRaw`UPDATE "CreditAccount" SET "closedAt" = ${now} WHERE id = ${d.accountId}::uuid AND "closedAt" IS NULL`;
   await tx.session.deleteMany({ where: { userId: d.userId } });
   await cancelAllForOwner(tx, d.userId, now);
+  // Phase 3G: every other outstanding hold is released too (wallet rules: passes return, allowance credit only within its period), except
+  // a card the worker is publishing right now (it fails at publish on the closed wallet and releases its own credit).
+  const held = await tx.$queryRaw<{ id: string }[]>`
+    SELECT r.id::text FROM "CreditReservation" r WHERE r."accountId" = ${d.accountId}::uuid AND r.status = 'HELD'
+       AND NOT EXISTS (SELECT 1 FROM "ScheduledDelivery" x WHERE x."reservationId" = r.id AND x.status = 'PROCESSING') ORDER BY r.id`;
+  for (const h of held) await settleReservation(tx, d.accountId, h.id, "RELEASE", { now });
   const passes = await tx.$queryRaw<{ id: string }[]>`
     SELECT p.id::text FROM "PremiumPass" p WHERE p."accountId" = ${d.accountId}::uuid AND p.status = 'AVAILABLE'
        AND NOT EXISTS (SELECT 1 FROM "RefundRequest" r WHERE r."passId" = p.id AND r.status IN ('REQUESTED','UNDER_REVIEW','APPROVED','AWAITING_PROVIDER'))`;
@@ -261,7 +324,8 @@ export async function removePersonalData(tx: Tx, userId: string, now: Date, medi
   await tx.cardMedia.deleteMany({ where: { ownerId: userId } });
   await tx.recipient.deleteMany({ where: { ownerId: userId } });
   const [u] = await tx.$queryRaw<{ email: string }[]>`SELECT email FROM "user" WHERE id = ${userId}::uuid`;
-  if (u) await tx.verification.deleteMany({ where: { identifier: { contains: u.email } } });
+  // Exact identifiers only (F10): a substring match could remove another person's pending code.
+  if (u) await tx.verification.deleteMany({ where: { identifier: { in: [`sign-in-otp-${u.email}`, `email-verification-otp-${u.email}`, `forget-password-otp-${u.email}`, u.email] } } });
   await tx.session.deleteMany({ where: { userId } });
   await tx.account.deleteMany({ where: { userId } }); // sign-in methods (passwords / provider tokens)
   await tx.$executeRaw`DELETE FROM "user" WHERE id = ${userId}::uuid`; // cascades profile, settings, reminders, cancelled schedules
@@ -269,7 +333,9 @@ export async function removePersonalData(tx: Tx, userId: string, now: Date, medi
 
 /** Sweep: resumes every unfinished deletion (retries, waiting billing confirmations). */
 export async function resumeDeletions(now: Date, deps: DeletionDeps = {}): Promise<number> {
-  const open = await db.$queryRaw<{ id: string }[]>`SELECT id::text FROM "AccountDeletion" WHERE status NOT IN ('COMPLETED','REQUESTED') ORDER BY "updatedAt" LIMIT 100`;
+  const open = await db.$queryRaw<{ id: string }[]>`
+    SELECT id::text FROM "AccountDeletion" WHERE status NOT IN ('COMPLETED','REQUESTED') AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" <= ${now})
+     ORDER BY "updatedAt" LIMIT 100`;
   for (const d of open) await advanceDeletion(d.id, now, deps);
   return open.length;
 }
@@ -296,4 +362,40 @@ export async function reapplyDeletionsAfterRestore(now: Date, deps: DeletionDeps
     }, { timeout: 30_000, maxWait: 30_000 });
   }
   return back.length;
+}
+
+/**
+ * Restore procedure (Phase 3G). Run with MAWICA_RESTORE_LOCK=1 (no sessions, no dispatch) right after restoring ANY database snapshot.
+ * The independent registry is the source of truth: every deletion it records is reapplied to the restored database (wallet closed,
+ * sessions revoked, schedules cancelled, personal data removed, the deletion marker recreated). Financial records are kept.
+ * Fails safe: if the registry cannot be read, it throws and changes nothing, so the lock stays on and customer access stays closed.
+ * Returns the subscriptions that must be reconciled with the provider before billing resumes.
+ */
+export async function reapplyDeletionsFromRegistry(registry: DeletionRegistry, now: Date, deps: DeletionDeps = {}): Promise<{ reapplied: number; subscriptionsToReconcile: string[] }> {
+  const entries = await registry.entries(); // throws RegistryUnavailableError → nothing changed
+  let reapplied = 0;
+  const toReconcile: string[] = [];
+  for (const e of entries) {
+    await db.$transaction(async (tx) => {
+      const [w] = await tx.$queryRaw<{ closedAt: Date | null }[]>`SELECT "closedAt" FROM "CreditAccount" WHERE id = ${e.accountId}::uuid FOR UPDATE`;
+      const [u] = await tx.$queryRaw<{ id: string }[]>`SELECT id::text FROM "user" WHERE id = ${e.userId}::uuid`;
+      if (!w) return; // the wallet predates nothing we know of: nothing to reapply
+      const [marker] = await tx.$queryRaw<{ n: bigint }[]>`SELECT COUNT(*) AS n FROM "AccountDeletion" WHERE "accountId" = ${e.accountId}::uuid AND status <> 'REQUESTED'`;
+      if (w.closedAt && !u && Number(marker.n) > 0) return; // already consistent
+      await tx.$executeRaw`UPDATE "CreditAccount" SET "closedAt" = ${now} WHERE id = ${e.accountId}::uuid AND "closedAt" IS NULL`;
+      await tx.session.deleteMany({ where: { userId: e.userId } });
+      await cancelAllForOwner(tx, e.userId, now);
+      if (u) await removePersonalData(tx, e.userId, now, deps.media ?? postgresMediaStore);
+      if (Number(marker.n) === 0) {
+        await tx.$executeRaw`
+          INSERT INTO "AccountDeletion" ("accountId","userId",reference,status,"requestKey","forfeitureAcknowledged",summary,"requestedAt","identityConfirmedAt","restrictedAt","dataRemovedAt","completedAt","registeredAt","updatedAt")
+          VALUES (${e.accountId}::uuid, ${e.userId}::uuid, ${e.reference}, 'COMPLETED', ${`restore_${e.reference}`}, true, '{"reapplied":true}'::jsonb, ${new Date(e.at)}, ${new Date(e.at)}, ${now}, ${now}, ${now}, ${now}, ${now})`; // no ON CONFLICT: an unexpected clash stops the restore (fail-safe)
+      }
+      const subs = await tx.$queryRaw<{ id: string }[]>`SELECT id::text FROM "BillingSubscription" WHERE "accountId" = ${e.accountId}::uuid AND "entitlementState" <> 'ENDED'`;
+      toReconcile.push(...subs.map((x) => x.id));
+      await tx.auditLog.create({ data: { action: "account.deletion_reapplied", meta: { reference: e.reference } } });
+      reapplied++;
+    }, { timeout: 30_000, maxWait: 30_000 });
+  }
+  return { reapplied, subscriptionsToReconcile: toReconcile };
 }

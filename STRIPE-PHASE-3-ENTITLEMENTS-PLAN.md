@@ -8,7 +8,7 @@
 | Authorised | Phase 3 **local** entitlement development and isolated local testing. **E1 is the only Stripe gate. E2 is NOT authorised.** |
 | Not authorised | Stripe products, prices, Checkout Sessions, subscriptions, payments, refunds, Dashboard changes, new write keys, live handlers wired to grants, purchasing, promo codes, trials, Azure, staging/production DBs, admin merges, unrelated fixes, commits/pushes without approval |
 | Sequencing | 3A → 3B → 3C → 3D → 3E → 3F → 3G, **one approved subphase at a time**. |
-| Progress | **3A committed** `ce9d4fd`. **3B committed** `926cf7f`. **3C committed** `3abe064`. **3D committed** `94d45e9`. **3E committed** `e2dd0eb`. **3F implemented and validated locally, not committed** (`STRIPE-PHASE-3F-REFUNDS-ACCOUNT-DELETION-REPORT.md`). 3G not started. |
+| Progress | **3A committed** `ce9d4fd`. **3B committed** `926cf7f`. **3C committed** `3abe064`. **3D committed** `94d45e9`. **3E committed** `e2dd0eb`. **3F committed** `94529ac`. **3G (integration, security validation, E2 preparation) implemented and validated locally, not committed** (`STRIPE-PHASE-3G-INTEGRATION-SECURITY-REPORT.md`, `STRIPE-E2-SANDBOX-IMPLEMENTATION-PLAN.md`, `MAWICA-BILLING-OPERATIONAL-RUNBOOK.md`). Phase 3 complete pending approval. |
 
 ---
 
@@ -110,7 +110,7 @@ stateDiagram-v2
   FREE --> DELETION_PENDING: deletion requested
   ACTIVE --> DELETION_PENDING: deletion requested (billing cancellation pending)
   DELETION_PENDING --> DELETION_PENDING: billing cancellation failed → retry
-  DELETION_PENDING --> DELETED: billing confirmed, deliveries cancelled, obligations reconciled, data anonymised
+  DELETION_PENDING --> DELETED: billing confirmed, deliveries cancelled, obligations reconciled, personal data removed (financial records pseudonymised)
 ```
 One representation: `BillingSubscription.entitlementState` is the authority for paid state, and the membership shown to the customer is derived by the 3B resolver. No duplicate flags.
 
@@ -169,3 +169,10 @@ stateDiagram-v2
 - **Every checkpoint:** full suite (648 baseline + new), TypeScript, ESLint, Prisma validate, migrate diff, migration dry run, production build, secret and bundle scan, admin-migration both-order check.
 - **Concurrency:** Promise.all with 20–50 parallel operations against the real database, plus `reconcile()` / `reconcilePasses()` zero drift.
 - **Golden tests:** six launch cards free, Lumi's Wish premium, welcome gift unchanged, gates off, no UI imports of billing code.
+
+## 10. Phase 3G operational decisions (owner-approved, 2 Dec 2026)
+| # | Decision | Status |
+|---|---|---|
+| OPS-1 | Interrupted deletion: durable, resumable steps; bounded exponential backoff (5 min × 2ⁿ, cap 6 h); escalation after 6 attempts or immediately when the deletion registry is unavailable; the account stays restricted; access is never restored automatically | **[APPROVED]**; implemented in 3G |
+| OPS-2 | Unconfirmed provider cancellation: stays pending, escalates after 7 days, personal data removed after 30 days while the cancellation stays an OPEN matter (never marked confirmed); later payments recorded for refund; refund rights preserved | **[APPROVED]**; implemented in 3G (thresholds configurable, documented in the runbook) |
+| OPS-3 | Backup restoration: an independent deletion registry outside the database; restore lock (`MAWICA_RESTORE_LOCK`) blocks sessions, sign-in and dispatch; deletions reapplied from the registry before access reopens; fail-safe when the registry is unavailable | **[APPROVED]**; implemented locally (file registry); **production registry infrastructure is a release blocker** |

@@ -1,5 +1,6 @@
 import "server-only";
 import { db } from "@/lib/db";
+import type { Prisma } from "@/generated/prisma/client";
 import { reconcile as reconcileLedger } from "@/modules/wallet/engine";
 
 export type Anomaly = { kind: string; deliveryId?: string; detail?: string };
@@ -10,8 +11,8 @@ export type Anomaly = { kind: string; deliveryId?: string; detail?: string };
  * a replaced Unlimited usage record is released; no finished delivery still holds credit; no balance drifts.
  * (Expired leases are reported separately because they are expected after a crash until recovery runs.)
  */
-export async function findAnomalies(now = new Date()): Promise<{ anomalies: Anomaly[]; expiredLeases: string[] }> {
-  const rows = await db.$queryRaw<{ kind: string; id: string }[]>`
+export async function findAnomalies(now = new Date(), reader: Pick<typeof db, "$queryRaw" | "$transaction"> | Prisma.TransactionClient = db): Promise<{ anomalies: Anomaly[]; expiredLeases: string[] }> {
+  const rows = await reader.$queryRaw<{ kind: string; id: string }[]>`
     SELECT 'PUBLISHED_NOT_LIVE_OR_COMMITTED' AS kind, d.id::text AS id FROM "ScheduledDelivery" d JOIN "Card" c ON c.id = d."cardId" JOIN "CreditReservation" r ON r.id = d."reservationId"
      WHERE d.status = 'PUBLISHED' AND (c.status <> 'PUBLISHED' OR r.status <> 'COMMITTED')
     UNION ALL
@@ -33,8 +34,8 @@ export async function findAnomalies(now = new Date()): Promise<{ anomalies: Anom
     UNION ALL
     SELECT 'MULTIPLE_OPEN_ATTEMPTS', a."deliveryId"::text FROM "DeliveryAttempt" a WHERE a.status = 'STARTED' GROUP BY a."deliveryId" HAVING count(*) > 1`;
   const anomalies: Anomaly[] = rows.map((r) => ({ kind: r.kind, deliveryId: r.id }));
-  const drift = await db.$transaction((tx) => reconcileLedger(tx));
+  const drift = "$transaction" in reader ? await (reader as typeof db).$transaction((tx) => reconcileLedger(tx)) : await reconcileLedger(reader as Prisma.TransactionClient);
   for (const d of drift) anomalies.push({ kind: "LEDGER_DRIFT", detail: `${d.remaining} vs ${d.ledgerSum}` });
-  const expired = await db.$queryRaw<{ id: string }[]>`SELECT id::text FROM "ScheduledDelivery" WHERE status = 'PROCESSING' AND "leaseExpiresAt" < ${now}`;
+  const expired = await reader.$queryRaw<{ id: string }[]>`SELECT id::text FROM "ScheduledDelivery" WHERE status = 'PROCESSING' AND "leaseExpiresAt" < ${now}`;
   return { anomalies, expiredLeases: expired.map((e) => e.id) };
 }

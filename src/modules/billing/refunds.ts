@@ -127,7 +127,12 @@ export async function openExceptionalRefund(input: {
   if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) throw new RefundRejectedError("AMOUNT", "Refund amounts are positive integer minor units");
   return db.$transaction(async (tx) => {
     const [existing] = await tx.$queryRawUnsafe<Row[]>(`SELECT ${COLS} FROM "RefundRequest" WHERE "accountId" = $1::uuid AND "requestKey" = $2`, input.accountId, input.requestKey);
-    if (existing) return view(existing);
+    if (existing) {
+      // Phase 3G (F9): a reused key must describe the SAME refund, otherwise the new request would be silently dropped.
+      const target = input.target.kind === "PASS" ? existing.passId === input.target.passId : existing.paymentId === input.target.paymentId;
+      if (!target || existing.basis !== input.basis || existing.amountMinor !== input.amountMinor) throw new RefundRejectedError("KEY_REUSED", "Request key reused for a different refund");
+      return view(existing);
+    }
     let row: Row;
     const common = [input.accountId, input.requestKey, input.amountMinor, input.actor.id.slice(0, 80), input.reason.slice(0, 300), input.now] as const;
     if (input.target.kind === "PASS") {
@@ -189,6 +194,14 @@ export async function approveRefund(input: { refundId: string; actor: RefundActo
       } else throw new RefundRejectedError(p.status === "REDEEMED" ? "INELIGIBLE" : "STATE", p.status === "REDEEMED" ? "A used pass needs a staff statutory review" : `The pass is ${p.status}`);
     } else if (r.subject === "SUBSCRIPTION_PAYMENT") {
       decision = input.entitlementDecision ?? "KEEP_COVERAGE";
+      if (decision === "END_COVERAGE_NOW") {
+        // Phase 3G (F3): only the payment for the CURRENT paid coverage can end it; refunding an older invoice never ends newer coverage.
+        const [c] = await tx.$queryRaw<{ coverageTo: Date | null; paidThrough: Date | null }[]>`
+          SELECT r."coverageTo", s."paidThrough" FROM "RefundRequest" r JOIN "BillingSubscription" s ON s.id = r."subscriptionId" WHERE r.id = ${r.id}::uuid`;
+        if (!c?.coverageTo || !c.paidThrough || c.coverageTo < c.paidThrough) {
+          throw new RefundRejectedError("STATE", "This payment does not cover the current membership period, so it cannot end the membership. Keep coverage, or refund the current period's payment.");
+        }
+      }
     } else decision = "NO_CHANGE";
     await transition(tx, r, "APPROVED", input.actor, input.now, { decision: true, reason: input.reason ?? "voluntary 14-day refund of an unused pass", evidenceRef: input.evidenceRef, entitlementDecision: decision });
     return view(r);
@@ -265,9 +278,18 @@ export async function applyRefundOutcome(f: RefundOutcomeFact, now: Date): Promi
         const [p] = await tx.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "PremiumPass" WHERE id = ${r.passId}::uuid`;
         if (p.status === "REFUND_PENDING") await completePassRefund(tx, { accountId: r.accountId, passId: r.passId!, now, actor: passActor(system), refundRef: r.id });
         else await recordUsedPassStatutoryRefund(tx, { accountId: r.accountId, passId: r.passId!, actor: passActor(system), refundRef: r.id, reason: `statutory refund ${r.basis}` });
+        // Phase 3G (F1): mirror the money onto the order's payment record when one exists (the same mirror payment refunds use).
+        await tx.$executeRaw`
+          UPDATE "BillingPayment" SET "amountRefunded" = "amountRefunded" + ${r.amountMinor}, "updatedAt" = now()
+           WHERE id = (SELECT id FROM "BillingPayment" WHERE "orderId" = ${r.orderId}::uuid AND amount - "amountRefunded" >= ${r.amountMinor} ORDER BY "createdAt", id LIMIT 1)`;
       } else {
         await tx.$executeRaw`UPDATE "BillingPayment" SET "amountRefunded" = "amountRefunded" + ${r.amountMinor}, "updatedAt" = now() WHERE id = ${r.paymentId}::uuid`;
-        if (r.subject === "SUBSCRIPTION_PAYMENT" && r.entitlementDecision === "END_COVERAGE_NOW") await endSubscriptionForRefund(tx, r.subscriptionId!, r.id, f.occurredAt, now);
+        if (r.subject === "SUBSCRIPTION_PAYMENT" && r.entitlementDecision === "END_COVERAGE_NOW") {
+          const [c] = await tx.$queryRaw<{ coverageTo: Date | null; paidThrough: Date | null }[]>`
+            SELECT r."coverageTo", s."paidThrough" FROM "RefundRequest" r JOIN "BillingSubscription" s ON s.id = r."subscriptionId" WHERE r.id = ${r.id}::uuid`;
+          if (c?.coverageTo && c.paidThrough && c.coverageTo >= c.paidThrough) await endSubscriptionForRefund(tx, r.subscriptionId!, r.id, f.occurredAt, now);
+          else await tx.$executeRaw`INSERT INTO "RefundEvent" ("refundId","fromStatus","toStatus","actorType","actorId",reason,"occurredAt") VALUES (${r.id}::uuid, 'REFUNDED', 'REFUNDED', 'SYSTEM', 'refund-provider', 'coverage kept: newer paid coverage exists since approval', ${now})`;
+        }
       }
       await resolveResolutionsForRefund(tx, r.id, now, "refund completed");
       return { outcome: "APPLIED" as const, status: r.status };
@@ -324,6 +346,10 @@ export async function reconcileRefunds(tx: Tx, now: Date, accountId?: string): P
     SELECT MIN(r.id::text), 'PAYMENT_REFUNDED_MISMATCH' FROM "RefundRequest" r JOIN "BillingPayment" p ON p.id = r."paymentId"
      WHERE (${acc}::uuid IS NULL OR r."accountId" = ${acc}::uuid)
      GROUP BY p.id, p."amountRefunded" HAVING p."amountRefunded" < COALESCE(SUM(r."amountMinor") FILTER (WHERE r.status = 'REFUNDED'), 0)
+    UNION ALL
+    SELECT MIN(r.id::text), 'OVER_ORIGINAL_PAYMENT' FROM "RefundRequest" r JOIN "BillingPayment" p ON p.id = r."paymentId" OR p."orderId" = r."orderId"
+     WHERE (${acc}::uuid IS NULL OR r."accountId" = ${acc}::uuid) AND r.status::text NOT IN ('REJECTED','CANCELLED','FAILED') AND p."orderId" IS NOT NULL
+     GROUP BY p."orderId" HAVING SUM(r."amountMinor") > (SELECT SUM(x.amount) FROM "BillingPayment" x WHERE x."orderId" = p."orderId")
     UNION ALL
     SELECT r.id::text, 'STALE_AWAITING_PROVIDER' FROM "RefundRequest" r
      WHERE (${acc}::uuid IS NULL OR r."accountId" = ${acc}::uuid) AND r.status = 'AWAITING_PROVIDER' AND r."updatedAt" < ${new Date(now.getTime() - 7 * 86_400_000)}

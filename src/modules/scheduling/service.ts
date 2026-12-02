@@ -7,7 +7,7 @@ import { newSlug } from "@/modules/cards/slug";
 import { getTemplate, isAnyTemplateKey, templateTier } from "@/modules/templates/registry";
 import { recordAudit } from "@/modules/auth/audit";
 import { normalizeEmail } from "@/modules/auth/request";
-import { expireGrants, IdempotencyKeyReuseError, requestHash, reserveCredits, settleReservation, ensurePeriodGrants, type Tx } from "@/modules/wallet/engine";
+import { AccountClosedError, assertWalletOpen, expireGrants, IdempotencyKeyReuseError, requestHash, reserveCredits, settleReservation, ensurePeriodGrants, type Tx } from "@/modules/wallet/engine";
 import { ensureWallet } from "@/modules/wallet/wallet";
 import { scheduledDeliveryGate, type DeliveryGate } from "@/modules/billing/lifecycle-core";
 import { revalidateReservation } from "@/modules/delivery/entitlement";
@@ -210,13 +210,27 @@ export async function createSchedule(
 type Owner = { id: string; email: string; emailVerified: boolean };
 
 type LockedRow = { id: string; status: string; version: number; reservationId: string; cardId: string; accountId: string };
-async function lockOwned(tx: Tx, ownerId: string, id: string): Promise<LockedRow> {
+async function lockOwned(tx: Tx, ownerId: string, id: string, opts: { nowait?: boolean } = {}): Promise<LockedRow> {
   if (!UUID_RE.test(id)) throw new ScheduleNotFoundError("schedule");
-  const rows = await tx.$queryRaw<LockedRow[]>`
-    SELECT d.id::text, d.status::text AS status, d.version, d."reservationId"::text AS "reservationId", d."cardId"::text AS "cardId", r."accountId"::text AS "accountId"
-      FROM "ScheduledDelivery" d JOIN "CreditReservation" r ON r.id = d."reservationId" JOIN "CreditAccount" a ON a.id = r."accountId"
-     WHERE d.id = ${id}::uuid AND d."ownerId" = ${ownerId}::uuid AND a."userId" = ${ownerId}::uuid
-       FOR UPDATE OF d`;
+  let rows: LockedRow[];
+  try {
+    rows = opts.nowait
+      ? await tx.$queryRaw<LockedRow[]>`
+          SELECT d.id::text, d.status::text AS status, d.version, d."reservationId"::text AS "reservationId", d."cardId"::text AS "cardId", r."accountId"::text AS "accountId"
+            FROM "ScheduledDelivery" d JOIN "CreditReservation" r ON r.id = d."reservationId" JOIN "CreditAccount" a ON a.id = r."accountId"
+           WHERE d.id = ${id}::uuid AND d."ownerId" = ${ownerId}::uuid AND a."userId" = ${ownerId}::uuid
+             FOR UPDATE OF d NOWAIT`
+      : await tx.$queryRaw<LockedRow[]>`
+          SELECT d.id::text, d.status::text AS status, d.version, d."reservationId"::text AS "reservationId", d."cardId"::text AS "cardId", r."accountId"::text AS "accountId"
+            FROM "ScheduledDelivery" d JOIN "CreditReservation" r ON r.id = d."reservationId" JOIN "CreditAccount" a ON a.id = r."accountId"
+           WHERE d.id = ${id}::uuid AND d."ownerId" = ${ownerId}::uuid AND a."userId" = ${ownerId}::uuid
+             FOR UPDATE OF d`;
+  } catch (e) {
+    // NOWAIT (Phase 3G): the caller already holds the wallet row; waiting here for the delivery worker (which locks this row, then the
+    // wallet) could deadlock. The worker is processing this card right now: report it instead of waiting.
+    if (opts.nowait && /55P03|could not obtain lock/i.test(String((e as Error).message ?? e))) throw new ScheduleConflictError("NOT_EDITABLE", "This card is being processed right now. Please try again in a moment.");
+    throw e;
+  }
   if (!rows[0]) throw new ScheduleNotFoundError("schedule"); // not yours and not existing look identical
   return rows[0];
 }
@@ -245,8 +259,8 @@ export async function cancelSchedule(user: Owner, id: string, now = new Date()):
 /** Change the delivery time of a SCHEDULED card. The same reservation is kept: no second deduction. `version` guards against races. */
 export async function rescheduleSchedule(user: Owner, id: string, input: RescheduleInput, now = new Date()): Promise<{ schedule: ScheduleDto; changed: boolean }> {
   const out = await db.$transaction(async (tx) => {
-    const gate = await gateAndSync(tx, user.id, now); // subscription row first, then schedule rows (same lock order as the lifecycle)
-    const l = await lockOwned(tx, user.id, id);
+    const gate = await gateAndSync(tx, user.id, now); // subscription → wallet → schedule rows (same lock order as the lifecycle)
+    const l = await lockOwned(tx, user.id, id, { nowait: true });
     if (!EDITABLE.includes(l.status)) throw new ScheduleConflictError("NOT_EDITABLE", l.status === "CANCELLED" ? "This schedule was cancelled." : "This card is already being delivered or has been delivered.", { status: l.status });
     if (l.version !== input.version) throw new ScheduleConflictError("STALE_VERSION", "This schedule changed in another tab or device. Please refresh and try again.", { currentVersion: l.version });
     const { months } = await horizonMonths(tx, user, now);
@@ -298,7 +312,15 @@ async function accountGate(ownerId: string, now: Date): Promise<DeliveryGate | n
 /** Locks the account's subscription (FOR SHARE) and mirrors its gate onto the schedules first, so the row read next is current. */
 async function gateAndSync(tx: Tx, ownerId: string, now: Date): Promise<DeliveryGate | undefined> {
   const acc = await tx.creditAccount.findUnique({ where: { userId: ownerId }, select: { id: true } });
-  return acc ? (await syncScheduleHolds(tx, acc.id, now, { lock: true })).gate : undefined;
+  if (!acc) return undefined;
+  // Lock order everywhere (Phase 3G, F6): subscription → wallet → schedule rows. The wallet is taken here, before any schedule row, so a
+  // concurrent account deletion (wallet → schedules) can never deadlock with a confirmation; a closed wallet is refused outright.
+  await scheduledDeliveryGate(tx, acc.id, now, { lock: true });
+  try { await assertWalletOpen(tx, acc.id); } catch (e) {
+    if (e instanceof AccountClosedError) throw new ScheduleNotFoundError("schedule");
+    throw e;
+  }
+  return (await syncScheduleHolds(tx, acc.id, now, { lock: true })).gate;
 }
 
 async function confirmable(tx: Tx, gate: DeliveryGate | undefined, l: LockedRow, now: Date): Promise<void> {
@@ -322,7 +344,7 @@ async function confirmable(tx: Tx, gate: DeliveryGate | undefined, l: LockedRow,
 export async function confirmHeldSchedule(user: Owner, id: string, input: { version: number }, now = new Date()): Promise<{ schedule: ScheduleDto; changed: boolean }> {
   const out = await db.$transaction(async (tx) => {
     const gate = await gateAndSync(tx, user.id, now);
-    const l = await lockOwned(tx, user.id, id);
+    const l = await lockOwned(tx, user.id, id, { nowait: true });
     if (l.status === "SCHEDULED" || l.status === "PROCESSING" || l.status === "PUBLISHED") {
       return { schedule: toDto(await tx.scheduledDelivery.findUniqueOrThrow({ where: { id: l.id }, include }), gate), changed: false }; // already confirmed (idempotent)
     }

@@ -16,6 +16,8 @@ import { cutoffFor, FINANCIAL_PURGE_ENABLED, RETENTION_POLICY, type RetentionCat
 export type CleanupActor = { type: "STAFF" | "SYSTEM"; id: string };
 export type CleanupPlan = { runId: string; category: RetentionCategory; cutoff: Date; candidateIds: string[]; excluded: number; planHash: string };
 export const MAX_ROWS_PER_RUN = 500;
+/** A dry run must be executed within a day; older plans are stale and must be planned again. */
+export const PLAN_MAX_AGE_MS = 24 * 3_600_000;
 
 const hashOf = (category: string, cutoff: Date, ids: string[]) => createHash("sha256").update(`${category}|${cutoff.toISOString()}|${[...ids].sort().join(",")}`).digest("hex");
 
@@ -82,7 +84,17 @@ export async function executeRetentionCleanup(input: { plan: CleanupPlan; confir
   };
   if (rule.financial && !FINANCIAL_PURGE_ENABLED) return refuse("REFUSED_FINANCIAL_PURGE_DISABLED", "financial purging is disabled in code");
   if (rule.executable !== "CLEANUP_SERVICE") return refuse("REFUSED_NOT_EXECUTABLE", rule.executable);
-  if (input.confirmPlanHash !== plan.planHash || hashOf(plan.category, plan.cutoff, plan.candidateIds) !== plan.planHash) return refuse("REFUSED_PLAN_MISMATCH", "plan hash mismatch");
+  // Phase 3G (F5): execution is bound to the STORED dry run, not to whatever plan object the caller passes: the run must exist, be a
+  // recent DRY_RUN of this category, its cutoff must be the server-derived one at planning time, and the ids must hash to its hash.
+  const [run] = await db.$queryRaw<{ mode: string; category: string; cutoff: Date; planHash: string; candidates: number; startedAt: Date }[]>`
+    SELECT mode, category, cutoff, "planHash", candidates, "startedAt" FROM "RetentionRun" WHERE id = ${plan.runId}::uuid`;
+  const derived = run ? cutoffFor(plan.category, run.startedAt) : null;
+  if (!run || run.mode !== "DRY_RUN" || run.category !== plan.category || !derived || run.cutoff.getTime() !== derived.getTime()
+      || input.now.getTime() - run.startedAt.getTime() > PLAN_MAX_AGE_MS || run.candidates !== plan.candidateIds.length
+      || input.confirmPlanHash !== run.planHash || hashOf(plan.category, run.cutoff, plan.candidateIds) !== run.planHash) {
+    return refuse("REFUSED_PLAN_MISMATCH", "plan does not match an approved recent dry run");
+  }
+  plan.cutoff = run.cutoff;
   if (plan.candidateIds.length > (input.maxRows ?? MAX_ROWS_PER_RUN)) return refuse("REFUSED_TOO_MANY", `more than ${input.maxRows ?? MAX_ROWS_PER_RUN} rows`);
   const ids = plan.candidateIds;
   const deleted = await db.$transaction(async (tx) => {

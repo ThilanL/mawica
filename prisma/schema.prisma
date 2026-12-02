@@ -287,7 +287,8 @@ model PlanEntitlement {
 
 model CreditAccount {
   id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  /// SetNull: deleting a user keeps the ledger (anonymised); the welcome tombstone is what stops a second gift.
+  /// SetNull: deleting a user keeps the ledger, pseudonymised (linked only to this opaque wallet id; still personal information while
+  /// re-identifiable through payment records); the welcome tombstone is what stops a second gift.
   userId       String?             @unique @db.Uuid
   user         User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
   planKey      String              @default("free") @db.VarChar(40)
@@ -626,7 +627,7 @@ model BillingCustomer {
   id                String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   accountId         String                @db.Uuid
   account           CreditAccount         @relation(fields: [accountId], references: [id], onDelete: Restrict)
-  /// SetNull: deleting a user keeps finance records (anonymised), like the wallet itself.
+  /// SetNull: deleting a user keeps finance records pseudonymised (opaque wallet id only, never described as anonymous), like the wallet itself.
   userId            String?               @db.Uuid
   user              User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
   stripeCustomerRef String                @unique @db.VarChar(255)
@@ -1169,6 +1170,13 @@ model AccountDeletion {
   completedAt            DateTime?             @db.Timestamptz(3)
   attempts               Int                   @default(0)
   lastError              String?               @db.VarChar(200)
+  /// Phase 3G: bounded exponential backoff for retries, escalation to staff, and the independent deletion-registry record.
+  nextAttemptAt          DateTime?             @db.Timestamptz(3)
+  escalatedAt            DateTime?             @db.Timestamptz(3)
+  escalationReason       String?               @db.VarChar(60)
+  /// Set when billing cancellation was never confirmed and personal data was removed anyway (bounded wait); never means "confirmed".
+  billingUnconfirmedAt   DateTime?             @db.Timestamptz(3)
+  registeredAt           DateTime?             @db.Timestamptz(3)
   updatedAt              DateTime              @default(now()) @db.Timestamptz(3)
   resolutions            FinancialResolution[]
 
@@ -1182,6 +1190,10 @@ enum FinancialResolutionKind {
   REFUND_FAILED_AFTER_CLOSURE
   PAYMENT_AFTER_CLOSURE
   ARREARS_AT_CLOSURE
+  /// Phase 3G: money received for a subscription that had already ended (e.g. after a refund that ended coverage).
+  PAYMENT_AFTER_SUBSCRIPTION_END
+  /// Phase 3G: a deletion proceeded with data removal while the provider had not yet confirmed the cancellation.
+  CANCELLATION_UNCONFIRMED
 }
 
 /// Account-independent record of a financial matter left open by an account deletion (or arising after it). Contact email is held

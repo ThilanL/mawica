@@ -2,7 +2,8 @@ import "server-only";
 import { db } from "@/lib/db";
 import { audit, endGraceCarryOver, intent, isDate, lifecycleStateOf, lockSubscription, reallocate, setState, type LifecycleState, type SubRow, type Tx } from "./lifecycle-core";
 import { syncScheduleHolds } from "@/modules/delivery/holds";
-import { openResolution } from "@/modules/account/resolutions";
+import { openResolution, resolveCancellationUnconfirmed } from "@/modules/account/resolutions";
+import { simulatedCancellationAdapter, type CancellationAdapter } from "./provider-adapters";
 import { applyScheduledAtRenewal, failChange, onCancellationRevoked, onCancellationScheduled, onSubscriptionEnded, reconcileChanges, recordActivation, settleChange } from "./switching";
 
 export { lifecycleStateOf, type LifecycleState } from "./lifecycle-core";
@@ -103,7 +104,12 @@ export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Pr
 
     switch (fact.kind) {
       case "PAYMENT_SUCCEEDED": {
-        if (s.state === "ENDED") return stale("subscription has ended");
+        if (s.state === "ENDED") {
+          // Phase 3G (F3): money for a subscription that already ended (e.g. coverage ended by a refund before the provider stopped
+          // billing) never restores benefits; it is recorded for refund review instead of being silently dropped.
+          await openResolution(tx, { accountId: s.accountId, kind: "PAYMENT_AFTER_SUBSCRIPTION_END", dedupeKey: `after_end:${fact.factId}`, subscriptionId: s.id, invoiceRef: fact.invoiceRef, now });
+          return stale("subscription has ended: payment recorded for review");
+        }
         const alreadyCovered = s.paidThrough !== null && fact.coveredTo <= s.paidThrough;
         if (s.state === "PENDING") {
           if (fact.coveredTo <= now) return stale("activation coverage already over");
@@ -185,6 +191,7 @@ export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Pr
         kinds.push(fact.kind);
         await audit(tx, s, { kind: fact.kind, dedupeKey: `fact:${fact.factId}`, from, to: from, occurredAt: fact.occurredAt });
         if (scheduled) await intent(tx, s.accountId, "CANCELLATION_SCHEDULED", `cancel_scheduled:${s.id}:${s.paidThrough?.toISOString() ?? "pending"}`, s.id);
+        if (scheduled) await resolveCancellationUnconfirmed(tx, s.id, now); // Phase 3G: a verified cancellation resolves the open matter
         if (scheduled) await onCancellationScheduled(tx, s, fact.occurredAt);
         else await onCancellationRevoked(tx, s, fact.occurredAt);
         break;
@@ -213,6 +220,7 @@ export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Pr
         await audit(tx, s, { kind: "ENDED", dedupeKey: `fact:${fact.factId}`, from, to: "ENDED", occurredAt: fact.occurredAt, detail: fact.reason });
         if (from !== "PENDING") await intent(tx, s.accountId, "MEMBERSHIP_EXPIRED", `expired:${s.id}`, s.id);
         await onSubscriptionEnded(tx, s, fact.occurredAt, fact.reason);
+        await resolveCancellationUnconfirmed(tx, s.id, now);
         break;
       }
       case "CHANGE_SETTLED": {
@@ -364,9 +372,13 @@ export async function reconcileLifecycle(tx: Tx, now: Date, accountId?: string):
  * ends now (endedReason REFUNDED): the customer is on Free from this instant. Allowance already used is never clawed back; purchased
  * passes are never touched. Runs inside the refund-settlement transaction. Idempotent (an ended subscription is left as it is).
  */
-export async function endSubscriptionForRefund(tx: Tx, subscriptionId: string, refundId: string, occurredAt: Date, now: Date): Promise<void> {
+export async function endSubscriptionForRefund(tx: Tx, subscriptionId: string, refundId: string, occurredAt: Date, now: Date, cancellation: CancellationAdapter = simulatedCancellationAdapter): Promise<void> {
   const s = await lockSubscription(tx, { id: subscriptionId });
   if (!s || s.state === "ENDED") return;
+  // Phase 3G (F3): ending coverage also stops future billing at the provider (simulated adapter; a request, never a confirmation).
+  const [ref] = await tx.$queryRaw<{ ref: string }[]>`SELECT "stripeSubscriptionId" AS ref FROM "BillingSubscription" WHERE id = ${subscriptionId}::uuid`;
+  await cancellation.requestCancellation({ subscriptionId, stripeSubscriptionId: ref.ref, reason: "REFUND_ENDED_COVERAGE" });
+  await tx.auditLog.create({ data: { action: "billing.cancellation_requested", meta: { subscriptionId, reason: "refund ended coverage" } } });
   const from = s.state;
   await setState(tx, s, { state: "ENDED", endedReason: "REFUNDED", endedAt: occurredAt, stripeStatus: "canceled", graceStartedAt: null, graceEndsAt: null, graceInvoiceId: null });
   await audit(tx, s, { kind: "ENDED", dedupeKey: `refund:${refundId}`, from, to: "ENDED", occurredAt, detail: "refund approved with END_COVERAGE_NOW" });

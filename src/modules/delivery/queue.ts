@@ -8,6 +8,7 @@ import { recordInApp } from "@/modules/notifications/inapp";
 import { hasAttemptsLeft, retryDelayMs, type DeliveryPolicy } from "./config";
 import { revalidateReservation } from "./entitlement";
 import { pauseForGate, syncDueHolds } from "./holds";
+import { restoreLockActive } from "@/modules/account/restore-lock";
 import { classify, DeliveryStateError, SimulatedCrash, StaleLeaseError, type FailureCategory } from "./errors";
 
 /**
@@ -50,6 +51,7 @@ const TXN = { timeout: 20_000, maxWait: 20_000 };
 
 // ----------------------------------------------------------------------------- claim
 export async function claimDue(workerId: string, now: Date, opts: { limit: number; leaseMs: number }): Promise<Claim[]> {
+  if (restoreLockActive()) return []; // Phase 3G: restored scheduled cards are never dispatched before deletions are reapplied
   const leaseExpires = new Date(now.getTime() + opts.leaseMs);
   const rows = await db.$queryRaw<{ deliveryId: string; leaseToken: string; attemptNo: number; dueAt: Date }[]>`
     WITH due AS (
@@ -294,6 +296,9 @@ export function newWorkerId(): string { return `w-${process.pid}-${randomUUID().
 
 export async function runOnce(ctx: Ctx & { workerId: string; signal?: AbortSignal }): Promise<CycleStats> {
   const t0 = performance.now();
+  if (restoreLockActive()) { // Phase 3G: nothing moves on a restored database until deletions are reapplied and the lock is cleared
+    return { holdsSynced: 0, paused: 0, needsEntitlement: 0, recovered: 0, recoveredPublished: 0, recoveredFailed: 0, claimed: 0, published: 0, replayed: 0, retried: 0, failedReleased: 0, failedReview: 0, stale: 0, errors: 0, released: 0, durationMs: 0 };
+  }
   const s: CycleStats = { holdsSynced: 0, paused: 0, needsEntitlement: 0, recovered: 0, recoveredPublished: 0, recoveredFailed: 0, claimed: 0, published: 0, replayed: 0, retried: 0, failedReleased: 0, failedReview: 0, stale: 0, errors: 0, released: 0, durationMs: 0 };
   const rec = await recoverExpired(ctx);
   s.recovered = rec.recovered; s.recoveredPublished = rec.published; s.recoveredFailed = rec.failed;
