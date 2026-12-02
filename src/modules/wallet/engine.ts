@@ -76,6 +76,11 @@ export async function reallocateAccount(tx: Tx, accountId: string, now: Date): P
   return ensurePeriodGrants(tx, account, now);
 }
 
+/** The wallet reference the engine needs, by account id (Phase 3E: used by delivery revalidation, which never reads the plan itself). */
+export async function accountRef(tx: Tx, accountId: string): Promise<AccountRef> {
+  return tx.creditAccount.findUniqueOrThrow({ where: { id: accountId }, select: { id: true, planKey: true, periodAnchor: true } });
+}
+
 export async function ensurePeriodGrants(tx: Tx, account: AccountRef, now: Date): Promise<PeriodInfo> {
   const alloc = await ensureAllowances(tx, account, now);
   if (alloc.membership.source === "SUBSCRIPTION") {

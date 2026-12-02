@@ -8,7 +8,7 @@
 | Authorised | Phase 3 **local** entitlement development and isolated local testing. **E1 is the only Stripe gate. E2 is NOT authorised.** |
 | Not authorised | Stripe products, prices, Checkout Sessions, subscriptions, payments, refunds, Dashboard changes, new write keys, live handlers wired to grants, purchasing, promo codes, trials, Azure, staging/production DBs, admin merges, unrelated fixes, commits/pushes without approval |
 | Sequencing | 3A → 3B → 3C → 3D → 3E → 3F → 3G, **one approved subphase at a time**. |
-| Progress | **3A committed** `ce9d4fd`. **3B committed** `926cf7f`. **3C committed** `3abe064`. **3D implemented and validated locally, not committed** (`STRIPE-PHASE-3D-SUBSCRIPTION-SWITCHING-REPORT.md`). 3E–3G not started. |
+| Progress | **3A committed** `ce9d4fd`. **3B committed** `926cf7f`. **3C committed** `3abe064`. **3D committed** `94d45e9`. **3E implemented and validated locally, not committed** (`STRIPE-PHASE-3E-SCHEDULED-DELIVERY-PROTECTION-REPORT.md`). 3F–3G not started. |
 
 ---
 
@@ -67,7 +67,7 @@ All items below are **[APPROVED]** by the owner on 27 Nov 2026 and extend `STRIP
 | 3B | `Plan` rows `corporate`, `unlimited` (non-purchasable); unlimited entitlement keys; `GrantSource` + `SUBSCRIPTION_PERIOD`, `ORG_ALLOCATION`; `CreditReservation.entitlement` (`ALLOWANCE` \| `PASS` \| `UNLIMITED`) if needed for Unlimited sends |
 | 3C | `BillingSubscription.entitlementState` gains `CANCEL_SCHEDULED` / `CANCELLED` mapping (or a single documented mapping onto existing values); `MembershipTransition` audit table (append-only) |
 | 3D | **As built:** new append-only-status table `SubscriptionChange` (durable change identity, settlement, anchor audit, carry), one-open-change partial unique index, CHECKs, transition trigger, and a narrow anchor-change exception in `billing_subscription_lifecycle_guard` (migration `20261128180000_subscription_switching`) |
-| 3E | `ScheduleStatus` + `PAUSED`; `pausedAt`, `pauseReason`; `requiresConfirmation` for overdue items; notification outbox rows (not sent) |
+| 3E | **As built:** `ScheduleStatus` + `PAUSED`, `AWAITING_CONFIRMATION`; hold/history columns on `ScheduledDelivery` (`holdReason`, `pausedAt`, `lastPauseReason`, `holdRef`, `resumedAt`, `confirmedAt`, `originalDeliverAtUtc`, `supersededReservationId`); `NotificationIntent.reason` + `acknowledgedAt` and four in-app kinds; replaced schedule and reservation guards with declared exceptions (migration `20261129090000_scheduled_delivery_protection`) |
 | 3F | `RefundRequest` (requested → checked → approved/rejected → pending → completed/failed → reconciled; statutory flag with authoriser); `AccountDeletionRequest` (requested → billing cancel pending/confirmed → deliveries cancelled → obligations reconciled → anonymised → completed, with retry fields) |
 
 All migrations are additive. Migration and dry-run validation happen only on isolated local databases. The admin-branch migrations (21–22 Nov) are re-checked in both orders at each checkpoint.
@@ -160,7 +160,8 @@ stateDiagram-v2
 | P3-11 | When an existing paid entitlement period becomes active again, restore **only its unused allowance** (total and premium sub-allowance), preserving the period identity, passes and history. A genuinely new paid period is granted exactly once. No expired historical allowances. | **[APPROVED] 27 Nov 2026**; implemented (3B bucket rule, 3C recovery paths) |
 | P3-12 | Fail closed: an ACTIVE subscription past `paidThrough` with no verified renewal outcome gives the customer **Free entitlements** (Free allowance on the original anniversary, no Unlimited, no paid allowance) until a verified outcome reconciles it; lifecycle state `RENEWAL_UNVERIFIED`, `reconciliationRequired`, scheduled deliveries `HOLD_PENDING_RENEWAL` (enforced in 3E); reconciliation flags it after 48 h. Delayed success restores the paid period (P3-11); delayed failure starts grace from the provider failure time. Switching is refused in this state. | **[APPROVED] 27 Nov 2026**; implemented in 3D |
 | P3-7 | Retention periods for financial and audit records after deletion (legal) | 3F, before production |
-| P3-8 | Notification channel for "deliveries paused" (email delivery is off; in-app notice proposed) | 3E |
+| P3-8 | Scheduled-delivery suspension and recovery are communicated **in-app**: account dashboard notice, scheduled cards page notice, persistent notification history with dismiss, clear paused status and reason, actions to review membership and overdue cards. Email and push are prepared as disabled channel interfaces; nothing is sent externally. | **[APPROVED] 27 Nov 2026**; implemented in 3E |
+| 3E reservations | **Keep credit; recheck Unlimited.** Held credits and passes stay held while paused and are honoured after recovery or a normal move to Free (no second charge). Unlimited-scheduled cards are revalidated at delivery: a credit/pass is reserved then, or the card waits as needs-entitlement. Customer cancellation releases under the existing wallet rules. All deliveries stay paused during suspension or unverified renewal. | **[APPROVED] 27 Nov 2026**; implemented in 3E |
 
 ## 9. Test strategy
 - **Controlled clocks:** every service takes `now`; there are no real waits.

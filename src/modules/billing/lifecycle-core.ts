@@ -83,3 +83,45 @@ export async function setState(tx: Tx, s: SubRow, data: Record<string, unknown>)
   });
   Object.assign(s, d);
 }
+
+/**
+ * Phase 3E scheduled-delivery gate for one account at `now` (time rules applied here, so no background sweep is needed):
+ *   SUSPENDED (incl. grace past its fixed deadline)      → BLOCKED_SUSPENDED
+ *   RENEWAL_UNVERIFIED (ACTIVE past paidThrough, P3-12)  → HOLD_PENDING_RENEWAL
+ *   anything else (Free, pending, active, grace, cancel-scheduled, ended) → ELIGIBLE
+ * `ref` identifies the episode (one consolidated notification per episode). With `lock`, the chosen subscription row is read FOR SHARE,
+ * so a dispatch and a concurrent lifecycle change serialise (the delivery worker uses this inside its publish transaction).
+ */
+export type DeliveryGate = {
+  gate: "ELIGIBLE" | "BLOCKED_SUSPENDED" | "HOLD_PENDING_RENEWAL";
+  reason: "SUSPENDED" | "RENEWAL_UNVERIFIED" | null;
+  state: LifecycleState | "NONE";
+  subscriptionId: string | null;
+  ref: string | null;
+};
+
+export function gateOf(s: SubRow | null, now: Date): DeliveryGate {
+  if (!s) return { gate: "ELIGIBLE", reason: null, state: "NONE", subscriptionId: null, ref: null };
+  const state = lifecycleStateOf(s, now);
+  if (state === "SUSPENDED") {
+    const marker = s.graceStartedAt?.toISOString() ?? s.lastStripeEventAt?.toISOString() ?? "provider";
+    return { gate: "BLOCKED_SUSPENDED", reason: "SUSPENDED", state, subscriptionId: s.id, ref: `${s.id}:S:${marker}` };
+  }
+  if (state === "RENEWAL_UNVERIFIED") return { gate: "HOLD_PENDING_RENEWAL", reason: "RENEWAL_UNVERIFIED", state, subscriptionId: s.id, ref: `${s.id}:U:${s.paidThrough!.toISOString()}` };
+  return { gate: "ELIGIBLE", reason: null, state, subscriptionId: s.id, ref: null };
+}
+
+export async function scheduledDeliveryGate(tx: Tx, accountId: string, now: Date, opts: { lock?: boolean } = {}): Promise<DeliveryGate> {
+  const rows = opts.lock
+    ? await tx.$queryRaw<SubRow[]>`
+        SELECT id::text, "accountId"::text AS "accountId", "entitlementState"::text AS state, livemode, "billingAnchor", "paidThrough",
+               "graceStartedAt", "graceEndsAt", "graceInvoiceId", "cancelAtPeriodEnd", "lastStripeEventAt"
+          FROM "BillingSubscription" WHERE "accountId" = ${accountId}::uuid AND livemode = false AND "entitlementState" <> 'ENDED'
+         ORDER BY ("entitlementState" IN ('PENDING','ACTIVE','GRACE')) DESC, "updatedAt" DESC LIMIT 1 FOR SHARE`
+    : await tx.$queryRaw<SubRow[]>`
+        SELECT id::text, "accountId"::text AS "accountId", "entitlementState"::text AS state, livemode, "billingAnchor", "paidThrough",
+               "graceStartedAt", "graceEndsAt", "graceInvoiceId", "cancelAtPeriodEnd", "lastStripeEventAt"
+          FROM "BillingSubscription" WHERE "accountId" = ${accountId}::uuid AND livemode = false AND "entitlementState" <> 'ENDED'
+         ORDER BY ("entitlementState" IN ('PENDING','ACTIVE','GRACE')) DESC, "updatedAt" DESC LIMIT 1`;
+  return gateOf(rows[0] ?? null, now);
+}

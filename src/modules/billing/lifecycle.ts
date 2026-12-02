@@ -1,6 +1,7 @@
 import "server-only";
 import { db } from "@/lib/db";
 import { audit, endGraceCarryOver, intent, isDate, lifecycleStateOf, lockSubscription, reallocate, setState, type LifecycleState, type SubRow, type Tx } from "./lifecycle-core";
+import { syncScheduleHolds } from "@/modules/delivery/holds";
 import { applyScheduledAtRenewal, failChange, onCancellationRevoked, onCancellationScheduled, onSubscriptionEnded, reconcileChanges, recordActivation, settleChange } from "./switching";
 
 export { lifecycleStateOf, type LifecycleState } from "./lifecycle-core";
@@ -224,6 +225,7 @@ export async function applyBillingFact(fact: VerifiedBillingFact, now: Date): Pr
       }
     }
     await reallocate(tx, s.accountId, now);
+    await syncScheduleHolds(tx, s.accountId, now); // Phase 3E: pause / release scheduled deliveries in the same transaction
     return { outcome: "APPLIED", state: lifecycleStateOf(s, now), kinds };
   }, { timeout: 15_000, maxWait: 15_000 });
 }
@@ -245,12 +247,14 @@ export async function advanceLifecycle(subscriptionId: string, now: Date): Promi
       await audit(tx, s, { kind: "SUSPENDED", dedupeKey: key, from, to: "SUSPENDED", invoiceRef: s.graceInvoiceId, occurredAt: s.graceEndsAt, detail: "grace deadline reached" });
       await intent(tx, s.accountId, "MEMBERSHIP_SUSPENDED", key, s.id);
       await reallocate(tx, s.accountId, now);
+      await syncScheduleHolds(tx, s.accountId, now);
     } else if (s.state === "ACTIVE" && s.cancelAtPeriodEnd && s.paidThrough && now >= s.paidThrough) {
       await setState(tx, s, { state: "ENDED", endedReason: "CANCELLED_AT_PERIOD_END", endedAt: s.paidThrough, stripeStatus: "canceled" });
       await audit(tx, s, { kind: "EXPIRED", dedupeKey: `expire:${s.id}`, from, to: "ENDED", occurredAt: s.paidThrough, detail: "cancelled at period end" });
       await intent(tx, s.accountId, "MEMBERSHIP_EXPIRED", `expired:${s.id}`, s.id);
       await onSubscriptionEnded(tx, s, s.paidThrough, "CANCELLED_AT_PERIOD_END");
       await reallocate(tx, s.accountId, now);
+      await syncScheduleHolds(tx, s.accountId, now);
     }
     return lifecycleStateOf(s, now);
   }, { timeout: 15_000, maxWait: 15_000 });

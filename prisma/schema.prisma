@@ -395,6 +395,10 @@ enum ScheduleStatus {
   PUBLISHED
   CANCELLED
   FAILED
+  /// Phase 3E: delivery paused by the membership lifecycle (holdReason SUSPENDED | RENEWAL_UNVERIFIED). Never claimed by the worker.
+  PAUSED
+  /// Phase 3E: waits for the customer (holdReason OVERDUE: its time passed while paused; NEEDS_ENTITLEMENT: Unlimited ended and no credit).
+  AWAITING_CONFIRMATION
 }
 
 enum AttemptStatus {
@@ -474,6 +478,20 @@ model ScheduledDelivery {
   leaseExpiresAt   DateTime?         @db.Timestamptz(3)
   lastErrorCategory String?          @db.VarChar(40)
   attempts         DeliveryAttempt[]
+  /// Phase 3E hold: current reason while PAUSED / AWAITING_CONFIRMATION, NULL otherwise (CHECK).
+  holdReason       String?           @db.VarChar(30)
+  /// Last pause (kept after the hold ends): when, why, and the lifecycle episode that caused it (subscription id + episode marker).
+  pausedAt         DateTime?         @db.Timestamptz(3)
+  lastPauseReason  String?           @db.VarChar(30)
+  holdRef          String?           @db.VarChar(200)
+  /// When the last pause ended (recovery or the membership leaving the paused state).
+  resumedAt        DateTime?         @db.Timestamptz(3)
+  /// Last explicit customer confirmation (send now / new time) of a held card.
+  confirmedAt      DateTime?         @db.Timestamptz(3)
+  /// The delivery time the customer first chose, kept when a held card is moved to a new time.
+  originalDeliverAtUtc DateTime?     @db.Timestamptz(3)
+  /// The Unlimited usage reservation this schedule replaced with a credit or pass at delivery (approved "recheck Unlimited" policy).
+  supersededReservationId String?    @db.Uuid
 
   @@unique([ownerId, idempotencyKey])
   @@index([ownerId, status, deliverAtUtc])
@@ -898,6 +916,11 @@ enum NotificationIntentKind {
   PAYMENT_RECOVERED
   CANCELLATION_SCHEDULED
   MEMBERSHIP_EXPIRED
+  // Phase 3E (in-app, P3-8)
+  SCHEDULED_DELIVERIES_PAUSED
+  SCHEDULED_DELIVERIES_RESUMED
+  OVERDUE_CARDS_NEED_CONFIRMATION
+  CARD_NEEDS_ENTITLEMENT
 }
 
 /// Outbox of customer notification INTENTS. Nothing reads or sends them in Phase 3C (no email/SMS/push). Unique dedupeKey: one
@@ -911,6 +934,10 @@ model NotificationIntent {
   createdAt  DateTime               @default(now()) @db.Timestamptz(3)
   /// Always NULL in Phase 3C: no channel delivers intents yet.
   sentAt     DateTime?              @db.Timestamptz(3)
+  /// Phase 3E: why (e.g. SUSPENDED / RENEWAL_UNVERIFIED / RECOVERED / MEMBERSHIP_ENDED), so in-app wording stays accurate.
+  reason     String?                @db.VarChar(30)
+  /// Phase 3E: the customer dismissed it in the in-app history. Never touches sentAt (no external delivery).
+  acknowledgedAt DateTime?          @db.Timestamptz(3)
 
   @@index([accountId, createdAt])
 }

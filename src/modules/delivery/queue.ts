@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { settleReservation, type Tx } from "@/modules/wallet/engine";
+import { scheduledDeliveryGate } from "@/modules/billing/lifecycle-core";
+import { recordInApp } from "@/modules/notifications/inapp";
 import { hasAttemptsLeft, retryDelayMs, type DeliveryPolicy } from "./config";
+import { revalidateReservation } from "./entitlement";
+import { pauseForGate, syncDueHolds } from "./holds";
 import { classify, DeliveryStateError, SimulatedCrash, StaleLeaseError, type FailureCategory } from "./errors";
 
 /**
@@ -18,11 +22,16 @@ import { classify, DeliveryStateError, SimulatedCrash, StaleLeaseError, type Fai
  *  fail      PROCESSING -> FAILED      permanent errors or exhausted retries. The reservation is released ONLY when the outcome is certain
  *                                      (card still private, reservation HELD, relationships intact); otherwise it is left alone and flagged for review.
  *  recover   expired lease -> reconcile expired leases are read-before-act: already published? certainly not published? corrupt?
+ *  gate      (Phase 3E) inside the publish transaction, immediately before publishing: the account's membership gate is re-read with the
+ *            subscription row locked FOR SHARE (suspended / renewal unverified → PROCESSING -> PAUSED, nothing consumed), then the
+ *            reservation is revalidated (an Unlimited usage record needs a real credit or pass once Unlimited has ended; none →
+ *            PROCESSING -> AWAITING_CONFIRMATION / NEEDS_ENTITLEMENT). No cached state, no reliance on a sweep. LINK delivery has no
+ *            external provider: "dispatch" is this transaction, so nothing can go out between the check and the publish.
  *
  * Hosting is a thin adapter around runOnce/runLoop (local process today, an Azure Functions timer later). Time is injectable for tests.
  */
 export type Claim = { deliveryId: string; leaseToken: string; attemptNo: number; workerId: string; dueAt: Date };
-export type Outcome = "PUBLISHED" | "PUBLISHED_REPLAY" | "RETRY_SCHEDULED" | "FAILED_RELEASED" | "FAILED_REVIEW" | "STALE" | "ERROR";
+export type Outcome = "PUBLISHED" | "PUBLISHED_REPLAY" | "RETRY_SCHEDULED" | "FAILED_RELEASED" | "FAILED_REVIEW" | "STALE" | "ERROR" | "PAUSED" | "NEEDS_ENTITLEMENT";
 export type Hooks = {
   /** Inside the publish transaction, after every write, immediately before COMMIT (tests: crash or kill the connection here). */
   beforeCommit?: (tx: Tx, claim: Claim) => Promise<void> | void;
@@ -34,6 +43,7 @@ export type Ctx = { policy: DeliveryPolicy; clock: () => Date; hooks?: Hooks };
 type Locked = {
   deliveryId: string; status: string; ownerId: string; cardId: string; reservationId: string; leaseToken: string | null; attemptCount: number; attemptBase: number;
   cardStatus: string; cardOwnerId: string | null; resStatus: string; accountId: string; resCardId: string | null; accountUserId: string | null;
+  resUnlimited: boolean; resPremium: boolean;
 };
 const relationshipsOk = (l: Locked) => l.cardOwnerId === l.ownerId && l.accountUserId === l.ownerId && l.resCardId === l.cardId;
 const TXN = { timeout: 20_000, maxWait: 20_000 };
@@ -64,7 +74,8 @@ const SELECT_LOCKED = Prisma.sql`
   SELECT d.id::text AS "deliveryId", d.status::text AS status, d."ownerId"::text AS "ownerId", d."cardId"::text AS "cardId", d."reservationId"::text AS "reservationId",
          d."leaseToken"::text AS "leaseToken", d."attemptCount" AS "attemptCount", d."attemptBase" AS "attemptBase",
          c.status::text AS "cardStatus", c."ownerId"::text AS "cardOwnerId",
-         r.status::text AS "resStatus", r."accountId"::text AS "accountId", r."cardId"::text AS "resCardId", a."userId"::text AS "accountUserId"
+         r.status::text AS "resStatus", r."accountId"::text AS "accountId", r."cardId"::text AS "resCardId", a."userId"::text AS "accountUserId",
+         r.unlimited AS "resUnlimited", r.premium AS "resPremium"
     FROM "ScheduledDelivery" d
     JOIN "Card" c ON c.id = d."cardId"
     JOIN "CreditReservation" r ON r.id = d."reservationId"
@@ -118,6 +129,26 @@ async function terminalFail(tx: Tx, l: Locked, now: Date, attemptNo: number, cat
   return "FAILED_REVIEW";
 }
 
+/**
+ * Phase 3E: takes a claimed card OUT of dispatch without publishing or consuming anything. The attempt is closed as FAILED with a safe,
+ * non-retryable category (the durable rejection reason); the retry budget restarts when the hold ends.
+ */
+async function holdClaimed(tx: Tx, l: Locked, claim: Claim, now: Date, hold: { status: "PAUSED"; reason: "SUSPENDED" | "RENEWAL_UNVERIFIED"; ref: string } | { status: "AWAITING_CONFIRMATION"; reason: "NEEDS_ENTITLEMENT" }) {
+  const category: FailureCategory = hold.reason === "SUSPENDED" ? "MEMBERSHIP_SUSPENDED" : hold.reason === "RENEWAL_UNVERIFIED" ? "RENEWAL_UNVERIFIED" : "NEEDS_ENTITLEMENT";
+  const u = hold.status === "PAUSED"
+    ? await tx.$executeRaw`
+        UPDATE "ScheduledDelivery" SET status = 'PAUSED', "holdReason" = ${hold.reason}, "lastPauseReason" = ${hold.reason}, "holdRef" = ${hold.ref}, "pausedAt" = ${now},
+               "lastErrorCategory" = ${category}, "leaseToken" = NULL, "leaseOwner" = NULL, "leaseExpiresAt" = NULL, "updatedAt" = ${now}, version = version + 1
+         WHERE id = ${l.deliveryId}::uuid AND status = 'PROCESSING' AND "leaseToken" = ${claim.leaseToken}::uuid`
+    : await tx.$executeRaw`
+        UPDATE "ScheduledDelivery" SET status = 'AWAITING_CONFIRMATION', "holdReason" = 'NEEDS_ENTITLEMENT',
+               "lastErrorCategory" = ${category}, "leaseToken" = NULL, "leaseOwner" = NULL, "leaseExpiresAt" = NULL, "updatedAt" = ${now}, version = version + 1
+         WHERE id = ${l.deliveryId}::uuid AND status = 'PROCESSING' AND "leaseToken" = ${claim.leaseToken}::uuid`;
+  if (u !== 1) throw new StaleLeaseError();
+  await closeAttempt(tx, l.deliveryId, claim.attemptNo, "FAILED", now, { category, retryable: false });
+  await audit(tx, hold.status === "PAUSED" ? "delivery.paused" : "delivery.needs_entitlement", { deliveryId: l.deliveryId, attempt: claim.attemptNo, reason: hold.reason });
+}
+
 // ----------------------------------------------------------------------------- publish (the atomic step)
 async function publishTx(claim: Claim, ctx: Ctx): Promise<Outcome> {
   const now = ctx.clock();
@@ -128,6 +159,21 @@ async function publishTx(claim: Claim, ctx: Ctx): Promise<Outcome> {
     if (!relationshipsOk(l)) throw new DeliveryStateError("CORRUPT_RELATIONSHIP");
     if (l.cardStatus !== "SCHEDULED") throw new DeliveryStateError("CARD_NOT_SCHEDULED");
     if (l.resStatus !== "HELD") throw new DeliveryStateError("RESERVATION_NOT_HELD");
+
+    // Phase 3E gate: the membership decides at THIS instant (subscription row locked FOR SHARE until commit).
+    const gate = await scheduledDeliveryGate(tx, l.accountId, now, { lock: true });
+    if (gate.gate !== "ELIGIBLE") {
+      await holdClaimed(tx, l, claim, now, { status: "PAUSED", reason: gate.reason!, ref: gate.ref! });
+      await pauseForGate(tx, l.accountId, gate, now); // the rest of the account's waiting cards, one consolidated notification
+      return "PAUSED" as const;
+    }
+    const rv = await revalidateReservation(tx, { deliveryId: l.deliveryId, cardId: l.cardId, reservationId: l.reservationId, accountId: l.accountId, premium: l.resPremium, unlimited: l.resUnlimited }, now);
+    if (!rv.ok) {
+      await holdClaimed(tx, l, claim, now, { status: "AWAITING_CONFIRMATION", reason: "NEEDS_ENTITLEMENT" });
+      await recordInApp(tx, { accountId: l.accountId, kind: "CARD_NEEDS_ENTITLEMENT", dedupeKey: `needs_entitlement:${l.deliveryId}:${l.reservationId}`, reason: "UNLIMITED_ENDED", subjectRef: l.deliveryId });
+      return "NEEDS_ENTITLEMENT" as const;
+    }
+    l.reservationId = rv.reservationId;
 
     const pub = await tx.$executeRaw`UPDATE "Card" SET status = 'PUBLISHED' WHERE id = ${l.cardId}::uuid AND status = 'SCHEDULED'`;
     if (pub !== 1) throw new DeliveryStateError("CARD_NOT_SCHEDULED");
@@ -236,21 +282,23 @@ export async function releaseClaim(claim: Claim, now: Date): Promise<boolean> {
 }
 
 // ----------------------------------------------------------------------------- one cycle / a loop
-export type CycleStats = { recovered: number; recoveredPublished: number; recoveredFailed: number; claimed: number; published: number; replayed: number; retried: number; failedReleased: number; failedReview: number; stale: number; errors: number; released: number; durationMs: number };
+export type CycleStats = { holdsSynced: number; paused: number; needsEntitlement: number; recovered: number; recoveredPublished: number; recoveredFailed: number; claimed: number; published: number; replayed: number; retried: number; failedReleased: number; failedReview: number; stale: number; errors: number; released: number; durationMs: number };
 
 export function newWorkerId(): string { return `w-${process.pid}-${randomUUID().slice(0, 8)}`; }
 
 export async function runOnce(ctx: Ctx & { workerId: string; signal?: AbortSignal }): Promise<CycleStats> {
   const t0 = performance.now();
-  const s: CycleStats = { recovered: 0, recoveredPublished: 0, recoveredFailed: 0, claimed: 0, published: 0, replayed: 0, retried: 0, failedReleased: 0, failedReview: 0, stale: 0, errors: 0, released: 0, durationMs: 0 };
+  const s: CycleStats = { holdsSynced: 0, paused: 0, needsEntitlement: 0, recovered: 0, recoveredPublished: 0, recoveredFailed: 0, claimed: 0, published: 0, replayed: 0, retried: 0, failedReleased: 0, failedReview: 0, stale: 0, errors: 0, released: 0, durationMs: 0 };
   const rec = await recoverExpired(ctx);
   s.recovered = rec.recovered; s.recoveredPublished = rec.published; s.recoveredFailed = rec.failed;
+  s.holdsSynced = await syncDueHolds(ctx.clock()); // display + notifications only; the publish gate below is what protects delivery
   if (ctx.signal?.aborted) { s.durationMs = performance.now() - t0; return s; }
   const claims = await claimDue(ctx.workerId, ctx.clock(), { limit: ctx.policy.batchSize, leaseMs: ctx.policy.leaseMs });
   s.claimed = claims.length;
   const queue = [...claims];
   const tally = (o: Outcome) => {
     if (o === "PUBLISHED") s.published++; else if (o === "PUBLISHED_REPLAY") s.replayed++; else if (o === "RETRY_SCHEDULED") s.retried++;
+    else if (o === "PAUSED") s.paused++; else if (o === "NEEDS_ENTITLEMENT") s.needsEntitlement++;
     else if (o === "FAILED_RELEASED") s.failedReleased++; else if (o === "FAILED_REVIEW") s.failedReview++; else if (o === "STALE") s.stale++; else s.errors++;
   };
   await Promise.all(Array.from({ length: Math.min(ctx.policy.concurrency, queue.length) }, async () => {

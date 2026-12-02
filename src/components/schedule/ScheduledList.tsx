@@ -10,19 +10,32 @@ import { evaluateWhen, type When } from "./when";
 
 const CardPlayer = dynamic(() => import("@/components/cards/CardPlayer").then((m) => m.CardPlayer), { ssr: false, loading: () => <div className="grid size-full place-items-center bg-midnight text-ivory/70">Loading preview…</div> });
 
+type Status = "SCHEDULED" | "PROCESSING" | "PUBLISHED" | "CANCELLED" | "FAILED" | "PAUSED" | "AWAITING_CONFIRMATION";
+type HoldReason = "SUSPENDED" | "RENEWAL_UNVERIFIED" | "OVERDUE" | "NEEDS_ENTITLEMENT";
 type Schedule = {
-  id: string; status: "SCHEDULED" | "PROCESSING" | "PUBLISHED" | "CANCELLED" | "FAILED"; deliverAtUtc: string; timeZone: string; localDate: string; localTime: string; version: number;
+  id: string; status: Status; deliverAtUtc: string;
+  display: { status: Status; holdReason: HoldReason | null };
+  hold: { originalDeliverAtUtc: string | null; pausedAt: string | null; resumedAt: string | null; confirmedAt: string | null }; timeZone: string; localDate: string; localTime: string; version: number;
   card: { templateKey: string; title: string; premium: boolean; recipientName: string; senderName: string; message: string; media?: { src: string; width: number; height: number } | null };
   recipient: { id: string; name: string } | null; creditsReserved: number; link: string | null; failureNote: string | null;
 };
 type State = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ok"; items: Schedule[]; monthsAhead: number };
 
-const STATUS: Record<Schedule["status"], { label: string; cls: string }> = {
+const STATUS: Record<Status, { label: string; cls: string }> = {
   SCHEDULED: { label: "Scheduled", cls: "bg-[#e9defb] text-[#4b2f8a]" },
   PROCESSING: { label: "Publishing", cls: "bg-[#fff0cf] text-[#7a5300]" },
   PUBLISHED: { label: "Live", cls: "bg-[#dcf3e6] text-[#1d6b46]" },
   CANCELLED: { label: "Cancelled", cls: "bg-[#eee9f3] text-[#5d4b73]" },
   FAILED: { label: "Couldn't publish", cls: "bg-[#fdecf1] text-[#7a1738]" },
+  PAUSED: { label: "Paused", cls: "bg-[#fff0cf] text-[#5c3f00]" },
+  AWAITING_CONFIRMATION: { label: "Needs your review", cls: "bg-[#fdecf1] text-[#6b1430]" },
+};
+/** Phase 3E: why a card is held, in plain words. Never claims a payment failed when the renewal outcome is unknown. */
+const HOLD_TEXT: Record<HoldReason, string> = {
+  SUSPENDED: "Paused while your membership payment is resolved. Your card is safe and saved, and its reserved credit is kept.",
+  RENEWAL_UNVERIFIED: "Paused while we confirm your membership renewal. Your card is safe and saved, and its reserved credit is kept.",
+  OVERDUE: "This card missed its delivery time while deliveries were paused. It won't be sent until you choose what to do.",
+  NEEDS_ENTITLEMENT: "Your membership no longer includes unlimited cards, so this card needs a card credit before it can be delivered.",
 };
 const card = "rounded-[1.75rem] bg-white/80 p-5 shadow-soft ring-1 ring-midnight/5 backdrop-blur sm:p-7";
 const btn = "rounded-full border border-midnight/20 bg-white/70 px-5 py-2.5 text-sm font-semibold text-midnight transition hover:bg-white focus-visible:outline-offset-4 disabled:opacity-60";
@@ -101,10 +114,27 @@ function Item({ s, monthsAhead, onChange, onPreview, onRefresh }: { s: Schedule;
   const [now] = useState(() => new Date());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const st = STATUS[s.status];
-  const editable = s.status === "SCHEDULED";
+  const shown = s.display?.status ?? s.status;
+  const reason = s.display?.holdReason ?? null;
+  const st = shown === "AWAITING_CONFIRMATION" && reason === "NEEDS_ENTITLEMENT" ? { label: "Needs a card credit", cls: STATUS.AWAITING_CONFIRMATION.cls } : STATUS[shown];
+  const awaiting = s.status === "AWAITING_CONFIRMATION";
+  const editable = s.status === "SCHEDULED" || s.status === "PAUSED" || awaiting;
   const ev = evaluateWhen(when, now, monthsAhead);
-  const credit = s.status === "SCHEDULED" || s.status === "PROCESSING" ? `Reserved: 1 card${s.card.premium ? " and 1 premium credit" : ""}` : s.status === "CANCELLED" ? "Credit released" : s.status === "PUBLISHED" ? "Credit used" : "No credit used";
+  const credit = reason === "NEEDS_ENTITLEMENT" ? `Needs 1 card${s.card.premium ? " and 1 premium credit" : ""}` : s.creditsReserved > 0 ? `Reserved: 1 card${s.card.premium ? " and 1 premium credit" : ""}` : s.status === "CANCELLED" ? "Credit released" : s.status === "PUBLISHED" ? "Credit used" : "No credit used";
+  const [confirming, setConfirming] = useState(false);
+
+  async function sendNow() {
+    if (busy) return;
+    setBusy(true); setError(null);
+    try {
+      const res = await api(`/api/schedules/${s.id}/confirm`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "SEND_NOW", version: s.version }) });
+      const j = await res.json().catch(() => ({}));
+      if (res.ok) { onChange(j.schedule); setConfirming(false); return; }
+      setError(j.error ?? "We couldn't send that card. Nothing was changed.");
+      if (res.status === 409 && j.code === "STALE_VERSION") onRefresh();
+    } catch (e) { if ((e as Error).message !== "signed out") setError("Could not reach the server. Nothing was changed."); }
+    finally { setBusy(false); }
+  }
 
   async function save() {
     if (busy || ev.status !== "ready") return;
@@ -144,11 +174,24 @@ function Item({ s, monthsAhead, onChange, onPreview, onRefresh }: { s: Schedule;
         </div>
       </div>
       <dl className="mt-4 grid gap-3 text-sm sm:grid-cols-2">
-        <div><dt className="font-semibold text-ink-soft">Delivery</dt><dd className="mt-1 text-midnight">{describeInstant(new Date(s.deliverAtUtc), s.timeZone)}</dd></div>
+        <div><dt className="font-semibold text-ink-soft">{reason === "OVERDUE" ? "Missed delivery time" : "Delivery"}</dt><dd className="mt-1 text-midnight">{describeInstant(new Date(s.deliverAtUtc), s.timeZone)}</dd></div>
+        {s.hold?.originalDeliverAtUtc && <div><dt className="font-semibold text-ink-soft">Originally scheduled for</dt><dd className="mt-1 text-midnight">{describeInstant(new Date(s.hold.originalDeliverAtUtc), s.timeZone)}</dd></div>}
         <div><dt className="font-semibold text-ink-soft">Credits</dt><dd className="mt-1 text-midnight">{credit}</dd></div>
       </dl>
 
-      {s.status === "SCHEDULED" && mode === "view" && <p className="mt-4 text-sm text-ink-soft">{LINK_DELIVERY_NOTICE}</p>}
+      {shown === "SCHEDULED" && mode === "view" && <p className="mt-4 text-sm text-ink-soft">{LINK_DELIVERY_NOTICE}</p>}
+      {reason && <p role="status" className={`mt-4 rounded-2xl p-4 text-sm ${shown === "PAUSED" ? "bg-[#fff6e0] text-[#5c3f00]" : "bg-[#fdecf1] text-[#6b1430]"}`}>{HOLD_TEXT[reason]}</p>}
+      {awaiting && confirming && mode === "view" && (
+        <div role="alertdialog" aria-labelledby={`s-${s.id}`} className="mt-5 rounded-2xl bg-white p-4 ring-2 ring-lavender">
+          <p id={`s-${s.id}`} className="font-semibold">Send this card now?</p>
+          <p className="mt-1 text-sm text-ink-soft">It becomes available at its private link within a few minutes{reason === "NEEDS_ENTITLEMENT" ? `, using ${s.card.premium ? "a card credit and a premium credit" : "a card credit"}` : ", using the credit already reserved for it"}. You&rsquo;ll then share the link with your recipient.</p>
+          {error && <p role="alert" className="mt-2 text-sm text-[#7a1738]">{error}</p>}
+          <div className="mt-3 flex flex-wrap gap-3">
+            <button type="button" className={primary} onClick={sendNow} disabled={busy}>{busy ? "Sending…" : "Yes, send it now"}</button>
+            <button type="button" className={btn} onClick={() => { setConfirming(false); setError(null); }} disabled={busy}>Not now</button>
+          </div>
+        </div>
+      )}
       {s.status === "PUBLISHED" && s.link && (
         <div className="mt-4 rounded-2xl bg-[#e9f7ef] p-4">
           <p className="text-sm font-medium text-[#1d6b46]">{LINK_LIVE_NOTICE}</p>
@@ -163,9 +206,9 @@ function Item({ s, monthsAhead, onChange, onPreview, onRefresh }: { s: Schedule;
       {mode === "edit" && editable && (
         <div className="mt-5 rounded-2xl bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] p-4">
           <WhenFields value={when} onChange={(w) => { setError(null); setWhen(w); }} now={now} monthsAhead={monthsAhead} serverMessage={error} />
-          <p className="mt-3 text-sm text-midnight">Changing the time keeps your reserved credit. Nothing extra is used.</p>
+          <p className="mt-3 text-sm text-midnight">{reason === "NEEDS_ENTITLEMENT" ? "Choosing a new time uses a card credit now, because this card no longer has one reserved." : "Changing the time keeps your reserved credit. Nothing extra is used."}{s.status === "PAUSED" ? " The card stays paused until deliveries resume." : ""}</p>
           <div className="mt-4 flex flex-wrap gap-3">
-            <button type="button" className={primary} onClick={save} disabled={busy || ev.status !== "ready"}>{busy ? "Saving…" : "Save new time"}</button>
+            <button type="button" className={primary} onClick={save} disabled={busy || ev.status !== "ready"}>{busy ? "Saving…" : awaiting ? "Confirm new time" : "Save new time"}</button>
             <button type="button" className={btn} onClick={() => { setMode("view"); setError(null); setWhen({ localDate: s.localDate, localTime: s.localTime, timeZone: s.timeZone }); }} disabled={busy}>Keep current time</button>
           </div>
         </div>
@@ -181,11 +224,12 @@ function Item({ s, monthsAhead, onChange, onPreview, onRefresh }: { s: Schedule;
           </div>
         </div>
       )}
-      {mode === "view" && error && <p role="alert" className="mt-3 text-sm text-[#7a1738]">{error}</p>}
-      {mode === "view" && (
+      {mode === "view" && !confirming && error && <p role="alert" className="mt-3 text-sm text-[#7a1738]">{error}</p>}
+      {mode === "view" && !confirming && (
         <div className="mt-5 flex flex-wrap gap-3">
+          {awaiting && <button type="button" className={primary} onClick={() => { setError(null); setConfirming(true); }}>Send now</button>}
           <button type="button" className={btn} onClick={onPreview}>Preview card</button>
-          {editable && <button type="button" className={btn} onClick={() => { setError(null); setMode("edit"); }}>Edit schedule</button>}
+          {editable && <button type="button" className={btn} onClick={() => { setError(null); setMode("edit"); }}>{awaiting ? "Choose a new time" : "Edit schedule"}</button>}
           {editable && <button type="button" className={btn} onClick={() => { setError(null); setMode("cancel"); }}>Cancel schedule</button>}
         </div>
       )}
