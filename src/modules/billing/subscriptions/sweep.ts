@@ -4,7 +4,7 @@ import { CHECKOUT_LIFETIME_MS } from "@/modules/billing/checkout/premium-pass";
 import { SWEEP_BATCH, SWEEP_MIN_AGE_MS, type SweepOptions, type SweepSummary } from "@/modules/billing/checkout/sweep";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { applySubscriptionCheckoutSession, syncSubscription } from "@/modules/billing/subscriptions/adapter";
-import { releaseOrphanSchedule, submitChange } from "@/modules/billing/subscriptions/provider";
+import { releaseOrphanSchedule, stripeCancellationAdapter, submitChange } from "@/modules/billing/subscriptions/provider";
 import { failUnsubmittedChange } from "@/modules/billing/switching";
 
 /** E2D: an unsubmitted change is retried for this long, then closed as FAILED (the customer can request again). */
@@ -18,8 +18,11 @@ export const CHANGE_SUBMIT_GIVE_UP_MS = 24 * 3_600_000;
  *     attempts that never recorded a session are closed once they could no longer be payable (NO_SESSION);
  *  2. every subscription that has not ENDED → re-synced from Stripe (renewals, failures, cancellations, suspension, end);
  *  3. E2D: open changes Stripe has not confirmed after five minutes → sent again (Stripe's state is checked first, so nothing repeats);
- *     after a day of failures → FAILED; Mawica schedules no open change needs any more → released.
+ *     after a day of failures → FAILED; Mawica schedules no open change needs any more → released;
+ *  4. E2E: a subscription whose coverage a verified refund ended (END_COVERAGE_NOW, ended in the last 35 days) is cancelled at Stripe if
+ *     Stripe still has it running (the refund path records the end without a network call inside its transaction).
  */
+export const REFUND_END_CHECK_DAYS = 35;
 export async function reconcileSubscriptions(opts: SweepOptions = {}): Promise<SweepSummary> {
   const now = opts.now ?? new Date();
   const summary: SweepSummary = { checked: 0, outcomes: {}, errors: 0 };
@@ -77,6 +80,21 @@ export async function reconcileSubscriptions(opts: SweepOptions = {}): Promise<S
     } catch {
       if (c.createdAt.getTime() < now.getTime() - CHANGE_SUBMIT_GIVE_UP_MS && await failUnsubmittedChange(c.id, now).catch(() => false)) tally("CHANGE_FAILED_UNSUBMITTED");
       else summary.errors++;
+    }
+  }
+
+  const refundEnded = await db.$queryRaw<{ id: string; ref: string }[]>`
+    SELECT id::text, "stripeSubscriptionId" AS ref FROM "BillingSubscription"
+     WHERE "entitlementState" = 'ENDED' AND "endedReason" = 'REFUNDED' AND livemode = false AND "endedAt" > ${new Date(now.getTime() - REFUND_END_CHECK_DAYS * 86_400_000)}
+       AND (${scope}::uuid IS NULL OR "accountId" = ${scope}::uuid)
+     ORDER BY "endedAt" LIMIT ${opts.limit ?? SWEEP_BATCH}`;
+  for (const s of refundEnded) {
+    summary.checked++;
+    try {
+      await stripeCancellationAdapter.requestCancellation({ subscriptionId: s.id, stripeSubscriptionId: s.ref, reason: "REFUND_ENDED_COVERAGE" });
+      tally("REFUND_END_CANCEL_ENSURED");
+    } catch {
+      summary.errors++;
     }
   }
   return summary;

@@ -17,6 +17,7 @@ import { postgresMediaStore, type MediaStore } from "@/modules/media/store";
 import { createSchedule } from "@/modules/scheduling/service";
 import { DEFAULT_POLICY } from "@/modules/delivery/config";
 import { claimDue, processClaim } from "@/modules/delivery/queue";
+import { simulatedCancellationAdapter } from "@/modules/billing/provider-adapters";
 
 // Stripe Phase 3F. Controlled clocks, simulated (verified) provider facts, a mocked media store. No Stripe call, no real refund, no
 // external notification, no real account.
@@ -86,7 +87,7 @@ async function photo(p: P, cardId: string | null = null) {
   return m.id;
 }
 const del = (p: P, at: Date, o: { ack?: boolean; deps?: { media?: MediaStore } } = {}) =>
-  requestAccountDeletion({ user: p.u, authenticatedAt: new Date(at.getTime() - 60_000), requestKey: key(), confirmation: "DELETE", acknowledgeForfeiture: o.ack ?? true, now: at }, { media: o.deps?.media ?? mediaMock().store });
+  requestAccountDeletion({ user: p.u, authenticatedAt: new Date(at.getTime() - 60_000), requestKey: key(), confirmation: "DELETE", acknowledgeForfeiture: o.ack ?? true, now: at }, { cancellation: simulatedCancellationAdapter, media: o.deps?.media ?? mediaMock().store });
 
 afterAll(async () => {
   const drift = await run(async (tx) => (await Promise.all(accounts.map((a) => reconcile(tx, a)))).flat());
@@ -331,7 +332,7 @@ describe("P3-2 account deletion", () => {
     expect((await db.billingSubscription.findUniqueOrThrow({ where: { id: sub.id } })).paidThrough).toEqual(P1);
     expect(await db.financialResolution.count({ where: { accountId: p.acc.id, kind: "PAYMENT_AFTER_CLOSURE" } })).toBe(1);
     await applyBillingFact(f.status("CANCELLATION_SCHEDULED", t(6 * DAY)), t(6 * DAY));
-    await resumeDeletions(t(6 * DAY), { media: mediaMock().store });
+    await resumeDeletions(t(6 * DAY), { cancellation: simulatedCancellationAdapter, media: mediaMock().store });
     expect((await db.accountDeletion.findFirstOrThrow({ where: { accountId: p.acc.id } })).status).toBe("COMPLETED");
     expect(await db.creditGrant.count({ where: { accountId: p.acc.id, createdAt: { gt: new Date(Date.now() - 60_000) }, source: "SUBSCRIPTION_PERIOD", validFrom: { gte: P1 } } })).toBe(0);
   });
@@ -342,7 +343,7 @@ describe("P3-2 account deletion", () => {
     const d = await del(p, new Date(P1.getTime() + 2 * H));
     expect(d.status).toBe("BILLING_CANCELLATION_PENDING");
     await applyBillingFact(f.ended(new Date(P1.getTime() + 3 * H)), new Date(P1.getTime() + 3 * H));
-    await resumeDeletions(new Date(P1.getTime() + 3 * H), { media: mediaMock().store });
+    await resumeDeletions(new Date(P1.getTime() + 3 * H), { cancellation: simulatedCancellationAdapter, media: mediaMock().store });
     const r = await db.financialResolution.findFirstOrThrow({ where: { accountId: p.acc.id, kind: "ARREARS_AT_CLOSURE" } });
     expect(r).toMatchObject({ status: "OPEN", contactEmail: p.u.email, reference: d.reference });
     expect(r.contactPurpose).toBeTruthy(); expect(r.contactRetainUntil).not.toBeNull();
@@ -396,7 +397,7 @@ describe("P3-2 account deletion", () => {
     expect(await db.card.findUniqueOrThrow({ where: { slug: card.slug } })).toMatchObject({ status: "PUBLISHED", message: "Hi" }); // rolled back
     expect(await db.cardMedia.findUnique({ where: { id: m } })).not.toBeNull();
     expect(await db.session.count({ where: { userId: p.u.id } })).toBe(0); // restriction already committed
-    expect(await advanceDeletion(row.id, t(2 * DAY + H), { media: flaky.store })).toBe("COMPLETED");
+    expect(await advanceDeletion(row.id, t(2 * DAY + H), { cancellation: simulatedCancellationAdapter, media: flaky.store })).toBe("COMPLETED");
     expect(await db.cardMedia.findUnique({ where: { id: m } })).toBeNull();
   });
   it("deletion versus manual send and versus scheduled dispatch: nothing stays live, no credit is lost", async () => {
@@ -423,7 +424,7 @@ describe("P3-2 account deletion", () => {
     // simulate restoring an older backup: the user row and a session come back
     await db.user.create({ data: { id: p.u.id, name: "", email: p.u.email, emailVerified: false } });
     await db.session.create({ data: { userId: p.u.id, token: uid("tok_"), expiresAt: t(30 * DAY) } });
-    expect(await reapplyDeletionsAfterRestore(t(2 * DAY), { media: mediaMock().store })).toBeGreaterThanOrEqual(1);
+    expect(await reapplyDeletionsAfterRestore(t(2 * DAY), { cancellation: simulatedCancellationAdapter, media: mediaMock().store })).toBeGreaterThanOrEqual(1);
     expect(await db.user.findUnique({ where: { id: p.u.id } })).toBeNull();
     // Phase 3G: the hook also refuses every sign-in while the restore lock is on (it still refuses deleted user ids).
     expect(readFileSync("src/lib/auth.ts", "utf8")).toMatch(/before: async \(session\) => \(restoreLockActive\(\) \|\| \(await isDeletedUser\(session\.userId\)\)\) \? false : undefined/);

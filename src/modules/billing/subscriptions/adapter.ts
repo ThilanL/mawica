@@ -3,6 +3,7 @@ import type Stripe from "stripe";
 import type { Prisma } from "@/generated/prisma/client";
 import { CATALOGUE } from "@/modules/billing/catalogue";
 import { lockStripeObject } from "@/modules/billing/checkout/fulfil";
+import { recordInvoicePaymentsTx } from "@/modules/billing/finance";
 import { applyBillingFactTx, BillingFactRejectedError, type VerifiedBillingFact } from "@/modules/billing/lifecycle";
 import { resolveOwnership } from "@/modules/billing/ownership";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
@@ -222,6 +223,8 @@ export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Dat
     if (facts === "MISMATCH") { mismatch = true; continue; }
     if (facts === "SKIP") continue;
     for (const f of facts) await apply(f);
+    // E2E: a verified paid invoice is also a payment record (refunds and reconciliation); idempotent on the charge.
+    if (inv.status === "paid") await recordInvoicePaymentsTx(tx, inv, { accountId, subscriptionId: local!.id });
   }
   local = (await localRow(tx, ref))!;
   for (const f of statusFacts(sub, local, opts.eventAt)) await apply(f);

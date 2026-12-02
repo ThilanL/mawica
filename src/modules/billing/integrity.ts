@@ -68,6 +68,8 @@ const CHECKS: Record<string, string> = {
                                            WHERE c."accountId" <> s."accountId" OR c."customerId" <> s."customerId"
                                               OR (c."stripePriceId" <> s."stripePriceId" AND NOT EXISTS (SELECT 1 FROM "SubscriptionChange" x
                                                     WHERE x."subscriptionId" = s.id AND x.status = 'APPLIED' AND x."targetPriceId" = s."stripePriceId"))`, // E2D: an applied change moves the price
+  // E2E: a card dispute Stripe has not closed (a finance matter; nothing automatic).
+  DISPUTE_OPEN: `SELECT id::text AS ref FROM "BillingDispute" WHERE "closedAt" IS NULL`,
   OPEN_MATTER_WITHOUT_CONTACT_PURPOSE: `SELECT id::text AS ref FROM "FinancialResolution" WHERE status = 'OPEN' AND "contactEmail" IS NOT NULL AND ("contactPurpose" IS NULL OR "contactRetainUntil" IS NULL)`,
 };
 

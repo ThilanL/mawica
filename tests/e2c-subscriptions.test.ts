@@ -302,7 +302,8 @@ describe("boundaries", () => {
     expect(src).toMatch(/applyBillingFactTx\(tx, f, opts\.now\)/);
     expect(src).not.toMatch(/INSERT INTO "CreditGrant"|creditGrant\.|grantPremiumPasses|reserveCredits|assignPlan|UPDATE "CreditAccount"|SET "entitlementState"|"paidThrough" =/);
     const gw = readFileSync("src/modules/billing/stripe-gateway.ts", "utf8");
-    expect(gw).not.toMatch(/subscriptions\.create|invoices\.(pay|update|create)|refunds/);
+    expect(gw).not.toMatch(/subscriptions\.create|invoices\.(pay|update|create)/);
+    expect(src).not.toMatch(/createRefund|refunds\./); // E2E: refunds live in finance.ts only
     // E2D: the adapter only reads Stripe; subscription writes live in provider.ts.
     expect(src).not.toMatch(/updateSubscription|cancelSubscription|Schedule\(|createPortalSession/);
   });

@@ -5,6 +5,7 @@ import { resolveOwnership } from "@/modules/billing/ownership";
 import { applyCheckoutSession, hasCheckoutOrder } from "@/modules/billing/checkout/fulfil";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { applySubscriptionCheckoutSession, hasSubscriptionCheckout, subscriptionOfInvoice, syncSubscription } from "@/modules/billing/subscriptions/adapter";
+import { applyStripeDisputeTx, applyStripeRefundTx, isOurCharge } from "@/modules/billing/finance";
 
 type Tx = Prisma.TransactionClient;
 
@@ -138,6 +139,41 @@ const invoiceEvent: EventHandler = async (tx, event, ctx) => {
   return { status: r.status, outcome: r.outcome };
 };
 
+/**
+ * E2E: refund.created / refund.updated / charge.refunded. The refund (or the charge with its refunds) is re-fetched and applied
+ * through finance.ts: only refunds Mawica requested complete or fail a RefundRequest. Charges Mawica never recorded keep the
+ * unchanged Phase 2 deferred behaviour (no Stripe call).
+ */
+const refundEvent: EventHandler = async (tx, event, ctx) => {
+  const obj = event.data.object as unknown as { id?: unknown; object?: unknown; charge?: unknown };
+  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  const now = new Date();
+  const eventAt = new Date(event.created * 1000);
+  if (obj.object === "refund" && typeof obj.id === "string" && obj.id.startsWith("re_")) {
+    if (!(await isOurCharge(tx, typeof obj.charge === "string" ? obj.charge : (obj.charge as { id?: unknown } | null)?.id))) return deferred(tx, event, ctx);
+    return applyStripeRefundTx(tx, await stripeGateway().retrieveRefund(obj.id), eventAt, now);
+  }
+  if (obj.object === "charge" && typeof obj.id === "string") {
+    if (!(await isOurCharge(tx, obj.id))) return deferred(tx, event, ctx);
+    const charge = await stripeGateway().retrieveCharge(obj.id);
+    const outcomes: string[] = [];
+    for (const r of charge.refunds?.data ?? []) outcomes.push((await applyStripeRefundTx(tx, r, eventAt, now)).outcome);
+    return { status: "PROCESSED", outcome: (outcomes.sort().join("+") || "NO_REFUNDS").slice(0, 60) };
+  }
+  return deferred(tx, event, ctx);
+};
+
+/** E2E: charge.dispute.*: the dispute is re-fetched and mirrored as a finance matter (finance.ts). Nothing is automatic. */
+const disputeEvent: EventHandler = async (tx, event, ctx) => {
+  const obj = event.data.object as unknown as { id?: unknown; object?: unknown; charge?: unknown };
+  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  if (obj.object !== "dispute" || typeof obj.id !== "string" || !(await isOurCharge(tx, obj.charge))) return deferred(tx, event, ctx);
+  return applyStripeDisputeTx(tx, await stripeGateway().retrieveDispute(obj.id), new Date());
+};
+
+export const REFUND_EVENT_TYPES = ["charge.refunded", "refund.created", "refund.updated"] as const satisfies readonly SupportedEventType[];
+export const DISPUTE_EVENT_TYPES = ["charge.dispute.created", "charge.dispute.updated", "charge.dispute.closed"] as const satisfies readonly SupportedEventType[];
+
 export const SUBSCRIPTION_EVENT_TYPES = ["customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted"] as const satisfies readonly SupportedEventType[];
 export const INVOICE_EVENT_TYPES = ["invoice.paid", "invoice.payment_failed"] as const satisfies readonly SupportedEventType[];
 
@@ -151,7 +187,9 @@ export const CHECKOUT_EVENT_TYPES = [
 const realHandler = (t: string): EventHandler =>
   (CHECKOUT_EVENT_TYPES as readonly string[]).includes(t) ? checkoutSession
     : (SUBSCRIPTION_EVENT_TYPES as readonly string[]).includes(t) ? subscriptionEvent
-      : (INVOICE_EVENT_TYPES as readonly string[]).includes(t) ? invoiceEvent : deferred;
+      : (INVOICE_EVENT_TYPES as readonly string[]).includes(t) ? invoiceEvent
+        : (REFUND_EVENT_TYPES as readonly string[]).includes(t) ? refundEvent
+          : (DISPUTE_EVENT_TYPES as readonly string[]).includes(t) ? disputeEvent : deferred;
 const registry = new Map<string, EventHandler>(SUPPORTED_EVENT_TYPES.map((t) => [t, realHandler(t)]));
 
 export function handlerFor(type: string): EventHandler | null {

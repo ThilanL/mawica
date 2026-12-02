@@ -7,8 +7,12 @@ import type { StripeGateway } from "@/modules/billing/stripe-gateway";
  * Stripe's idempotency (same key → first result, no second effect).
  */
 
-/** For fakes of the E2B flows, which never manage subscriptions: any subscription write is a test failure. */
-export const noSubscriptionWrites: Pick<StripeGateway, "updateSubscription" | "cancelSubscription" | "retrieveSubscriptionSchedule" | "createSubscriptionSchedule" | "updateSubscriptionSchedule" | "releaseSubscriptionSchedule" | "createPortalSession"> = {
+/** For fakes of the E2B flows, which never manage subscriptions, refunds or disputes: any such call is a test failure. */
+export const noSubscriptionWrites: Pick<StripeGateway, "updateSubscription" | "cancelSubscription" | "retrieveSubscriptionSchedule" | "createSubscriptionSchedule" | "updateSubscriptionSchedule" | "releaseSubscriptionSchedule" | "createPortalSession" | "createRefund" | "retrieveRefund" | "retrieveCharge" | "retrieveDispute"> = {
+  async createRefund() { throw new Error("refunds are not used here (E2E)"); },
+  async retrieveRefund() { throw new Error("refunds are not used here (E2E)"); },
+  async retrieveCharge() { throw new Error("charges are not used here (E2E)"); },
+  async retrieveDispute() { throw new Error("disputes are not used here (E2E)"); },
   async updateSubscription() { throw new Error("subscription writes are not used here (E2D)"); },
   async cancelSubscription() { throw new Error("subscription writes are not used here (E2D)"); },
   async retrieveSubscriptionSchedule() { throw new Error("subscription schedules are not used here (E2D)"); },
@@ -47,7 +51,27 @@ export function fakeStripe() {
   const writes: Write[] = [];
   const byKey = new Map<string, unknown>(); // Stripe idempotency: the same key returns the first result without a second effect
   /** E2D knobs: the next proration payment outcome; a write that fails (or applies and then times out) once. */
-  const knobs: { updatePayment: "paid" | "failed"; failNext: null | "before" | "after"; portalUrl: string | null } = { updatePayment: "paid", failNext: null, portalUrl: null };
+  const knobs: { updatePayment: "paid" | "failed"; failNext: null | "before" | "after"; portalUrl: string | null; refundStatus: string } = { updatePayment: "paid", failNext: null, portalUrl: null, refundStatus: "succeeded" };
+  /** E2E: charges (one per paid invoice: ch_fake_<invoice>), refunds and disputes. */
+  const refunds = new Map<string, { charge: string; amount: number; status: string; metadata: Record<string, string>; created: number; failureReason: string | null }>();
+  const disputes = new Map<string, { charge: string; amount: number; status: string; reason: string; created: number }>();
+  const chargeOf = (invId: string) => `ch_fake_${invId}`;
+  const invoiceOfCharge = (ch: string) => (ch.startsWith("ch_fake_") ? ch.slice("ch_fake_".length) : null);
+  const buildRefund = (id: string): Stripe.Refund => {
+    const r = refunds.get(id);
+    if (!r) throw new Error("No such refund");
+    return { id, object: "refund", amount: r.amount, currency: "aud", charge: r.charge, status: r.status, metadata: { ...r.metadata }, created: r.created, failure_reason: r.failureReason } as unknown as Stripe.Refund;
+  };
+  const buildCharge = (ch: string): Stripe.Charge => {
+    const inv = invoices.get(invoiceOfCharge(ch) ?? "");
+    if (!inv || inv.status !== "paid") throw new Error("No such charge");
+    const rs = [...refunds.entries()].filter(([, r]) => r.charge === ch);
+    return {
+      id: ch, object: "charge", livemode: false, amount: inv.amountPaid, currency: "aud", disputed: [...disputes.values()].some((d) => d.charge === ch),
+      amount_refunded: rs.filter(([, r]) => r.status === "succeeded" || r.status === "pending").reduce((a, [, r]) => a + r.amount, 0),
+      refunds: { object: "list", data: rs.map(([rid]) => buildRefund(rid)) },
+    } as unknown as Stripe.Charge;
+  };
   const priceObj = (code: keyof typeof PRICES) => ({
     id: PRICES[code].id, object: "price", active: true, livemode: false, lookup_key: PRICES[code].lookup, currency: "aud", unit_amount: PRICES[code].amount,
     unit_amount_decimal: dec(String(PRICES[code].amount)), billing_scheme: "per_unit", type: "recurring", recurring: { interval: PRICES[code].interval, interval_count: 1 },
@@ -99,6 +123,8 @@ export function fakeStripe() {
     return {
       id, object: "invoice", livemode: false, currency: i.currency, status: i.status, billing_reason: i.reason, amount_paid: i.amountPaid, total: i.total ?? i.amount, attempted: i.attempts > 0, attempt_count: i.attempts,
       status_transitions: { paid_at: i.paidAt, finalized_at: i.start, marked_uncollectible_at: null, voided_at: null },
+      payments: { object: "list", data: i.status === "paid" && i.amountPaid > 0 ? [{ id: `inpay_fake_${id}`, status: "paid", amount_paid: i.amountPaid, status_transitions: { paid_at: i.paidAt },
+        payment: { type: "payment_intent", payment_intent: { id: `pi_fake_${id}`, object: "payment_intent", latest_charge: chargeOf(id) } } }] : [] },
       parent: { type: "subscription_details", quote_details: null, subscription_details: { subscription: i.sub, metadata: subs.get(i.sub)?.metadata ?? null } },
       lines: { object: "list", data: [...(i.extraLines ?? []).map((l, k) => ({ id: `il_fake_${id}_x${k}`, amount: l.amount, period: { start: l.start, end: l.end }, pricing: { type: "price_details", price_details: { price: l.price, product: "mawica_plus" } } })),
         { id: `il_fake_${id}`, amount: i.amount, period: { start: i.start, end: i.end }, pricing: { type: "price_details", price_details: { price: i.price, product: "mawica_plus" } } }] },
@@ -182,6 +208,21 @@ export function fakeStripe() {
         return buildSched(id);
       });
     },
+    async createRefund(params, k) {
+      return once(k, { op: "refund", id: params.charge, params, key: k }, () => {
+        buildCharge(params.charge); // must exist
+        const id = `re_fake_${seq()}`;
+        refunds.set(id, { charge: params.charge, amount: params.amount, status: knobs.refundStatus, metadata: { ...params.metadata }, created: nowS(), failureReason: null });
+        return buildRefund(id);
+      });
+    },
+    async retrieveRefund(id) { return buildRefund(id); },
+    async retrieveCharge(id) { return buildCharge(id); },
+    async retrieveDispute(id) {
+      const d = disputes.get(id);
+      if (!d) throw new Error("No such dispute");
+      return { id, object: "dispute", livemode: false, charge: d.charge, amount: d.amount, currency: "aud", status: d.status, reason: d.reason, created: d.created } as unknown as Stripe.Dispute;
+    },
     async createPortalSession(params) {
       writes.push({ op: "portal", id: params.customer ?? "", params });
       return { id: `bps_fake_${seq()}`, object: "billing_portal.session", livemode: false, customer: params.customer, url: knobs.portalUrl ?? `https://billing.stripe.com/p/session/test_${seq()}` } as unknown as Stripe.BillingPortal.Session;
@@ -221,5 +262,8 @@ export function fakeStripe() {
     s.status = paid ? "active" : "past_due";
     return invId;
   };
-  return { gateway, calls, sessions, subs, invoices, schedules, writes, knobs, pay, renew };
+  /** E2E helpers: a refund made outside Mawica (Dashboard), and a dispute opened by the card issuer. */
+  const dashboardRefund = (charge: string, amount: number) => { const id = `re_fake_${seq()}`; refunds.set(id, { charge, amount, status: "succeeded", metadata: {}, created: nowS(), failureReason: null }); return id; };
+  const openDispute = (charge: string, amount: number, status = "needs_response") => { const id = `dp_fake_${seq()}`; disputes.set(id, { charge, amount, status, reason: "fraudulent", created: nowS() }); return id; };
+  return { gateway, calls, sessions, subs, invoices, schedules, writes, knobs, refunds, disputes, chargeOf, dashboardRefund, openDispute, pay, renew };
 }

@@ -98,8 +98,11 @@ describe("E2A scripts and application cannot move money", () => {
       }
     };
     walk(path.resolve(__dirname, "../src"));
+    // E2E: the ONE permitted money movement is a staff-approved refund: refunds.create only in the gateway, which only finance.ts
+    // calls (tests/e2b-b1.test.ts). No payouts, transfers or payment creation anywhere.
     const offenders = files.filter((f) =>
-      /\.(refunds|payouts|transfers)\.create\(|paymentIntents\.(create|confirm|capture)\(/.test(readFileSync(f, "utf8")),
+      /\.(payouts|transfers)\.create\(|paymentIntents\.(create|confirm|capture)\(/.test(readFileSync(f, "utf8"))
+      || (/\.refunds\.create\(/.test(readFileSync(f, "utf8")) && !f.endsWith(path.join("billing", "stripe-gateway.ts"))),
     );
     expect(offenders).toEqual([]);
     expect(Object.values(PAYMENT_GATES).every((v) => v === false)).toBe(true);

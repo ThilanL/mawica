@@ -21,7 +21,7 @@ There are five separate statuses. "Implemented" never implies any later column.
 | E2B premium pass checkout (B1–B4, 896e599) | ✅ | ✅ 984/984 ×3 | ⏳ **pending**: no real payment has been made | ⏳ | ❌ |
 | E2C Plus subscriptions (monthly and annual) | ✅ (see §7) | ✅ 1000/1000 ×3 | ⏳ **pending** | ⏳ | ❌ |
 | E2D lifecycle, Customer Portal, renewals, cancellations, switching | ✅ Plus only (see §7) | ✅ 1018/1018 ×3 | ⏳ **pending** (needs M4 and M6) | ⏳ | ❌ |
-| E2E refunds, account deletion, financial reconciliation (real adapters) | ⏳ | ⏳ | ⏳ | ⏳ | ❌ |
+| E2E refunds, account deletion, financial reconciliation (real adapters) | ✅ (see §7) | ✅ 1029/1029 ×3 | ⏳ **pending** (needs M6) | ⏳ | ❌ |
 | E2F integration and operational recovery | ⏳ | ⏳ | ⏳ | ⏳ | ❌ |
 | E3 customer-facing billing experience | ⏳ | ⏳ | ⏳ | ⏳ | ❌ |
 | Corporate / Unlimited / Event | blocked on decisions (§4) | | | | |
@@ -55,7 +55,7 @@ These must be done before the consolidated sandbox window:
 | M3 | Swap Key B into `.env.local` (procedure in `STRIPE-E2B-B5-SANDBOX-TEST-PLAN.md` §3) | at the window |
 | M4 | Customer Portal configuration in the sandbox (a Stripe object). **Recommended:** payment-method update and invoice history ON; plan switching OFF (switching runs in-app so every change is settled through Mawica's verified path); cancellation either OFF (in-app "move to Free") or ON with "at period end" only. Its `bpc_…` id goes into `STRIPE_PORTAL_CONFIGURATION_ID`; without it the Portal route answers "not available". | **needs owner approval** (code ready, E2D) |
 | M5 | Plus prices: already provisioned (E2A). Corporate, Unlimited and Event prices are **not** provisioned. | separate authorisation |
-| M6 | **Key B permission scope for E2D.** Besides the E2B/E2C permissions, the restricted key needs **Subscriptions: Write** (plan change, cancel at period end, immediate cancel on deletion), **Subscription schedules: Write** (annual → monthly at renewal) and **Customer portal: Write** (Portal sessions). The preflight (`scripts/stripe-key-preflight.mts`) probes read access only (LIST calls, including Subscriptions) and has no Subscription schedules or Portal probe; write scopes cannot be verified without writing, so the owner confirms them in the Dashboard. | outstanding (owner, Dashboard) |
+| M6 | **Key B permission scope for E2D.** Besides the E2B/E2C permissions, the restricted key needs **Subscriptions: Write** (plan change, cancel at period end, immediate cancel on deletion), **Subscription schedules: Write** (annual → monthly at renewal) and **Customer portal: Write** (Portal sessions). **E2E adds:** **Refunds: Write** (staff-approved refunds), **Charges: Read** and **Disputes: Read** (verification and the financial report); invoices are read with their payments expanded. The preflight (`scripts/stripe-key-preflight.mts`) probes read access only (LIST calls, including Subscriptions) and has no Subscription schedules or Portal probe; write scopes cannot be verified without writing, so the owner confirms them in the Dashboard. | outstanding (owner, Dashboard) |
 
 **M2 steps:**
 - **`RATE_LIMIT_SALT`:** rotate locally. The only effect is that rate-limit buckets reset. The owner enters the new value with hidden input; a command can be provided.
@@ -123,11 +123,15 @@ These must be done before the consolidated sandbox window:
 - **Account deletion adapter:** `stripeCancellationAdapter` cancels immediately with no proration and no final invoice (approved E2 policy). It is ready but **not yet wired** into the deletion flow (E2E).
 - **Routes (404 while gated by `subscriptionCheckoutOpen`):** `POST /api/billing/subscription/change`, `DELETE /api/billing/subscription/change/[id]`, `POST /api/billing/subscription/keep`, `POST /api/billing/portal`. `GET /api/billing/subscription` also returns the open change.
 
-### E2E: refunds, account deletion, financial reconciliation
-- **Real `RefundProviderAdapter`:** `refunds.create` with an idempotency key per RefundRequest. `charge.refunded` and `refund.updated` become `RefundOutcomeFact`s.
-- **Real `CancellationAdapter`** in the deletion flow.
-- **Dispute events** (`charge.dispute.*`): recorded as finance matters; nothing is automatic.
-- **Reconciliation:** compare Stripe payments, refunds and subscriptions with local records (read-only report).
+### E2E: refunds, account deletion, financial reconciliation (implemented)
+- **Refunds (`finance.ts`):** `stripeRefundAdapter` creates one refund on the **recorded charge** for the **approved amount**, metadata `mawica_refund_id`, idempotency key `mawica-refund-<id>`. Only staff-approved refunds (Phase 3F: FINANCE/OWNER, reason, evidence, coverage decision) can be submitted, via `submitApprovedRefundToStripe` (staff tooling; no route, nothing automatic). The simulated adapter remains `submitRefund`'s default.
+- **Verified completion:** `refund.created`, `refund.updated` and `charge.refunded` re-fetch the refund (or the charge with its refunds) → `applyRefundOutcomeTx` inside the webhook transaction. A refund must name an existing RefundRequest, match its recorded charge and approved amount, and (once recorded) its provider id. If Stripe accepted the refund but Mawica's transaction failed, the verified event **adopts** it. Refunds made outside Mawica are never applied; they appear in the report.
+- **Subscription payments:** each verified paid subscription invoice is recorded as a BillingPayment (charge, PaymentIntent, invoice), idempotent on the charge, so subscription payments can be refunded and reconciled.
+- **Disputes:** `charge.dispute.*` → re-fetched dispute mirrored in `BillingDispute` (new table), payment marked disputed, integrity check `DISPUTE_OPEN` until Stripe closes it. Nothing else changes.
+- **Account deletion:** the deletion billing step now uses `stripeCancellationAdapter` by default (approved policy: immediate, no proration, no final invoice; reads first, so a retried step never cancels twice).
+- **Refund that ends coverage:** the end is recorded in the refund's transaction (no network call there); the subscription sweep then cancels the subscription at Stripe (ended in the last 35 days, read first).
+- **Recovery and reporting:** `npm run billing:sweep -- refunds` re-fetches refunds awaiting Stripe for 5+ minutes; `npm run billing:sweep -- finance-report` compares recorded payments with Stripe (amount, refunded amount, untracked refunds, unmirrored disputes): counts only, read-only.
+- **Test safety:** the real gateway refuses to run under the test runner (the test runner loads `.env.local`, which holds a sandbox key).
 
 ### E2F: integration and operational recovery
 - One `billing:reconcile` command running the checkout sweep, the subscription sweep, `sweepLifecycle` and integrity checks, with counts only.
@@ -153,8 +157,9 @@ The test is executed together with the owner after E3, following the procedures 
 | Upgrades and downgrades | monthly→annual immediate (proration invoice paid → APPLIED; declined card 4000 0000 0000 0341 → FAILED, monthly kept); annual→monthly via schedule (test clock to renewal → APPLIED at the monthly price); withdraw a scheduled change (schedule released) | E2D |
 | Cancellation and reactivation | in-app move to Free → CANCEL_SCHEDULED; keep membership → revoked; test clock past the term → ENDED, TO_FREE APPLIED, wallet Free; Portal cancel (if M4 enables it) handled the same way | E2D |
 | Provider failure recovery | Stripe unreachable during a change → retry with the same key sends once; sweep confirms a change Stripe applied before a timeout | E2D |
-| Refunds | pass voluntary refund; statutory; subscription refund with KEEP or END coverage; refund failure | E2E |
-| Account deletion | with an active subscription → cancellation confirmed → deletion completes; payment after closure | E2E |
+| Refunds | staff-approved pass refund (voluntary, statutory); subscription refund with KEEP or END coverage (END → sweep cancels at Stripe); partial refund; refund failure (test card for refund failure); webhook missed → `billing:sweep -- refunds`; a Dashboard refund shows in `finance-report` and is never applied | E2E |
+| Account deletion | with an active subscription → immediate Stripe cancellation → verified end → deletion completes; payment after closure | E2E |
+| Disputes | dispute test card → `BillingDispute` open, payment disputed, `DISPUTE_OPEN` in reconciliation; close (won/lost) → closed; no entitlement change | E2E |
 | Duplicates and webhooks | resend, tamper, unsigned, out of order (invoice before checkout) | all |
 | Entitlement accuracy | ledger and reconciliation zero-drift after every scenario | all |
 | Missed-webhook recovery | listener off → sweeps | E2B/E2C |
@@ -264,3 +269,39 @@ Narrowed: e2b-b1 gateway surface (lists the new calls; forbids customer updates,
 - Schedule phase `duration` support on API 2026-11-18 (`iterations` was the older field).
 - Up to four Stripe reads and writes per change request run outside any database transaction; a Portal session is created without an Idempotency-Key (each is short-lived and harmless).
 - Portal-initiated plan switching is not supported; M4 should leave it off.
+
+### 2 December 2026: E2E refunds, disputes, deletion cancellation and financial reconciliation (automated tests only)
+
+**Migration `20261207090000_e2e_billing_disputes`** (additive: one new table `BillingDispute` with sandbox-only, AUD, amount, id-prefix and closed-state CHECKs; identity immutable; never deleted).
+
+**Code:**
+- `finance.ts`: `stripeRefundAdapter`, `submitApprovedRefundToStripe`, `applyStripeRefundTx`, `recordInvoicePaymentsTx`, `applyStripeDisputeTx`, `sweepRefunds`, `stripeFinancialReport`.
+- `refunds.ts`: the adapter now receives the recorded charge; `submitRefund` holds the refund lock across the provider call (30 s transaction); new `applyRefundOutcomeTx`, `refundExpectation` and `adoptProviderRefundTx`. Phase 3F rules are unchanged.
+- Gateway: refund create and retrieve, charge and dispute retrieve; invoices expanded with payments. Under the test runner the real gateway refuses (StripeUnavailableError).
+- Webhooks: refund and dispute events route to `finance.ts` for charges Mawica recorded; everything else keeps the Phase 2 deferred behaviour.
+- Account deletion defaults to `stripeCancellationAdapter`. The Phase 3 deletion tests now pass the simulated adapter explicitly.
+- The subscription sweep cancels at Stripe a subscription whose coverage a verified refund ended.
+- Sweep script modes `refunds` and `finance-report`.
+
+**Tests:** `tests/e2e-finance.test.ts` (11):
+- the real gateway is offline under tests; status mapping;
+- subscription payments recorded (first invoice and renewal; duplicates and failures add nothing);
+- refund sent once and completed only on the verified refund, `charge.refunded` duplicate, report clean;
+- pending then failed;
+- timeout after Stripe accepted the refund → adopted and completed;
+- missed webhook → sweep;
+- Dashboard refund and forged amount refused, foreign charge deferred;
+- no charge → refused; simulated default unchanged;
+- END_COVERAGE_NOW → ended, sweep cancels at Stripe once;
+- dispute open → reconciliation reports it → closed.
+
+Narrowed guard tests (they now allow exactly these): e2b-b1 gateway surface (the new calls; `createRefund` only from `finance.ts`), e2c boundaries, `stripe-e2-preflight` money-movement guard (`refunds.create` only in the gateway).
+
+**Validation:** suite 1029/1029 ×3 on a fresh database (`mawica_test_e2e_20261202`, all migrations applied); TypeScript clean; ESLint 0 errors (2 pre-existing warnings in `email-resend.test.ts`); `prisma validate` and an empty `migrate diff`; production build; client-bundle secret scan 0; `git diff --check` clean. **No real Stripe call was made; refunds, disputes and deletion cancellation remain pending the sandbox window.**
+
+**Residual risks (to prove in the consolidated sandbox test):**
+- The invoice `payments` expansion shape on API 2026-11-18 (`payments.data.payment.payment_intent.latest_charge`). If it differs, payments are not recorded and the finance report will show nothing for subscriptions; access is unaffected.
+- Restricted-key scopes for refunds, charges and disputes (M6).
+- The refund submission holds a database row lock while Stripe is called (up to 15 s). This is acceptable for staff-initiated refunds; the alternative (call outside the lock) would let a cancellation race the money movement.
+- Disputes are not yet shown to staff anywhere except reconciliation and the audit log; an admin view is E3/E2F.
+- There is still no staff tool or route that calls `submitApprovedRefundToStripe` (by design until the admin console exists); for the sandbox window it is invoked from a one-off script under owner supervision.

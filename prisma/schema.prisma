@@ -304,6 +304,7 @@ model CreditAccount {
   billingOrders        BillingOrder[]
   subscriptionCheckouts SubscriptionCheckout[]
   billingPayments      BillingPayment[]
+  billingDisputes      BillingDispute[]
   /// Phase 3F: set once when the account owner confirmed deletion. A closed wallet never reserves, sends, schedules or switches again,
   /// and delayed billing facts never recreate paid entitlements for it. Never cleared (database trigger).
   closedAt             DateTime?            @db.Timestamptz(3)
@@ -769,9 +770,32 @@ model BillingPayment {
   updatedAt             DateTime             @updatedAt @db.Timestamptz(3)
 
   refundRequests        RefundRequest[]
+  disputes              BillingDispute[]
 
   @@index([accountId, createdAt])
   @@index([stripeInvoiceId])
+}
+
+/// E2E: a card dispute (chargeback) mirrored from the re-fetched Stripe dispute. A finance matter only: nothing automatic.
+model BillingDispute {
+  id              String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId       String         @db.Uuid
+  account         CreditAccount  @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  paymentId       String         @db.Uuid
+  payment         BillingPayment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  stripeDisputeId String         @unique @db.VarChar(255)
+  status          String         @db.VarChar(40)
+  reason          String?        @db.VarChar(60)
+  amount          Int
+  currency        String         @default("aud") @db.Char(3)
+  livemode        Boolean
+  openedAt        DateTime       @db.Timestamptz(3)
+  closedAt        DateTime?      @db.Timestamptz(3)
+  createdAt       DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime       @updatedAt @db.Timestamptz(3)
+
+  @@index([accountId, createdAt])
+  @@index([paymentId])
 }
 
 /// Exactly-once webhook processing. The row is inserted (or reclaimed from FAILED) inside the same transaction as the event's

@@ -9,7 +9,8 @@ import { settleReservation } from "@/modules/wallet/engine";
 import { lifecycleStateOf, type SubRow } from "@/modules/billing/lifecycle-core";
 import { openResolution } from "./resolutions";
 import { configuredDeletionRegistry, RegistryUnavailableError, type DeletionRegistry } from "./registry";
-import { simulatedCancellationAdapter, type CancellationAdapter } from "@/modules/billing/provider-adapters";
+import type { CancellationAdapter } from "@/modules/billing/provider-adapters";
+import { stripeCancellationAdapter } from "@/modules/billing/subscriptions/provider";
 
 /**
  * Account deletion (Stripe Phase 3F, P3-2). Durable and resumable: one AccountDeletion row moves through
@@ -235,7 +236,9 @@ async function step(tx: Tx, d: DRow, now: Date, deps: DeletionDeps): Promise<Del
     case "ACCOUNT_RESTRICTED": {
       const subs = await tx.$queryRaw<{ id: string; ref: string }[]>`
         SELECT id::text, "stripeSubscriptionId" AS ref FROM "BillingSubscription" WHERE "accountId" = ${d.accountId}::uuid AND "entitlementState" <> 'ENDED' AND NOT "cancelAtPeriodEnd"`;
-      for (const s of subs) await (deps.cancellation ?? simulatedCancellationAdapter).requestCancellation({ subscriptionId: s.id, stripeSubscriptionId: s.ref, reason: "ACCOUNT_DELETION" });
+      // E2E: the real adapter by default (approved policy: immediate cancellation, no proration, no automatic refund). It reads
+      // Stripe first, so a retried step never cancels twice; a failure moves the deletion to RETRY_REQUIRED (existing step contract).
+      for (const s of subs) await (deps.cancellation ?? stripeCancellationAdapter).requestCancellation({ subscriptionId: s.id, stripeSubscriptionId: s.ref, reason: "ACCOUNT_DELETION" });
       if (subs.length) await tx.auditLog.create({ data: { action: "account.deletion_cancellation_requested", meta: { subscriptions: subs.length } } });
       await move(tx, d.id, "BILLING_CANCELLATION_PENDING", now);
       return "BILLING_CANCELLATION_PENDING";

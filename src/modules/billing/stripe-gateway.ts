@@ -10,7 +10,8 @@ import { getStripe } from "@/lib/stripe";
  *  - is a read, or a write that carries a deterministic Stripe Idempotency-Key supplied by the caller.
  * E2D adds the subscription-management writes (update, cancel, schedules) and Customer Portal sessions; each is called only by
  * src/modules/billing/subscriptions/provider.ts, which checks Stripe's state first so a retry never repeats an effect.
- * There is deliberately no delete, refund or payment call here.
+ * E2E adds refund creation (staff-approved refunds only, through stripe-refunds.ts) and reads of refunds, charges and disputes.
+ * There is deliberately no delete, payment, payout or dispute-response call here.
  */
 export interface StripeGateway {
   listPricesByLookupKey(lookupKey: string): Promise<Stripe.Price[]>;
@@ -33,6 +34,12 @@ export interface StripeGateway {
   releaseSubscriptionSchedule(scheduleId: string, idempotencyKey: string): Promise<Stripe.SubscriptionSchedule>;
   /** E2D: a Customer Portal session for our own customer, with the owner-approved configuration. */
   createPortalSession(params: Stripe.BillingPortal.SessionCreateParams): Promise<Stripe.BillingPortal.Session>;
+  /** E2E: a refund of an approved amount on one of our charges. */
+  createRefund(params: { charge: string; amount: number; metadata: { mawica_refund_id: string } }, idempotencyKey: string): Promise<Stripe.Refund>;
+  retrieveRefund(refundId: string): Promise<Stripe.Refund>;
+  /** E2E: a charge with its refunds (for charge.refunded and the financial report). */
+  retrieveCharge(chargeId: string): Promise<Stripe.Charge>;
+  retrieveDispute(disputeId: string): Promise<Stripe.Dispute>;
 }
 
 export class StripeUnavailableError extends Error {
@@ -44,6 +51,8 @@ export const STRIPE_READ_TIMEOUT_MS = 8_000;
 export const STRIPE_WRITE_TIMEOUT_MS = 15_000;
 
 function client(): Stripe {
+  // The test runner loads .env.local, which may hold a real sandbox key: tests must always install a fake (never the network).
+  if (process.env.VITEST) throw new StripeUnavailableError();
   const stripe = getStripe();
   if (!stripe) throw new StripeUnavailableError();
   return stripe;
@@ -74,7 +83,8 @@ export const restrictedKeyGateway: StripeGateway = {
     return client().subscriptions.retrieve(subscriptionId, { expand: ["items.data.price"] }, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
   },
   async retrieveInvoice(invoiceId) {
-    return client().invoices.retrieve(invoiceId, { expand: ["lines.data"] }, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
+    // E2E: payments (with their PaymentIntent) so a paid subscription invoice can be recorded as a BillingPayment.
+    return client().invoices.retrieve(invoiceId, { expand: ["lines.data", "payments.data.payment.payment_intent"] }, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
   },
   async updateSubscription(subscriptionId, params, idempotencyKey) {
     return client().subscriptions.update(subscriptionId, params, { idempotencyKey, timeout: STRIPE_WRITE_TIMEOUT_MS });
@@ -96,6 +106,18 @@ export const restrictedKeyGateway: StripeGateway = {
   },
   async createPortalSession(params) {
     return client().billingPortal.sessions.create(params, { timeout: STRIPE_WRITE_TIMEOUT_MS });
+  },
+  async createRefund(params, idempotencyKey) {
+    return client().refunds.create({ charge: params.charge, amount: params.amount, metadata: { ...params.metadata } }, { idempotencyKey, timeout: STRIPE_WRITE_TIMEOUT_MS });
+  },
+  async retrieveRefund(refundId) {
+    return client().refunds.retrieve(refundId, {}, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
+  },
+  async retrieveCharge(chargeId) {
+    return client().charges.retrieve(chargeId, { expand: ["refunds"] }, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
+  },
+  async retrieveDispute(disputeId) {
+    return client().disputes.retrieve(disputeId, {}, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
   },
 };
 
