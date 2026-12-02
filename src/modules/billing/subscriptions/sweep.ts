@@ -4,6 +4,11 @@ import { CHECKOUT_LIFETIME_MS } from "@/modules/billing/checkout/premium-pass";
 import { SWEEP_BATCH, SWEEP_MIN_AGE_MS, type SweepOptions, type SweepSummary } from "@/modules/billing/checkout/sweep";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { applySubscriptionCheckoutSession, syncSubscription } from "@/modules/billing/subscriptions/adapter";
+import { releaseOrphanSchedule, submitChange } from "@/modules/billing/subscriptions/provider";
+import { failUnsubmittedChange } from "@/modules/billing/switching";
+
+/** E2D: an unsubmitted change is retried for this long, then closed as FAILED (the customer can request again). */
+export const CHANGE_SUBMIT_GIVE_UP_MS = 24 * 3_600_000;
 
 /**
  * E2C: the safety net for missed or delayed subscription webhooks (master plan §5). Same adapter and locks as the webhook, so the
@@ -11,7 +16,9 @@ import { applySubscriptionCheckoutSession, syncSubscription } from "@/modules/bi
  * subscriptions`) or tests. Errors are counted (never logged with identifiers); the next run retries.
  *  1. subscription checkout attempts still OPEN after five minutes → their session's state (complete → subscription synced; expired → closed);
  *     attempts that never recorded a session are closed once they could no longer be payable (NO_SESSION);
- *  2. every subscription that has not ENDED → re-synced from Stripe (renewals, failures, cancellations, suspension, end).
+ *  2. every subscription that has not ENDED → re-synced from Stripe (renewals, failures, cancellations, suspension, end);
+ *  3. E2D: open changes Stripe has not confirmed after five minutes → sent again (Stripe's state is checked first, so nothing repeats);
+ *     after a day of failures → FAILED; Mawica schedules no open change needs any more → released.
  */
 export async function reconcileSubscriptions(opts: SweepOptions = {}): Promise<SweepSummary> {
   const now = opts.now ?? new Date();
@@ -50,8 +57,26 @@ export async function reconcileSubscriptions(opts: SweepOptions = {}): Promise<S
     try {
       const r = await db.$transaction((tx) => syncSubscription(tx, ref, { eventAt: now, now }), { timeout: 30_000, maxWait: 15_000 });
       tally(r.outcome);
+      const released = await releaseOrphanSchedule(ref);
+      if (released === "RELEASED" || released === "FOREIGN") tally(`SCHEDULE_${released}`);
     } catch {
       summary.errors++;
+    }
+  }
+
+  const changes = await db.$queryRaw<{ id: string; createdAt: Date }[]>`
+    SELECT id::text, "createdAt" FROM "SubscriptionChange"
+     WHERE status IN ('AWAITING_SETTLEMENT','SCHEDULED') AND "providerSubmittedAt" IS NULL AND "createdAt" < ${new Date(now.getTime() - SWEEP_MIN_AGE_MS)}
+       AND (${scope}::uuid IS NULL OR "accountId" = ${scope}::uuid)
+     ORDER BY "createdAt" LIMIT ${opts.limit ?? SWEEP_BATCH}`;
+  for (const c of changes) {
+    summary.checked++;
+    try {
+      const r = await submitChange(c.id, now);
+      tally(`CHANGE_${r}`);
+    } catch {
+      if (c.createdAt.getTime() < now.getTime() - CHANGE_SUBMIT_GIVE_UP_MS && await failUnsubmittedChange(c.id, now).catch(() => false)) tally("CHANGE_FAILED_UNSUBMITTED");
+      else summary.errors++;
     }
   }
   return summary;

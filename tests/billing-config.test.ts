@@ -95,7 +95,10 @@ describe("payment feature gates (all purchasing disabled in Phase 2)", () => {
   it("no page, layout or component imports pricing or billing code yet (no customer-facing price or purchase surface in E1)", () => {
     // E2B B2: exactly two server routes may reach billing code, both behind the purchase gate (404 while closed). No page or component.
     // E2C adds two more, behind the SUBSCRIPTION gate (subscriptionCheckoutOpen: checkout AND subscriptions AND the runtime guard).
-    const E2C_ROUTES = [path.join("src", "app", "api", "billing", "checkout", "subscription", "route.ts"), path.join("src", "app", "api", "billing", "subscription", "route.ts")];
+    // E2D adds four more (plan change, change withdrawal, keep membership, Customer Portal), behind the same subscription gate.
+    const E2C_ROUTES = [path.join("src", "app", "api", "billing", "checkout", "subscription", "route.ts"), path.join("src", "app", "api", "billing", "subscription", "route.ts"),
+      path.join("src", "app", "api", "billing", "subscription", "change", "route.ts"), path.join("src", "app", "api", "billing", "subscription", "change", "[id]", "route.ts"),
+      path.join("src", "app", "api", "billing", "subscription", "keep", "route.ts"), path.join("src", "app", "api", "billing", "portal", "route.ts")];
     const E2B_ROUTES = [path.join("src", "app", "api", "billing", "checkout", "premium-pass", "route.ts"), path.join("src", "app", "api", "billing", "orders", "[id]", "route.ts"), ...E2C_ROUTES];
     const ui = walk("src/app").concat(walk("src/components")).filter((f) => !f.startsWith(path.join("src", "app", "api", "stripe")) && !E2B_ROUTES.includes(f));
     // E2B B4: these server files may read ONLY the purchase gate (a boolean); no other billing, pricing or Stripe code.

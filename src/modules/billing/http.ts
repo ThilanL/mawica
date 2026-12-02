@@ -11,6 +11,7 @@ import { CheckoutError } from "@/modules/billing/checkout/premium-pass";
 import { SubscriptionCheckoutError } from "@/modules/billing/checkout/subscription";
 import { premiumCheckoutOpen } from "@/modules/billing/purchase-gate";
 import { StripeUnavailableError } from "@/modules/billing/stripe-gateway";
+import { SubscriptionManageError } from "@/modules/billing/subscriptions/manage";
 
 export { json };
 
@@ -47,6 +48,17 @@ const MESSAGES: Partial<Record<string, string>> = {
   ALREADY_SUBSCRIBED: "You already have a membership. Manage it from your account.",
   SUBSCRIPTION_PROCESSING: "Your membership payment is being confirmed.",
   CHECKOUT_CLOSED: "This checkout has ended. Please start again.",
+  NO_SUBSCRIPTION: "You do not have a membership to change.",
+  NO_CHANGE: "You are already on this plan.",
+  CANCELLATION_SCHEDULED: "Your membership is set to end. Keep it first, then change it.",
+  CHANGE_IN_PROGRESS: "A change to your membership is already being confirmed.",
+  NOT_ALLOWED_IN_STATE: "Your membership cannot be changed right now.",
+  UNSUPPORTED: "That change is not available.",
+  KEY_REUSED: "That request key was already used for a different request.",
+  PROVIDER_UNAVAILABLE: "Billing is temporarily unavailable. Please try again shortly.",
+  NOT_CANCELLING: "Your membership is not set to end.",
+  PORTAL_UNAVAILABLE: "Billing management is not available yet.",
+  NO_BILLING_ACCOUNT: "There is no billing account to manage yet.",
 };
 
 /** Maps billing errors to short, safe responses. Unknown errors become a generic 500 and are never echoed. */
@@ -58,6 +70,10 @@ export function billingErrorResponse(e: unknown): Response {
   if (e instanceof SubscriptionCheckoutError) {
     if (e.code === "NOT_AVAILABLE") return notFound();
     return json({ error: MESSAGES[e.code] ?? "Request refused", code: e.code, ...(e.checkoutId && e.code === "SUBSCRIPTION_PROCESSING" ? { checkoutId: e.checkoutId } : {}) }, e.status);
+  }
+  if (e instanceof SubscriptionManageError) {
+    if (e.code === "NOT_FOUND") return notFound();
+    return json({ error: MESSAGES[e.code] ?? "Request refused", code: e.code }, e.status);
   }
   if (e instanceof AccountClosedError) return json({ error: "This account is closed.", code: "ACCOUNT_CLOSED" }, 409);
   if (e instanceof BillingCustomerError) {

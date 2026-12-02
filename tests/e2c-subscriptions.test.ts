@@ -11,10 +11,11 @@ import { allPurchasingDisabled, PAYMENT_GATES } from "@/modules/billing/flags";
 import { reconcileAll } from "@/modules/billing/integrity";
 import { clearPriceCache, type ResolvedPrice } from "@/modules/billing/prices";
 import { subscriptionCheckoutOpen } from "@/modules/billing/purchase-gate";
-import { __setStripeGatewayForTests, type StripeGateway } from "@/modules/billing/stripe-gateway";
+import { __setStripeGatewayForTests } from "@/modules/billing/stripe-gateway";
 import { invoiceFacts, statusFacts } from "@/modules/billing/subscriptions/adapter";
 import { reconcileSubscriptions } from "@/modules/billing/subscriptions/sweep";
 import { ensureWallet, walletSummary } from "@/modules/wallet/wallet";
+import { fakeStripe, nowS, PRICES, seq } from "./stubs/fake-stripe-subscriptions";
 
 // E2C: Plus subscription Checkout, the Stripe → Mawica subscription adapter (through the real signed webhook route), the subscription
 // sweep and the new reconciliation checks. Stripe is a fake gateway (no network); obviously fake Stripe-shaped ids only. The committed
@@ -23,113 +24,7 @@ import { ensureWallet, walletSummary } from "@/modules/wallet/wallet";
 
 const SECRET = "whsec_vitest_only_" + "e2ce2ce2ce2ce2ce2ce2ce2ce2ce2ce2c";
 const PREFIX = `evt_vitest_e2c_${Date.now().toString(36)}_`;
-const DAY = 86_400;
-let n = 0;
-const seq = () => `${Date.now().toString(36)}${(++n).toString(36)}`;
 const key = () => crypto.randomUUID().replace(/-/g, "");
-const dec = (v: string) => ({ toString: () => v }) as unknown as Stripe.Price["unit_amount_decimal"];
-const nowS = () => Math.floor(Date.now() / 1000);
-const PRICES = {
-  plus_month: { id: "price_fake_plus_month", amount: 1000, interval: "month", lookup: "mawica_plus_month_aud_v1" },
-  plus_year: { id: "price_fake_plus_year", amount: 6000, interval: "year", lookup: "mawica_plus_year_aud_v1" },
-} as const;
-
-type Sess = { params: Stripe.Checkout.SessionCreateParams; phase: "open" | "complete" | "expired"; sub: string | null };
-type Sub = { customer: string; price: string; status: string; cancelAtPeriodEnd: boolean; canceledAt: number | null; endedAt: number | null; latest: string | null; metadata: Record<string, string> };
-type Inv = { sub: string; status: "paid" | "open" | "draft"; reason: string; amountPaid: number; attempts: number; paidAt: number | null; start: number; end: number; price: string; amount: number; currency: string };
-
-function fakeStripe() {
-  const sessions = new Map<string, Sess>();
-  const subs = new Map<string, Sub>();
-  const invoices = new Map<string, Inv>();
-  const customers = new Map<string, Stripe.Customer>();
-  const calls = { create: 0, expire: 0, retrieveSub: 0, retrieveInv: 0 };
-  const priceObj = (code: keyof typeof PRICES) => ({
-    id: PRICES[code].id, object: "price", active: true, livemode: false, lookup_key: PRICES[code].lookup, currency: "aud", unit_amount: PRICES[code].amount,
-    unit_amount_decimal: dec(String(PRICES[code].amount)), billing_scheme: "per_unit", type: "recurring", recurring: { interval: PRICES[code].interval, interval_count: 1 },
-    metadata: { mawica_catalogue_code: code }, product: { id: "mawica_plus", object: "product", active: true },
-  }) as unknown as Stripe.Price;
-  const amountOf = (priceId: string) => Object.values(PRICES).find((p) => p.id === priceId)!.amount;
-  const buildSession = (id: string): Stripe.Checkout.Session => {
-    const r = sessions.get(id);
-    if (!r) throw new Error("No such checkout session");
-    const price = (r.params.line_items![0] as { price: string }).price;
-    return {
-      id, object: "checkout.session", livemode: false, mode: "subscription", client_reference_id: r.params.client_reference_id, metadata: { ...r.params.metadata },
-      customer: r.params.customer, amount_total: amountOf(price), currency: "aud", expires_at: r.params.expires_at, status: r.phase,
-      url: r.phase === "open" ? `https://checkout.stripe.com/c/pay/${id}` : null, subscription: r.sub,
-    } as unknown as Stripe.Checkout.Session;
-  };
-  const buildSub = (id: string): Stripe.Subscription => {
-    const s = subs.get(id);
-    if (!s) throw new Error("No such subscription");
-    return {
-      id, object: "subscription", livemode: false, customer: s.customer, status: s.status, cancel_at_period_end: s.cancelAtPeriodEnd, cancel_at: null,
-      canceled_at: s.canceledAt, ended_at: s.endedAt, latest_invoice: s.latest, metadata: { ...s.metadata },
-      items: { object: "list", data: [{ id: `si_fake_${id}`, quantity: 1, price: { id: s.price } }] },
-    } as unknown as Stripe.Subscription;
-  };
-  const buildInv = (id: string): Stripe.Invoice => {
-    const i = invoices.get(id);
-    if (!i) throw new Error("No such invoice");
-    return {
-      id, object: "invoice", livemode: false, currency: i.currency, status: i.status, billing_reason: i.reason, amount_paid: i.amountPaid, attempted: i.attempts > 0, attempt_count: i.attempts,
-      status_transitions: { paid_at: i.paidAt, finalized_at: i.start, marked_uncollectible_at: null, voided_at: null },
-      parent: { type: "subscription_details", quote_details: null, subscription_details: { subscription: i.sub, metadata: subs.get(i.sub)?.metadata ?? null } },
-      lines: { object: "list", data: [{ id: `il_fake_${id}`, amount: i.amount, period: { start: i.start, end: i.end }, pricing: { type: "price_details", price_details: { price: i.price, product: "mawica_plus" } } }] },
-    } as unknown as Stripe.Invoice;
-  };
-  const gateway: StripeGateway = {
-    async listPricesByLookupKey(lookup) { return Object.entries(PRICES).filter(([, p]) => p.lookup === lookup).map(([c]) => priceObj(c as keyof typeof PRICES)); },
-    async createCustomer({ accountId }, k) {
-      if (!customers.has(k)) customers.set(k, { id: `cus_fake_${seq()}`, object: "customer", livemode: false, metadata: { mawica_account_id: accountId } } as unknown as Stripe.Customer);
-      return customers.get(k)!;
-    },
-    async createCheckoutSession(params, k) {
-      calls.create++;
-      const existing = [...sessions.entries()].find(([, s]) => (s.params as { _k?: string })._k === k);
-      if (existing) return buildSession(existing[0]); // Stripe idempotency: same key → same session
-      const id = `cs_test_fake_${seq()}`;
-      sessions.set(id, { params: { ...params, _k: k } as Stripe.Checkout.SessionCreateParams, phase: "open", sub: null });
-      return buildSession(id);
-    },
-    async retrieveCheckoutSession(id) { return buildSession(id); },
-    async expireCheckoutSession(id) {
-      calls.expire++;
-      const r = sessions.get(id)!;
-      if (r.phase === "open") r.phase = "expired";
-      return buildSession(id);
-    },
-    async retrieveSubscription(id) { calls.retrieveSub++; return buildSub(id); },
-    async retrieveInvoice(id) { calls.retrieveInv++; return buildInv(id); },
-  };
-  /** The customer pays: Stripe creates the subscription and its first (paid) invoice. */
-  const pay = (sessionId: string, opts: { paid?: boolean; amount?: number } = {}) => {
-    const r = sessions.get(sessionId)!;
-    const subId = `sub_fake_${seq()}`;
-    const invId = `in_fake_${seq()}`;
-    const price = (r.params.line_items![0] as { price: string }).price;
-    const t = nowS();
-    const len = price === PRICES.plus_year.id ? 365 * DAY : 30 * DAY;
-    const paid = opts.paid ?? true;
-    subs.set(subId, { customer: r.params.customer as string, price, status: paid ? "active" : "incomplete", cancelAtPeriodEnd: false, canceledAt: null, endedAt: null, latest: invId, metadata: { ...(r.params.subscription_data!.metadata as Record<string, string>) } });
-    invoices.set(invId, { sub: subId, status: paid ? "paid" : "open", reason: "subscription_create", amountPaid: paid ? (opts.amount ?? amountOf(price)) : 0, attempts: 1, paidAt: paid ? t : null, start: t, end: t + len, price, amount: opts.amount ?? amountOf(price), currency: "aud" });
-    r.phase = "complete";
-    r.sub = subId;
-    return { subId, invId };
-  };
-  /** The next period's invoice (renewal), paid or failed. */
-  const renew = (subId: string, paid: boolean) => {
-    const s = subs.get(subId)!;
-    const last = invoices.get(s.latest!)!;
-    const invId = `in_fake_${seq()}`;
-    invoices.set(invId, { sub: subId, status: paid ? "paid" : "open", reason: "subscription_cycle", amountPaid: paid ? last.amount : 0, attempts: 1, paidAt: paid ? nowS() : null, start: last.end, end: last.end + (last.end - last.start), price: last.price, amount: last.amount, currency: "aud" });
-    s.latest = invId;
-    s.status = paid ? "active" : "past_due";
-    return invId;
-  };
-  return { gateway, calls, sessions, subs, invoices, pay, renew };
-}
 
 function signedPost(event: object) {
   const payload = JSON.stringify(event);
@@ -407,6 +302,8 @@ describe("boundaries", () => {
     expect(src).toMatch(/applyBillingFactTx\(tx, f, opts\.now\)/);
     expect(src).not.toMatch(/INSERT INTO "CreditGrant"|creditGrant\.|grantPremiumPasses|reserveCredits|assignPlan|UPDATE "CreditAccount"|SET "entitlementState"|"paidThrough" =/);
     const gw = readFileSync("src/modules/billing/stripe-gateway.ts", "utf8");
-    expect(gw).not.toMatch(/subscriptions\.(update|cancel|create)|invoices\.(pay|update|create)|refunds/);
+    expect(gw).not.toMatch(/subscriptions\.create|invoices\.(pay|update|create)|refunds/);
+    // E2D: the adapter only reads Stripe; subscription writes live in provider.ts.
+    expect(src).not.toMatch(/updateSubscription|cancelSubscription|Schedule\(|createPortalSession/);
   });
 });

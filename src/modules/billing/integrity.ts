@@ -65,7 +65,9 @@ const CHECKS: Record<string, string> = {
                                      AND NOT EXISTS (SELECT 1 FROM "BillingSubscription" s WHERE s."stripeSubscriptionId" = c."stripeSubscriptionId" AND s."accountId" = c."accountId")`,
   // E2C: a subscription mirrored from Stripe must belong to the wallet of the checkout attempt that created it.
   SUBSCRIPTION_CHECKOUT_OWNER_MISMATCH: `SELECT s.id::text AS ref FROM "BillingSubscription" s JOIN "SubscriptionCheckout" c ON c."stripeSubscriptionId" = s."stripeSubscriptionId"
-                                           WHERE c."accountId" <> s."accountId" OR c."customerId" <> s."customerId" OR c."stripePriceId" <> s."stripePriceId"`,
+                                           WHERE c."accountId" <> s."accountId" OR c."customerId" <> s."customerId"
+                                              OR (c."stripePriceId" <> s."stripePriceId" AND NOT EXISTS (SELECT 1 FROM "SubscriptionChange" x
+                                                    WHERE x."subscriptionId" = s.id AND x.status = 'APPLIED' AND x."targetPriceId" = s."stripePriceId"))`, // E2D: an applied change moves the price
   OPEN_MATTER_WITHOUT_CONTACT_PURPOSE: `SELECT id::text AS ref FROM "FinancialResolution" WHERE status = 'OPEN' AND "contactEmail" IS NOT NULL AND ("contactPurpose" IS NULL OR "contactRetainUntil" IS NULL)`,
 };
 

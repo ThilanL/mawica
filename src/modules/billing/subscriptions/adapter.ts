@@ -23,8 +23,10 @@ import { logWebhook } from "@/modules/billing/webhook/log";
  *
  * Fact ids are derived from Stripe ids, so the same state seen twice is a DUPLICATE in Phase 3C (no double effect).
  * A subscription is Mawica's only when it came from one of our SubscriptionCheckout attempts (created only while the gate was open)
- * and its customer maps to the same wallet through Stripe's object graph (metadata is a cross-check only). Proration invoices
- * (subscription_update) and price changes belong to E2D switching and are left untouched here.
+ * and its customer maps to the same wallet through Stripe's object graph (metadata is a cross-check only).
+ * E2D: a subscription may also carry the target price of its OPEN change (Mawica sent it: provider.ts). A proration invoice
+ * (subscription_update) for an IMMEDIATE change → CHANGE_SETTLED / CHANGE_PAYMENT_FAILED; a renewal at the target price of an
+ * AT_RENEWAL change → PAYMENT_SUCCEEDED with that price (Phase 3D applies the change at the renewal). Any other price is refused.
  * Callers hold no lock: this takes the per-subscription advisory lock, then Phase 3C locks subscription → wallet.
  */
 
@@ -55,11 +57,28 @@ function lineFor(invoice: Stripe.Invoice, priceId: string): Stripe.InvoiceLineIt
   return lines.length === 1 ? lines[0] : null;
 }
 
-/** Pure: the facts one invoice proves for one local subscription (exported for tests). */
-export function invoiceFacts(invoice: Stripe.Invoice, local: { accountId: string; subscriptionRef: string; priceId: string; amount: number }, failedAt: Date): VerifiedBillingFact[] | "MISMATCH" | "SKIP" {
+export type OpenChangePrice = { id: string; effectiveMode: "IMMEDIATE" | "AT_RENEWAL"; priceId: string; amount: number };
+
+/** Pure: the facts one invoice proves for one local subscription (exported for tests). `change`: its open IMMEDIATE change, if any. */
+export function invoiceFacts(invoice: Stripe.Invoice, local: { accountId: string; subscriptionRef: string; priceId: string; amount: number }, failedAt: Date, change?: OpenChangePrice): VerifiedBillingFact[] | "MISMATCH" | "SKIP" {
   if (invoice.livemode || subscriptionOfInvoice(invoice) !== local.subscriptionRef) return "MISMATCH";
+  if (invoice.billing_reason === "subscription_update") {
+    if (!change || change.effectiveMode !== "IMMEDIATE") return "SKIP"; // not a Mawica-requested change: never treated as settlement
+    const line = lineFor(invoice, change.priceId);
+    if (!line || invoice.currency !== "aud" || line.amount !== change.amount) return "MISMATCH";
+    const cbase = { subscriptionRef: local.subscriptionRef, accountId: local.accountId, changeRef: change.id, invoiceRef: invoice.id! };
+    if (invoice.status === "paid") {
+      const paidAt = sec(invoice.status_transitions?.paid_at);
+      if (!paidAt) return "MISMATCH";
+      return [{ ...cbase, kind: "CHANGE_SETTLED", factId: `inv_change:${invoice.id}`, amountMinor: invoice.total, currency: "aud", coveredFrom: new Date(line.period.start * 1000), coveredTo: new Date(line.period.end * 1000), priceRef: change.priceId, occurredAt: paidAt }];
+    }
+    if (invoice.status === "open" && invoice.attempted && invoice.attempt_count > 0) {
+      return [{ ...cbase, kind: "CHANGE_PAYMENT_FAILED", factId: `inv_change_failed:${invoice.id}:${invoice.attempt_count}`, occurredAt: failedAt }];
+    }
+    return "SKIP";
+  }
   const reason = invoice.billing_reason === "subscription_create" ? "CREATE" : invoice.billing_reason === "subscription_cycle" ? "CYCLE" : null;
-  if (!reason) return "SKIP"; // proration / manual invoices: E2D
+  if (!reason) return "SKIP"; // manual / other invoices: no fact
   const line = lineFor(invoice, local.priceId);
   if (!line || invoice.currency !== "aud" || line.amount !== local.amount) return "MISMATCH";
   const base = { subscriptionRef: local.subscriptionRef, accountId: local.accountId };
@@ -117,6 +136,16 @@ async function attemptFor(tx: Tx, sub: Stripe.Subscription): Promise<AttemptRow 
   return rows[0];
 }
 
+/** The open change's target price (only once Mawica resolved it), with the catalogue amount every invoice line must show for it. */
+async function openChangePrice(tx: Tx, subscriptionId: string): Promise<OpenChangePrice | undefined> {
+  const [c] = await tx.$queryRaw<{ id: string; effectiveMode: "IMMEDIATE" | "AT_RENEWAL"; priceId: string; toPlan: string; toInterval: string }[]>`
+    SELECT id::text, "effectiveMode", "targetPriceId" AS "priceId", "toPlan", "toInterval"::text AS "toInterval" FROM "SubscriptionChange"
+     WHERE "subscriptionId" = ${subscriptionId}::uuid AND status IN ('AWAITING_SETTLEMENT','SCHEDULED') AND "targetPriceId" IS NOT NULL`;
+  if (!c) return undefined;
+  const entry = CATALOGUE.find((e) => e.code === `${c.toPlan}_${c.toInterval === "YEAR" ? "year" : "month"}`);
+  return entry ? { id: c.id, effectiveMode: c.effectiveMode, priceId: c.priceId, amount: entry.amountCents } : undefined;
+}
+
 function ignored(outcome: SubscriptionSyncOutcome): SubscriptionSyncResult {
   logWebhook("warn", "subscription not applied", { outcome, code: "E2C_SUBSCRIPTION" }); // allow-listed fields only
   return { status: "IGNORED", outcome, applied: [] };
@@ -141,7 +170,9 @@ export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Dat
 
   const items = sub.items?.data ?? [];
   const priceId = local?.stripePriceId ?? attempt!.stripePriceId;
-  if (items.length !== 1 || items[0].quantity !== 1 || idOf(items[0].price) !== priceId) return ignored("PRICE_MISMATCH");
+  const change = local ? await openChangePrice(tx, local.id) : undefined;
+  const itemPrice = items.length === 1 ? idOf(items[0].price) : null;
+  if (items.length !== 1 || items[0].quantity !== 1 || (itemPrice !== priceId && itemPrice !== change?.priceId)) return ignored("PRICE_MISMATCH");
   const entry = CATALOGUE.find((e) => e.code === (attempt?.catalogueCode ?? ""));
 
   if (!local) {
@@ -160,8 +191,9 @@ export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Dat
       VALUES (${accountId}::uuid, ${attempt!.customerId}::uuid, ${sub.id}, ${priceId}, ${entry.code}, ${entry.plan}, ${entry.interval === "year" ? "YEAR" : "MONTH"}::"BillingInterval", ${sub.status.slice(0, 32)}, 'PENDING', false, now())`;
     local = (await localRow(tx, ref))!;
   }
-  // The amount every create/cycle invoice must show: the attempt's server-resolved amount, else the catalogue's (E2C: never changes).
-  const amount = attempt?.amountTotal ?? CATALOGUE.find((e) => e.code === local!.catalogueCode)?.amountCents ?? 0;
+  // The amount every create/cycle invoice must show for the CURRENT plan: the attempt's server-resolved amount while the plan is the one
+  // it bought, else the catalogue's (after an applied E2D change).
+  const amount = attempt && attempt.catalogueCode === local.catalogueCode ? attempt.amountTotal : CATALOGUE.find((e) => e.code === local!.catalogueCode)?.amountCents ?? 0;
 
   const applied: string[] = [];
   let rejected = false;
@@ -183,7 +215,10 @@ export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Dat
   if (latest && !invoiceIds.has(latest)) invoices.push(await stripeGateway().retrieveInvoice(latest));
   let mismatch = false;
   for (const inv of invoices) {
-    const facts = invoiceFacts(inv, { accountId, subscriptionRef: sub.id, priceId, amount }, opts.eventAt);
+    let facts = invoiceFacts(inv, { accountId, subscriptionRef: sub.id, priceId, amount }, opts.eventAt, change);
+    if (facts === "MISMATCH" && change?.effectiveMode === "AT_RENEWAL") {
+      facts = invoiceFacts(inv, { accountId, subscriptionRef: sub.id, priceId: change.priceId, amount: change.amount }, opts.eventAt);
+    }
     if (facts === "MISMATCH") { mismatch = true; continue; }
     if (facts === "SKIP") continue;
     for (const f of facts) await apply(f);

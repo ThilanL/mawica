@@ -27,6 +27,7 @@ import { premiumCheckoutOpen, purchaseRuntimeAllowed } from "@/modules/billing/p
 import { __setStripeGatewayForTests, type StripeGateway } from "@/modules/billing/stripe-gateway";
 import { AccountClosedError, intentRefFor } from "@/modules/wallet/engine";
 import { ensureWallet } from "@/modules/wallet/wallet";
+import { noSubscriptionWrites } from "./stubs/fake-stripe-subscriptions";
 
 const T0 = new Date("2027-04-01T09:00:00.000Z");
 const SITE = "http://localhost:3000";
@@ -78,6 +79,7 @@ function fakeGateway(opts: FakeOpts = {}) {
     async expireCheckoutSession(id) { calls.expire.push(id); const s = byId.get(id); if (s) s.status = "expired"; return { ...s! }; },
     async retrieveSubscription() { throw new Error("subscriptions are not used here (E2C)"); },
     async retrieveInvoice() { throw new Error("invoices are not used here (E2C)"); },
+    ...noSubscriptionWrites,
   };
   return { gateway, calls, sessions: byId };
 }

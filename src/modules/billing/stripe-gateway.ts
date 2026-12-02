@@ -7,8 +7,10 @@ import { getStripe } from "@/lib/stripe";
  * network (tests install a fake through `__setStripeGatewayForTests`). Every call:
  *  - uses the server's restricted sandbox key (getStripe() returns null for anything else: sk_, live, organization, missing);
  *  - has an explicit timeout, so a slow Stripe call can never hold a database transaction open past its own limit;
- *  - is a read, or a create that carries a deterministic Stripe Idempotency-Key supplied by the caller.
- * There is deliberately no update, delete, refund or payment call here.
+ *  - is a read, or a write that carries a deterministic Stripe Idempotency-Key supplied by the caller.
+ * E2D adds the subscription-management writes (update, cancel, schedules) and Customer Portal sessions; each is called only by
+ * src/modules/billing/subscriptions/provider.ts, which checks Stripe's state first so a retry never repeats an effect.
+ * There is deliberately no delete, refund or payment call here.
  */
 export interface StripeGateway {
   listPricesByLookupKey(lookupKey: string): Promise<Stripe.Price[]>;
@@ -20,6 +22,17 @@ export interface StripeGateway {
   retrieveSubscription(subscriptionId: string): Promise<Stripe.Subscription>;
   /** E2C: the authoritative invoice (lines with their periods and prices). */
   retrieveInvoice(invoiceId: string): Promise<Stripe.Invoice>;
+  /** E2D: plan/interval change or cancel-at-period-end on our own subscription. */
+  updateSubscription(subscriptionId: string, params: Stripe.SubscriptionUpdateParams, idempotencyKey: string): Promise<Stripe.Subscription>;
+  /** E2D: immediate cancellation without proration or a final invoice (approved policy for account deletion). */
+  cancelSubscription(subscriptionId: string, idempotencyKey: string): Promise<Stripe.Subscription>;
+  retrieveSubscriptionSchedule(scheduleId: string): Promise<Stripe.SubscriptionSchedule>;
+  createSubscriptionSchedule(params: Stripe.SubscriptionScheduleCreateParams, idempotencyKey: string): Promise<Stripe.SubscriptionSchedule>;
+  updateSubscriptionSchedule(scheduleId: string, params: Stripe.SubscriptionScheduleUpdateParams, idempotencyKey: string): Promise<Stripe.SubscriptionSchedule>;
+  /** E2D: detaches a schedule, leaving the subscription on its current phase. */
+  releaseSubscriptionSchedule(scheduleId: string, idempotencyKey: string): Promise<Stripe.SubscriptionSchedule>;
+  /** E2D: a Customer Portal session for our own customer, with the owner-approved configuration. */
+  createPortalSession(params: Stripe.BillingPortal.SessionCreateParams): Promise<Stripe.BillingPortal.Session>;
 }
 
 export class StripeUnavailableError extends Error {
@@ -62,6 +75,27 @@ export const restrictedKeyGateway: StripeGateway = {
   },
   async retrieveInvoice(invoiceId) {
     return client().invoices.retrieve(invoiceId, { expand: ["lines.data"] }, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
+  },
+  async updateSubscription(subscriptionId, params, idempotencyKey) {
+    return client().subscriptions.update(subscriptionId, params, { idempotencyKey, timeout: STRIPE_WRITE_TIMEOUT_MS });
+  },
+  async cancelSubscription(subscriptionId, idempotencyKey) {
+    return client().subscriptions.cancel(subscriptionId, { prorate: false, invoice_now: false }, { idempotencyKey, timeout: STRIPE_WRITE_TIMEOUT_MS });
+  },
+  async retrieveSubscriptionSchedule(scheduleId) {
+    return client().subscriptionSchedules.retrieve(scheduleId, {}, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
+  },
+  async createSubscriptionSchedule(params, idempotencyKey) {
+    return client().subscriptionSchedules.create(params, { idempotencyKey, timeout: STRIPE_WRITE_TIMEOUT_MS });
+  },
+  async updateSubscriptionSchedule(scheduleId, params, idempotencyKey) {
+    return client().subscriptionSchedules.update(scheduleId, params, { idempotencyKey, timeout: STRIPE_WRITE_TIMEOUT_MS });
+  },
+  async releaseSubscriptionSchedule(scheduleId, idempotencyKey) {
+    return client().subscriptionSchedules.release(scheduleId, {}, { idempotencyKey, timeout: STRIPE_WRITE_TIMEOUT_MS });
+  },
+  async createPortalSession(params) {
+    return client().billingPortal.sessions.create(params, { timeout: STRIPE_WRITE_TIMEOUT_MS });
   },
 };
 

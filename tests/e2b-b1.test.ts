@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type Stripe from "stripe";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import { BillingCustomerError, customerIdempotencyKey, ensureBillingCustomer } f
 import { __setStripeGatewayForTests, type StripeGateway } from "@/modules/billing/stripe-gateway";
 import { AccountClosedError } from "@/modules/wallet/engine";
 import { ensureWallet } from "@/modules/wallet/wallet";
+import { noSubscriptionWrites } from "./stubs/fake-stripe-subscriptions";
 
 // E2B phase B1: price resolution, Stripe Customer creation and reuse, and the BillingOrder guards. No network: a fake gateway
 // stands in for Stripe. Obviously fake Stripe-shaped ids only.
@@ -37,6 +38,7 @@ function fakeGateway(opts: FakeOpts = {}): { gateway: StripeGateway; calls: Call
     async expireCheckoutSession() { throw new Error("not used in B1"); },
     async retrieveSubscription() { throw new Error("subscriptions are not used here (E2C)"); },
     async retrieveInvoice() { throw new Error("invoices are not used here (E2C)"); },
+    ...noSubscriptionWrites,
   };
   return { gateway, calls };
 }
@@ -285,11 +287,30 @@ describe("BillingOrder database guards (migration 20261204090000_e2b_premium_che
 });
 
 describe("Stripe gateway surface", () => {
-  it("can only list prices, create customers and create, read or expire Checkout Sessions (no update, delete, refund or payment call)", () => {
+  it("can only list prices, create customers, use Checkout Sessions and manage our own subscriptions (no delete, refund or payment call)", () => {
     const src = readFileSync(path.resolve(__dirname, "../src/modules/billing/stripe-gateway.ts"), "utf8");
     const calls = [...src.matchAll(/client\(\)\.([\w.]+)\(/g)].map((m) => m[1]).sort();
-    // E2C adds two READS only (subscription and invoice re-fetch for the adapter).
-    expect(calls).toEqual(["checkout.sessions.create", "checkout.sessions.expire", "checkout.sessions.retrieve", "customers.create", "invoices.retrieve", "prices.list", "subscriptions.retrieve"]);
-    expect(src).not.toMatch(/email\s*:|\.update\(|\.del\(|refunds|paymentIntents\.(create|confirm|capture)/);
+    // E2C adds two READS (subscription and invoice re-fetch). E2D adds subscription management (update, immediate cancel, schedules)
+    // and Customer Portal sessions, each behind provider.ts / manage.ts (asserted below).
+    expect(calls).toEqual([
+      "billingPortal.sessions.create", "checkout.sessions.create", "checkout.sessions.expire", "checkout.sessions.retrieve", "customers.create", "invoices.retrieve", "prices.list",
+      "subscriptionSchedules.create", "subscriptionSchedules.release", "subscriptionSchedules.retrieve", "subscriptionSchedules.update", "subscriptions.cancel", "subscriptions.retrieve", "subscriptions.update",
+    ]);
+    expect(src).not.toMatch(/email\s*:|customers\.update|invoices\.(pay|update|create|finalize)|\.del\(|refunds|paymentIntents\.(create|confirm|capture)|subscriptions\.create/);
+    // The subscription writes are only ever called from the E2D provider module (and the Portal from the management service).
+    const offenders: string[] = [];
+    const walk = (dir: string) => {
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        const f = path.join(dir, e.name);
+        if (e.isDirectory()) walk(f);
+        else if (/\.tsx?$/.test(e.name) && !f.endsWith("stripe-gateway.ts")) {
+          const text = readFileSync(f, "utf8");
+          if (/\.(updateSubscription|cancelSubscription|createSubscriptionSchedule|updateSubscriptionSchedule|releaseSubscriptionSchedule)\(/.test(text) && !f.endsWith(path.join("subscriptions", "provider.ts"))) offenders.push(f);
+          if (/\.createPortalSession\(/.test(text) && !f.endsWith(path.join("subscriptions", "manage.ts"))) offenders.push(f);
+        }
+      }
+    };
+    walk(path.resolve(__dirname, "../src"));
+    expect(offenders).toEqual([]);
   });
 });

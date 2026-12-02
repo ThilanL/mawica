@@ -13,6 +13,7 @@ import { clearPriceCache } from "@/modules/billing/prices";
 import { __setStripeGatewayForTests, type StripeGateway } from "@/modules/billing/stripe-gateway";
 import { __setHandlerForTests, type EventHandler } from "@/modules/billing/webhook/handlers";
 import { ensureWallet } from "@/modules/wallet/wallet";
+import { noSubscriptionWrites } from "./stubs/fake-stripe-subscriptions";
 
 // E2B phase B3: verified fulfilment through the real signed webhook route, the sweep, and the reconciliation checks. Stripe is a fake
 // gateway (no network); orders are created through the B2 service via its gate seam. The committed gates stay closed throughout, which
@@ -87,6 +88,7 @@ function fakeStripe() {
     },
     async retrieveSubscription() { throw new Error("subscriptions are not used here (E2C)"); },
     async retrieveInvoice() { throw new Error("invoices are not used here (E2C)"); },
+    ...noSubscriptionWrites,
   };
   return {
     gateway, calls, recs,

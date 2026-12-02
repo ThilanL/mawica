@@ -1045,6 +1045,12 @@ model SubscriptionChange {
   carryPeriodStart      DateTime?                @db.Timestamptz(3)
   failureReason         String?                  @db.VarChar(60)
   appliedAt             DateTime?                @db.Timestamptz(3)
+  /// E2D: the server-resolved Stripe price of the target plan (write-once; null for a move to Free).
+  targetPriceId         String?                  @db.VarChar(255)
+  /// E2D: when Stripe confirmed the change request (never a confirmation of the change itself).
+  providerSubmittedAt   DateTime?                @db.Timestamptz(3)
+  /// E2D: the subscription schedule of an at-renewal interval change (write-once).
+  providerRef           String?                  @db.VarChar(255)
   createdAt             DateTime                 @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime                 @updatedAt @db.Timestamptz(3)
 
