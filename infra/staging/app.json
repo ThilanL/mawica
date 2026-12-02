@@ -23,6 +23,11 @@
     "emailAllowlistRequired": { "type": "string", "defaultValue": "1", "allowedValues": ["0", "1"], "metadata": { "description": "MAWICA_EMAIL_ALLOWLIST_REQUIRED (only used with emailProvider=resend). Staging keeps 1: no allowlist = no email." } },
     "disableExternalEmail": { "type": "string", "defaultValue": "1", "allowedValues": ["0", "1"], "metadata": { "description": "MAWICA_DISABLE_EXTERNAL_EMAIL kill switch. 1 = no external email whatever the provider settings." } },
     "deployJobs": { "type": "bool", "defaultValue": true, "metadata": { "description": "false: identities, ACR pulls and Key Vault grants only (bootstrap; see app.sh identities / roles)." } },
+    "stripeSandbox": { "type": "bool", "defaultValue": false, "metadata": { "description": "I-2 (staging readiness): wire the Stripe SANDBOX secrets from Key Vault (stripe-secret-key = the restricted staging key, Key S; stripe-webhook-secret; staging-purchase-allowlist) into the web app. Requires all three secrets (app.sh stripe-secrets). false: no Stripe configuration at all (purchasing and webhooks unavailable)." } },
+    "stagingSandboxPayments": { "type": "string", "defaultValue": "0", "allowedValues": ["0", "1"], "metadata": { "description": "I-3: MAWICA_STAGING_SANDBOX_PAYMENTS. 1 opens staging sandbox purchasing ONLY together with stagingGates, the allowlist and every other staging condition (src/modules/billing/staging-sandbox.ts). Keep 0 outside an owner-approved test window." } },
+    "stagingGates": { "type": "string", "defaultValue": "", "metadata": { "description": "I-3: MAWICA_STAGING_GATES, comma-separated subset of checkout,premiumPurchases,subscriptions. Empty: nothing opens. Anything else makes the app refuse the whole list." } },
+    "stripePortalConfigurationId": { "type": "string", "defaultValue": "", "metadata": { "description": "I-3: STRIPE_PORTAL_CONFIGURATION_ID (bpc_..., sandbox). Empty: the Customer Portal stays unavailable." } },
+    "ingressAllowCidrs": { "type": "array", "defaultValue": [], "metadata": { "description": "I-4: ingress allow rules [{\"name\": \"owner\", \"cidr\": \"203.0.113.7/32\"}, ...]. Non-empty = ONLY these sources reach the web app (owner and test users, plus Stripe's published webhook IPs: app.sh builds the list with ingress_rules.py). Empty = public (the pre-payment-testing state)." } },
     "existingSecrets": { "type": "array", "defaultValue": [], "metadata": { "description": "Names of secrets that already exist in the vault (app.sh reads them, names only). Secret-scoped grants are made only for these and for secrets this deployment creates: Azure cannot assign a role on a secret that does not exist." } }
   },
   "variables": {
@@ -40,6 +45,8 @@
     "migrateIdName": "id-mawica-stg-migrate",
     "rolesId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mawica-stg-dbroles')]",
     "migrateId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mawica-stg-migrate')]",
+    "jobsIdName": "id-mawica-stg-jobs",
+    "jobsId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mawica-stg-jobs')]",
     "acrName": "[concat('acrmawicastg', variables('suffix'))]",
     "acrServer": "[concat('acrmawicastg', variables('suffix'), '.azurecr.io')]",
     "acrPull": "7f951dda-4ed3-4680-a7ca-43fe172d538d",
@@ -56,7 +63,17 @@
       { "identity": "id-mawica-stg-dbroles", "secret": "pg-migrate-password" },
       { "identity": "id-mawica-stg-migrate", "secret": "database-migrate-url" },
       { "identity": "id-mawica-stg-app", "secret": "resend-api-key" },
-      { "identity": "id-mawica-stg-app", "secret": "email-recipient-allowlist" }
+      { "identity": "id-mawica-stg-app", "secret": "email-recipient-allowlist" },
+      { "identity": "id-mawica-stg-app", "secret": "stripe-secret-key" },
+      { "identity": "id-mawica-stg-app", "secret": "stripe-webhook-secret" },
+      { "identity": "id-mawica-stg-app", "secret": "staging-purchase-allowlist" },
+      { "identity": "id-mawica-stg-jobs", "secret": "database-app-url" },
+      { "identity": "id-mawica-stg-jobs", "secret": "stripe-secret-key" },
+      { "identity": "id-mawica-stg-jobs", "secret": "rate-limit-salt" }
+    ],
+    "copy": [
+      { "name": "ipRules", "count": "[length(parameters('ingressAllowCidrs'))]",
+        "input": { "name": "[parameters('ingressAllowCidrs')[copyIndex('ipRules')].name]", "ipAddressRange": "[parameters('ingressAllowCidrs')[copyIndex('ipRules')].cidr]", "action": "Allow", "description": "staging access during payment testing (I-4)" } }
     ],
     "ghIdName": "id-mawica-stg-github",
     "contributor": "b24988ac-6180-42a0-ab88-20f7382dd24c",
@@ -79,6 +96,16 @@
       "type": "Microsoft.ManagedIdentity/userAssignedIdentities", "apiVersion": "2023-01-31", "name": "[variables('migrateIdName')]", "location": "[parameters('location')]", "tags": "[variables('tags')]"
     },
     {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities", "apiVersion": "2023-01-31", "name": "[variables('jobsIdName')]", "location": "[parameters('location')]", "tags": "[variables('tags')]"
+    },
+    {
+      "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', variables('acrName')), variables('jobsIdName'), variables('acrPull'))]", "type": "Microsoft.Authorization/roleAssignments", "apiVersion": "2022-04-01",
+      "copy": { "name": "jobsAcrPull", "count": 1 },
+      "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
+      "dependsOn": ["[variables('jobsId')]"],
+      "properties": { "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('acrPull'))]", "principalId": "[reference(variables('jobsId'), '2023-01-31').principalId]", "principalType": "ServicePrincipal", "description": "Scheduled billing jobs (infra/staging/jobs.json): pull images from the Mawica registry only." }
+    },
+    {
       "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', variables('acrName')), variables('rolesIdName'), variables('acrPull'))]", "type": "Microsoft.Authorization/roleAssignments", "apiVersion": "2022-04-01",
       "copy": { "name": "rolesAcrPull", "count": 1 },
       "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
@@ -99,7 +126,7 @@
       "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), variables('secretGrants')[copyIndex()].secret), variables('secretGrants')[copyIndex()].identity, variables('kvSecretsUser'))]",
       "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/', variables('secretGrants')[copyIndex()].secret)]",
       "dependsOn": [
-        "[variables('rolesId')]", "[variables('migrateId')]",
+        "[variables('rolesId')]", "[variables('migrateId')]", "[variables('jobsId')]",
         "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'pg-app-password')]", "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'pg-migrate-password')]",
         "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'database-app-url')]", "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'database-migrate-url')]"
       ],
@@ -184,13 +211,13 @@
         "configuration": {
           "registries": [{ "server": "[variables('acrServer')]", "identity": "[variables('appId')]" }],
           "activeRevisionsMode": "Single",
-          "ingress": "[union(createObject('external', true(), 'targetPort', 8080, 'transport', 'auto', 'allowInsecure', false()), if(empty(parameters('customDomainName')), createObject(), createObject('customDomains', variables('customDomains'))))]",
-          "secrets": "[concat(createArray(createObject('name', 'database-app-url', 'keyVaultUrl', variables('kvSecret').app, 'identity', variables('appId')), createObject('name', 'better-auth-secret', 'keyVaultUrl', concat(variables('kvUri'), 'better-auth-secret'), 'identity', variables('appId')), createObject('name', 'welcome-pepper', 'keyVaultUrl', concat(variables('kvUri'), 'welcome-pepper'), 'identity', variables('appId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('appId'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'resend-api-key', 'keyVaultUrl', concat(variables('kvUri'), 'resend-api-key'), 'identity', variables('appId')), createObject('name', 'email-recipient-allowlist', 'keyVaultUrl', concat(variables('kvUri'), 'email-recipient-allowlist'), 'identity', variables('appId'))), createArray()))]"
+          "ingress": "[union(createObject('external', true(), 'targetPort', 8080, 'transport', 'auto', 'allowInsecure', false()), if(empty(parameters('customDomainName')), createObject(), createObject('customDomains', variables('customDomains'))), if(empty(parameters('ingressAllowCidrs')), createObject(), createObject('ipSecurityRestrictions', variables('ipRules'))))]",
+          "secrets": "[concat(createArray(createObject('name', 'database-app-url', 'keyVaultUrl', variables('kvSecret').app, 'identity', variables('appId')), createObject('name', 'better-auth-secret', 'keyVaultUrl', concat(variables('kvUri'), 'better-auth-secret'), 'identity', variables('appId')), createObject('name', 'welcome-pepper', 'keyVaultUrl', concat(variables('kvUri'), 'welcome-pepper'), 'identity', variables('appId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('appId'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'resend-api-key', 'keyVaultUrl', concat(variables('kvUri'), 'resend-api-key'), 'identity', variables('appId')), createObject('name', 'email-recipient-allowlist', 'keyVaultUrl', concat(variables('kvUri'), 'email-recipient-allowlist'), 'identity', variables('appId'))), createArray()), if(parameters('stripeSandbox'), createArray(createObject('name', 'stripe-secret-key', 'keyVaultUrl', concat(variables('kvUri'), 'stripe-secret-key'), 'identity', variables('appId')), createObject('name', 'stripe-webhook-secret', 'keyVaultUrl', concat(variables('kvUri'), 'stripe-webhook-secret'), 'identity', variables('appId')), createObject('name', 'staging-purchase-allowlist', 'keyVaultUrl', concat(variables('kvUri'), 'staging-purchase-allowlist'), 'identity', variables('appId'))), createArray()))]"
         },
         "template": {
           "containers": [{
             "name": "web", "image": "[parameters('webImage')]", "resources": { "cpu": 0.5, "memory": "1Gi" },
-            "env": "[concat(createArray(createObject('name', 'NODE_ENV', 'value', 'production'), createObject('name', 'HOSTNAME', 'value', '0.0.0.0'), createObject('name', 'PORT', 'value', '8080'), createObject('name', 'DATABASE_URL', 'secretRef', 'database-app-url'), createObject('name', 'DATABASE_POOL_MAX', 'value', '5'), createObject('name', 'BETTER_AUTH_SECRET', 'secretRef', 'better-auth-secret'), createObject('name', 'WELCOME_PEPPER', 'secretRef', 'welcome-pepper'), createObject('name', 'RATE_LIMIT_SALT', 'secretRef', 'rate-limit-salt')), createArray(createObject('name', 'NEXT_PUBLIC_SITE_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl'))), createObject('name', 'BETTER_AUTH_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl')))), createArray(createObject('name', 'TRUSTED_PROXY_HOPS', 'value', '1'), createObject('name', 'EMAIL_PROVIDER', 'value', parameters('emailProvider')), createObject('name', 'MAWICA_DISABLE_EXTERNAL_EMAIL', 'value', parameters('disableExternalEmail')), createObject('name', 'EMAIL_DELIVERY_ENABLED', 'value', '0')), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'EMAIL_FROM_AUTH', 'value', parameters('emailFromAuth')), createObject('name', 'MAWICA_EMAIL_ALLOWLIST_REQUIRED', 'value', parameters('emailAllowlistRequired')), createObject('name', 'RESEND_API_KEY', 'secretRef', 'resend-api-key'), createObject('name', 'EMAIL_RECIPIENT_ALLOWLIST', 'secretRef', 'email-recipient-allowlist')), createArray()), if(empty(parameters('authTrustedOrigins')), createArray(), createArray(createObject('name', 'AUTH_TRUSTED_ORIGINS', 'value', parameters('authTrustedOrigins')))))]",
+            "env": "[concat(createArray(createObject('name', 'NODE_ENV', 'value', 'production'), createObject('name', 'HOSTNAME', 'value', '0.0.0.0'), createObject('name', 'PORT', 'value', '8080'), createObject('name', 'DATABASE_URL', 'secretRef', 'database-app-url'), createObject('name', 'DATABASE_POOL_MAX', 'value', '5'), createObject('name', 'BETTER_AUTH_SECRET', 'secretRef', 'better-auth-secret'), createObject('name', 'WELCOME_PEPPER', 'secretRef', 'welcome-pepper'), createObject('name', 'RATE_LIMIT_SALT', 'secretRef', 'rate-limit-salt')), createArray(createObject('name', 'NEXT_PUBLIC_SITE_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl'))), createObject('name', 'BETTER_AUTH_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl')))), createArray(createObject('name', 'MAWICA_DEPLOY_ENV', 'value', 'staging'), createObject('name', 'TRUSTED_PROXY_HOPS', 'value', '1'), createObject('name', 'EMAIL_PROVIDER', 'value', parameters('emailProvider')), createObject('name', 'MAWICA_DISABLE_EXTERNAL_EMAIL', 'value', parameters('disableExternalEmail')), createObject('name', 'EMAIL_DELIVERY_ENABLED', 'value', '0')), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'EMAIL_FROM_AUTH', 'value', parameters('emailFromAuth')), createObject('name', 'MAWICA_EMAIL_ALLOWLIST_REQUIRED', 'value', parameters('emailAllowlistRequired')), createObject('name', 'RESEND_API_KEY', 'secretRef', 'resend-api-key'), createObject('name', 'EMAIL_RECIPIENT_ALLOWLIST', 'secretRef', 'email-recipient-allowlist')), createArray()), if(empty(parameters('authTrustedOrigins')), createArray(), createArray(createObject('name', 'AUTH_TRUSTED_ORIGINS', 'value', parameters('authTrustedOrigins')))), if(parameters('stripeSandbox'), createArray(createObject('name', 'STRIPE_SECRET_KEY', 'secretRef', 'stripe-secret-key'), createObject('name', 'STRIPE_WEBHOOK_SECRET', 'secretRef', 'stripe-webhook-secret'), createObject('name', 'MAWICA_STAGING_PURCHASE_ALLOWLIST', 'secretRef', 'staging-purchase-allowlist'), createObject('name', 'MAWICA_STAGING_SANDBOX_PAYMENTS', 'value', parameters('stagingSandboxPayments')), createObject('name', 'MAWICA_STAGING_GATES', 'value', parameters('stagingGates'))), createArray()), if(and(parameters('stripeSandbox'), not(empty(parameters('stripePortalConfigurationId')))), createArray(createObject('name', 'STRIPE_PORTAL_CONFIGURATION_ID', 'value', parameters('stripePortalConfigurationId'))), createArray()))]",
             "probes": [
               { "type": "Startup", "httpGet": { "path": "/api/health", "port": 8080 }, "initialDelaySeconds": 3, "periodSeconds": 5, "timeoutSeconds": 5, "failureThreshold": 24 },
               { "type": "Readiness", "httpGet": { "path": "/api/health", "port": 8080 }, "periodSeconds": 15, "timeoutSeconds": 5, "failureThreshold": 3 },

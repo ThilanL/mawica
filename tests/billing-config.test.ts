@@ -105,12 +105,16 @@ describe("payment feature gates (all purchasing disabled in Phase 2)", () => {
     const ACCOUNT_PAGE = path.join("src", "app", "(site)", "account", "page.tsx");
     const MEMBERSHIP_PAGE = path.join("src", "app", "(site)", "account", "membership", "page.tsx");
     const GATE_ONLY = [path.join("src", "app", "(site)", "account", "purchase", "guard.ts"), path.join("src", "app", "(site)", "account", "wallet", "page.tsx"), path.join("src", "app", "(site)", "create", "page.tsx")];
+    // Staging readiness C-2: besides its gate, a page may read only the staging helpers re-exported by purchase-gate (prepareStagingSandbox:
+    // cached account verification; stagingUserAllowed: the test-user allowlist, always true outside staging). Nothing else.
+    const gateImport = (gate: string) => (src: string) => src.replace(/import \{ ([A-Za-z, ]+) \} from "@\/modules\/billing\/purchase-gate";/, (all, names: string) =>
+      names.split(", ").every((n) => [gate, "prepareStagingSandbox", "stagingUserAllowed"].includes(n)) && names.includes(gate) ? "" : all);
     const offenders = ui.filter((f) => {
       let src = readFileSync(f, "utf8");
-      if (GATE_ONLY.includes(f)) src = src.replace(/import \{ premiumCheckoutOpen \} from "@\/modules\/billing\/purchase-gate";/, "");
+      if (GATE_ONLY.includes(f)) src = gateImport("premiumCheckoutOpen")(src);
       // E3: the account page may read only the subscription gate; the membership page only that gate and the catalogue-derived offer.
-      if (f === ACCOUNT_PAGE) src = src.replace(/import \{ subscriptionCheckoutOpen \} from "@\/modules\/billing\/purchase-gate";/, "");
-      if (f === MEMBERSHIP_PAGE) src = src.replace(/import \{ subscriptionCheckoutOpen \} from "@\/modules\/billing\/purchase-gate";/, "").replace(/import \{ membershipOffer \} from "@\/modules\/billing\/membership-offer";/, "");
+      if (f === ACCOUNT_PAGE) src = gateImport("subscriptionCheckoutOpen")(src);
+      if (f === MEMBERSHIP_PAGE) src = gateImport("subscriptionCheckoutOpen")(src).replace(/import \{ membershipOffer \} from "@\/modules\/billing\/membership-offer";/, "");
       return /@\/modules\/billing\/|@\/lib\/stripe|from\s+["']stripe["']/.test(src);
     });
     expect(offenders).toEqual([]);

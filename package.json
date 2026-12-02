@@ -16,7 +16,8 @@
     "test": "vitest run",
     "delivery:worker": "tsx --conditions=react-server scripts/delivery-worker.mts",
     "billing:sweep": "tsx --conditions=react-server scripts/e2b-sweep.mts",
-    "billing:reconcile": "tsx --conditions=react-server scripts/billing-reconcile.mts"
+    "billing:reconcile": "tsx --conditions=react-server scripts/billing-reconcile.mts",
+    "billing:job": "tsx --conditions=react-server scripts/billing-job.mts"
   },
   "dependencies": {
     "@better-auth/prisma-adapter": "1.7.19",

@@ -26,8 +26,8 @@ There are five separate statuses. "Implemented" never implies any later column.
 | E3 customer-facing billing experience | ✅ (see §7) | ✅ 1046/1046 ×3 | ⏳ **pending** (sandbox window) | ⏳ | ❌ |
 | T1 environment preparation (owner actions M1–M6) | ✅ checklist written (`MAWICA-BILLING-OWNER-ACTION-CHECKLIST.md`) | n/a | ⏳ owner actions outstanding | ⏳ | ❌ |
 | T2 consolidated sandbox test | ✅ plan written; tooling P-0–P-6 implemented (owner-approved 3 Dec) | ✅ tooling 1057/1057 ×3 (see §7) | ⏳ **not run** | ⏳ | ❌ |
-| T3 staging sandbox mode and deployment | ✅ plan written (`MAWICA-BILLING-STAGING-DEPLOYMENT-PLAN.md`); code C-1–C-3 and infra I-1–I-6 **not implemented** | ⏳ | n/a | ⏳ **not deployed** | ❌ |
-| T4 scheduled billing operations | ✅ design written (staging plan §10); C-5–C-7 and I-5 **not implemented** | ⏳ | n/a | ⏳ | ❌ (no scheduler) |
+| T3 staging sandbox mode and deployment | ✅ C-1–C-3 implemented (C-4 not, as instructed); I-1–I-4, I-6 prepared as IaC, **not applied** (`MAWICA-STAGING-READINESS-IMPLEMENTATION-REPORT.md`) | ✅ 1152/1152 ×3 | n/a | ⏳ **not deployed** | ❌ |
+| T4 scheduled billing operations | ✅ C-5–C-7 implemented (lease, history, stuck recovery, BILLING_JOB_STALE); I-5 jobs and alerts prepared as IaC, **not applied** | ✅ 1152/1152 ×3 | n/a | ⏳ | ❌ (no scheduler deployed) |
 | Corporate / Unlimited / Event | blocked on decisions (§4) | | | | |
 
 Legend: ✅ done · ⏳ not yet · ❌ not ready.
@@ -360,3 +360,10 @@ Narrowed guard tests (they now allow exactly these): e2b-b1 gateway surface (the
   - `CreditAccount.planKey` is not the plan in force (V-6 corrected).
 - **Validation:** suite 1057/1057 ×3 on a fresh database (`mawica_test_tooling_20261203`); TypeScript, ESLint (0 errors), `prisma validate`, empty `migrate diff`, production build, secret scan 0, `git diff --check` all clean.
 - No Stripe call, credential, Dashboard or Azure change was made. Gates remain off in committed code.
+
+### 3 December 2026: staging readiness implementation (owner approved §1–§4; §5 truncated)
+- **Code:** C-1 staging sandbox purchase guard (eight conditions, Stripe account verification by E2A price fingerprints, fail closed, no header input); C-2 email-verified test-user allowlist on every billing route and page; C-3 `billing:reconcile --scheduled` and `billing:job`; C-5 deletion resume job; C-6 database lease with stuck-run recovery; C-7 `BillingJobRun` history, one JSON line per run, `BILLING_JOB_STALE`. C-4 not implemented.
+- **Staging safety:** recipient allowlist mandatory in code whenever `MAWICA_DEPLOY_ENV=staging`; local outbox and temp deletion registry refused in any deployed environment; greeting email off in staging.
+- **Migration:** `20261208090000_billing_job_runs` (additive: one enum, two tables, CHECKs).
+- **Infrastructure (prepared, not applied):** `app.json` (I-1–I-4, jobs identity and grants), `jobs.json` (I-5: three scheduled jobs, two log alerts, action group), `stripe-secrets.json` and `app.sh stripe-secrets`/`jobs`/`jobs-what-if`, `ingress_rules.py`, `web_params.py` carry-forward and window rules, Dockerfile `jobs` target, workflow jobs image and `update_jobs`.
+- **Validation:** see `MAWICA-STAGING-READINESS-IMPLEMENTATION-REPORT.md` §9. No Azure, Stripe or email call; gates remain off; no screenshots.

@@ -5,6 +5,7 @@ import { reconcilePasses } from "@/modules/wallet/passes";
 import { loadEntitlements } from "@/modules/wallet/entitlements";
 import { reconcileNotifications } from "@/modules/notifications/inapp";
 import { PLAN_ENTITLEMENTS } from "./catalogue";
+import { staleJobProblems } from "./jobs";
 import { reconcileLifecycle } from "./lifecycle";
 import { reconcileRefunds } from "./refunds";
 
@@ -90,6 +91,7 @@ export async function reconcileAll(tx: Tx, now: Date, delivery?: (now: Date, tx:
   if (n.sent > 0) out.push({ check: "NOTIFICATION_SENT_EXTERNALLY", ref: String(n.sent) });
   for (const [check, sql] of Object.entries(CHECKS)) for (const r of await tx.$queryRawUnsafe<{ ref: string }[]>(sql)) out.push({ check, ref: r.ref });
   out.push(...(await planCatalogueDrift(tx)).map((ref) => ({ check: "PLAN_CATALOGUE_MISMATCH", ref })));
+  out.push(...(await staleJobProblems(tx, now))); // C-7: scheduled jobs that stopped succeeding (only once scheduled runs exist)
   return out;
 }
 

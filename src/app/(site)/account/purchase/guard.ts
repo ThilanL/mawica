@@ -1,20 +1,22 @@
 import { notFound, redirect } from "next/navigation";
 import { getSessionUser } from "@/modules/auth/session";
-import { premiumCheckoutOpen } from "@/modules/billing/purchase-gate";
+import { premiumCheckoutOpen, prepareStagingSandbox, stagingUserAllowed } from "@/modules/billing/purchase-gate";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Guard shared by the E2B purchase return pages (plan §14): 404 while purchasing is closed (both gates AND the D-1 runtime guard),
- * 404 for a malformed order id, sign-in required. The order itself is checked by the owner-only status API in the browser.
+ * 404 for a malformed order id, sign-in required, and in staging 404 unless the user is on the approved test-user allowlist (C-2). The order itself is checked by the owner-only status API in the browser.
  */
 export async function purchasePageOrder(searchParams: Promise<Record<string, string | string[] | undefined>>, page: "success" | "cancelled"): Promise<string> {
+  await prepareStagingSandbox();
   if (!premiumCheckoutOpen()) notFound();
   const raw = (await searchParams).order;
   const orderId = typeof raw === "string" ? raw : "";
   if (!UUID_RE.test(orderId)) notFound();
   const user = await getSessionUser();
   if (!user) redirect(`/sign-in?next=${encodeURIComponent(`/account/purchase/${page}?order=${orderId}`)}`);
+  if (!stagingUserAllowed(user)) notFound();
   return orderId;
 }
 

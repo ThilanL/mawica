@@ -12,6 +12,8 @@ const CERT = `${ENV_ID}/managedCertificates/mc-cae-mawica-stg-staging-mawica-123
 type Live = { exists: boolean; customDomains?: { name: string; certificateId?: string; bindingType?: string }[] | null; env?: Record<string, string | null> };
 let SECRETS: string[] = [];
 const EMAIL_OFF = { emailProvider: "none", emailFromAuth: "", emailAllowlistRequired: "1", disableExternalEmail: "1" };
+// Staging readiness I-2–I-4: billing wiring off, purchasing closed, ingress public unless set (carried forward like the domain).
+const BILLING_OFF = { stripeSandbox: false, stagingSandboxPayments: "0", stagingGates: "", stripePortalConfigurationId: "", ingressAllowCidrs: [] };
 const decide = (live: Live, request: Record<string, string> = {}) => {
   const r = spawnSync("python3", ["-I", join("infra/staging/web_params.py")], {
     input: JSON.stringify({ envId: ENV_ID, azureDefaultUrl: AZ, live, request, secrets: SECRETS }), encoding: "utf8", cwd: ROOT,
@@ -24,17 +26,17 @@ const LIVE_BOUND: Live = { exists: true, customDomains: [{ name: "staging.mawica
 
 describe("web_params.py: what a full deployment passes", () => {
   it("default Azure-hostname deployment: every parameter empty, so the template stays identical", () => {
-    expect(decide(LIVE_TODAY).out).toEqual({ siteUrl: "", authTrustedOrigins: "", customDomainName: "", customDomainCertificateId: "", ...EMAIL_OFF });
-    expect(decide({ exists: false }).out).toEqual({ siteUrl: "", authTrustedOrigins: "", customDomainName: "", customDomainCertificateId: "", ...EMAIL_OFF });
+    expect(decide(LIVE_TODAY).out).toEqual({ siteUrl: "", authTrustedOrigins: "", customDomainName: "", customDomainCertificateId: "", ...EMAIL_OFF, ...BILLING_OFF });
+    expect(decide({ exists: false }).out).toEqual({ siteUrl: "", authTrustedOrigins: "", customDomainName: "", customDomainCertificateId: "", ...EMAIL_OFF, ...BILLING_OFF });
   });
 
   it("carries a live custom domain, its managed certificate, site URL and trusted origins forward", () => {
-    expect(decide(LIVE_BOUND).out).toEqual({ siteUrl: "https://staging.mawica.com", authTrustedOrigins: AZ, customDomainName: "staging.mawica.com", customDomainCertificateId: CERT, ...EMAIL_OFF });
+    expect(decide(LIVE_BOUND).out).toEqual({ siteUrl: "https://staging.mawica.com", authTrustedOrigins: AZ, customDomainName: "staging.mawica.com", customDomainCertificateId: CERT, ...EMAIL_OFF, ...BILLING_OFF });
   });
 
   it("binds a new custom domain with an SNI certificate of this environment", () => {
     const r = decide(LIVE_TODAY, { CUSTOM_DOMAIN: "staging.mawica.com", CUSTOM_DOMAIN_CERT_ID: CERT, SITE_URL: "https://staging.mawica.com", AUTH_TRUSTED_ORIGINS: AZ });
-    expect(r.out).toEqual({ siteUrl: "https://staging.mawica.com", authTrustedOrigins: AZ, customDomainName: "staging.mawica.com", customDomainCertificateId: CERT, ...EMAIL_OFF });
+    expect(r.out).toEqual({ siteUrl: "https://staging.mawica.com", authTrustedOrigins: AZ, customDomainName: "staging.mawica.com", customDomainCertificateId: CERT, ...EMAIL_OFF, ...BILLING_OFF });
   });
 
   it("rejects a certificate from another environment, subscription or resource type", () => {
@@ -108,7 +110,9 @@ describe("app.json: custom-domain support without changing the running app", () 
   });
 
   it("ingress keeps HTTPS-only, port 8080, external; customDomains only when a domain is set (SNI + certificate)", () => {
-    expect(conf.ingress).toBe("[union(createObject('external', true(), 'targetPort', 8080, 'transport', 'auto', 'allowInsecure', false()), if(empty(parameters('customDomainName')), createObject(), createObject('customDomains', variables('customDomains'))))]");
+    expect(conf.ingress).toBe("[union(createObject('external', true(), 'targetPort', 8080, 'transport', 'auto', 'allowInsecure', false()), if(empty(parameters('customDomainName')), createObject(), createObject('customDomains', variables('customDomains'))), if(empty(parameters('ingressAllowCidrs')), createObject(), createObject('ipSecurityRestrictions', variables('ipRules'))))]");
+    // I-4: allow rules only when ingressAllowCidrs is set (empty = public, as before); every rule is an Allow rule.
+    expect(t.variables.copy[0]).toMatchObject({ name: "ipRules", count: "[length(parameters('ingressAllowCidrs'))]", input: { action: "Allow" } });
     expect(t.variables.customDomains).toContain("'bindingType', 'SniEnabled', 'certificateId', parameters('customDomainCertificateId')");
   });
 
@@ -125,7 +129,16 @@ describe("app.json: custom-domain support without changing the running app", () 
 
   it("environment variables, Key Vault references and database settings are unchanged", () => {
     const names = [...c.env.matchAll(/createObject\('name', '([A-Z_]+)'/g)].map((m: RegExpMatchArray) => m[1]);
-    expect(names).toEqual(["NODE_ENV", "HOSTNAME", "PORT", "DATABASE_URL", "DATABASE_POOL_MAX", "BETTER_AUTH_SECRET", "WELCOME_PEPPER", "RATE_LIMIT_SALT", "NEXT_PUBLIC_SITE_URL", "BETTER_AUTH_URL", "TRUSTED_PROXY_HOPS", "EMAIL_PROVIDER", "MAWICA_DISABLE_EXTERNAL_EMAIL", "EMAIL_DELIVERY_ENABLED", "EMAIL_FROM_AUTH", "MAWICA_EMAIL_ALLOWLIST_REQUIRED", "RESEND_API_KEY", "EMAIL_RECIPIENT_ALLOWLIST", "AUTH_TRUSTED_ORIGINS"]);
+    expect(names).toEqual(["NODE_ENV", "HOSTNAME", "PORT", "DATABASE_URL", "DATABASE_POOL_MAX", "BETTER_AUTH_SECRET", "WELCOME_PEPPER", "RATE_LIMIT_SALT", "NEXT_PUBLIC_SITE_URL", "BETTER_AUTH_URL", "MAWICA_DEPLOY_ENV", "TRUSTED_PROXY_HOPS", "EMAIL_PROVIDER", "MAWICA_DISABLE_EXTERNAL_EMAIL", "EMAIL_DELIVERY_ENABLED", "EMAIL_FROM_AUTH", "MAWICA_EMAIL_ALLOWLIST_REQUIRED", "RESEND_API_KEY", "EMAIL_RECIPIENT_ALLOWLIST", "AUTH_TRUSTED_ORIGINS",
+      "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "MAWICA_STAGING_PURCHASE_ALLOWLIST", "MAWICA_STAGING_SANDBOX_PAYMENTS", "MAWICA_STAGING_GATES", "STRIPE_PORTAL_CONFIGURATION_ID"]);
+    // Staging readiness: the deployment always identifies itself as staging (I-1); Stripe is wired only with stripeSandbox (I-2/I-3),
+    // purchasing stays closed by default (switch 0, no gates) and the portal id only when set.
+    expect(c.env).toContain("createObject('name', 'MAWICA_DEPLOY_ENV', 'value', 'staging')");
+    expect(c.env).toContain("if(parameters('stripeSandbox'), createArray(createObject('name', 'STRIPE_SECRET_KEY', 'secretRef', 'stripe-secret-key')");
+    expect(t.parameters.stripeSandbox).toMatchObject({ defaultValue: false });
+    expect(t.parameters.stagingSandboxPayments).toMatchObject({ defaultValue: "0", allowedValues: ["0", "1"] });
+    expect(t.parameters.stagingGates).toMatchObject({ defaultValue: "" });
+    expect(conf.secrets).toContain("if(parameters('stripeSandbox'), createArray(createObject('name', 'stripe-secret-key'");
     for (const s of ["'DATABASE_URL', 'secretRef', 'database-app-url'", "'BETTER_AUTH_SECRET', 'secretRef', 'better-auth-secret'", "'WELCOME_PEPPER', 'secretRef', 'welcome-pepper'", "'RATE_LIMIT_SALT', 'secretRef', 'rate-limit-salt'", "'DATABASE_POOL_MAX', 'value', '5'", "'EMAIL_PROVIDER', 'value', parameters('emailProvider')", "'MAWICA_DISABLE_EXTERNAL_EMAIL', 'value', parameters('disableExternalEmail')", "'EMAIL_DELIVERY_ENABLED', 'value', '0'", "'TRUSTED_PROXY_HOPS', 'value', '1'"])
       expect(c.env).toContain(s);
     // Resend env/secret references only exist when emailProvider=resend; defaults keep email off exactly as before.
@@ -135,7 +148,7 @@ describe("app.json: custom-domain support without changing the running app", () 
     expect(t.parameters.emailAllowlistRequired).toMatchObject({ defaultValue: "1" });
     for (const n of ["database-app-url", "better-auth-secret", "welcome-pepper", "rate-limit-salt"]) expect(conf.secrets).toContain(`createObject('name', '${n}'`);
     expect(conf.secrets).toContain("if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'resend-api-key'");
-    expect(conf.secrets.match(/'identity', variables\('appId'\)/g).length).toBe(6); // every web secret is read by the web identity only
+    expect(conf.secrets.match(/'identity', variables\('appId'\)/g).length).toBe(9); // every web secret is read by the web identity only
   });
 
   it("identity, registry, scaling, probes and resources are unchanged", () => {
@@ -145,7 +158,9 @@ describe("app.json: custom-domain support without changing the running app", () 
     expect(c.resources).toEqual({ cpu: 0.5, memory: "1Gi" });
     expect(c.probes.map((p: { type: string; httpGet: { path: string } }) => `${p.type}:${p.httpGet.path}`)).toEqual(["Startup:/api/health", "Readiness:/api/health", "Liveness:/api/health"]);
     const grants = t.resources.filter((r: { type: string }) => r.type === "Microsoft.Authorization/roleAssignments").length;
-    expect(grants).toBe(6); // 2 AcrPull + secretGrants loop + env join + migrate job + web app (unchanged count)
-    expect(t.variables.secretGrants.filter((g: { identity: string }) => g.identity === "id-mawica-stg-app").map((g: { secret: string }) => g.secret)).toEqual(["database-app-url", "better-auth-secret", "welcome-pepper", "rate-limit-salt", "resend-api-key", "email-recipient-allowlist"]);
+    expect(grants).toBe(7); // 3 AcrPull (roles, migrate, scheduled jobs) + secretGrants loop + env join + migrate job + web app
+    expect(t.variables.secretGrants.filter((g: { identity: string }) => g.identity === "id-mawica-stg-app").map((g: { secret: string }) => g.secret)).toEqual(["database-app-url", "better-auth-secret", "welcome-pepper", "rate-limit-salt", "resend-api-key", "email-recipient-allowlist", "stripe-secret-key", "stripe-webhook-secret", "staging-purchase-allowlist"]);
+    // I-5: the scheduled-jobs identity reads only the database URL, the rate-limit salt and the Stripe key.
+    expect(t.variables.secretGrants.filter((g: { identity: string }) => g.identity === "id-mawica-stg-jobs").map((g: { secret: string }) => g.secret)).toEqual(["database-app-url", "stripe-secret-key", "rate-limit-salt"]);
   });
 });

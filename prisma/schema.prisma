@@ -1340,3 +1340,39 @@ model SubscriptionCheckout {
   @@unique([accountId, idempotencyKey])
   @@index([accountId, status])
 }
+
+/// C-6 / C-7 (staging readiness, 3 December 2026): one execution of a scheduled billing job: reconcile, finance-report or
+/// deletion-resume (migration 20261208090000). History only: counts, never ids, amounts, emails or secrets. SKIPPED = another run held
+/// the lease; ABANDONED = a run that stopped heartbeating (killed or timed out), closed by the next run that acquired the lease.
+model BillingJobRun {
+  id          String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  job         String           @db.VarChar(40)
+  trigger     String           @db.VarChar(20)
+  status      BillingJobStatus
+  startedAt   DateTime         @db.Timestamptz(3)
+  heartbeatAt DateTime         @db.Timestamptz(3)
+  finishedAt  DateTime?        @db.Timestamptz(3)
+  durationMs  Int?
+  errorCode   String?          @db.VarChar(60)
+  summary     Json?
+
+  @@index([job, startedAt])
+  @@index([status, heartbeatAt])
+}
+
+enum BillingJobStatus {
+  RUNNING
+  SUCCEEDED
+  FAILED
+  ABANDONED
+  SKIPPED
+}
+
+/// C-6: the database-backed lock for a scheduled billing job. At most one live lease per job; a lease is taken only when free or
+/// expired (atomic INSERT … ON CONFLICT … WHERE), extended by the holder's heartbeat and released when the run ends.
+model BillingJobLease {
+  job        String   @id @db.VarChar(40)
+  runId      String   @db.Uuid
+  acquiredAt DateTime @db.Timestamptz(3)
+  expiresAt  DateTime @db.Timestamptz(3)
+}

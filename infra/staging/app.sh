@@ -11,6 +11,13 @@
 #   infra/staging/app.sh migrate            run `prisma migrate deploy` (migration job, inside the VNet), then re-apply grants
 #   infra/staging/app.sh web     <tag>      create/update the web container app (scale 0-1) and smoke-test it
 #   infra/staging/app.sh status             show jobs, app revision and URL
+#   infra/staging/app.sh stripe-secrets     OWNER ONLY, interactive: store the staging Stripe sandbox key (Key S), webhook signing secret and
+#                                           purchase test-user allowlist in Key Vault (hidden prompts; staging readiness I-2)
+#   infra/staging/app.sh jobs-what-if <tag> preview of the scheduled billing jobs (infra/staging/jobs.json; no changes)
+#   infra/staging/app.sh jobs    <tag>      create/update the scheduled billing jobs and their alerts (I-5; asks for the alert address)
+# Billing settings for `web` / `what-if` (carried forward from the live app unless set; web_params.py): STRIPE_SANDBOX=yes|no,
+# STAGING_SANDBOX_PAYMENTS=0|1, STAGING_GATES=<list>|none, STRIPE_PORTAL_CONFIGURATION_ID=bpc_...|none,
+# INGRESS_RULES="$(python3 -I infra/staging/ingress_rules.py people.txt stripe-webhook-ips.txt)" | public.
 # Passwords are generated here and passed to ARM through a pipe (never on disk, never on a command line, never printed).
 set -euo pipefail
 
@@ -58,7 +65,7 @@ load_web_params() {
   env_id="/subscriptions/$SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.App/managedEnvironments/cae-mawica-stg"
   dom="$(az containerapp env show -g "$RG" -n cae-mawica-stg --query properties.defaultDomain -o tsv)" || { echo "STOP: cannot read the environment" >&2; exit 1; }
   if [[ -n "$(az containerapp list -g "$RG" --query "[?name=='ca-mawica-stg'].name" -o tsv)" ]]; then
-    live="$(az containerapp show -g "$RG" -n ca-mawica-stg --query "{exists: \`true\`, customDomains: properties.configuration.ingress.customDomains, env: {NEXT_PUBLIC_SITE_URL: properties.template.containers[0].env[?name=='NEXT_PUBLIC_SITE_URL'].value | [0], AUTH_TRUSTED_ORIGINS: properties.template.containers[0].env[?name=='AUTH_TRUSTED_ORIGINS'].value | [0], EMAIL_PROVIDER: properties.template.containers[0].env[?name=='EMAIL_PROVIDER'].value | [0], EMAIL_FROM_AUTH: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], MAWICA_DISABLE_EXTERNAL_EMAIL: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0], MAWICA_EMAIL_ALLOWLIST_REQUIRED: properties.template.containers[0].env[?name=='MAWICA_EMAIL_ALLOWLIST_REQUIRED'].value | [0]}}" -o json)" \
+    live="$(az containerapp show -g "$RG" -n ca-mawica-stg --query "{exists: \`true\`, customDomains: properties.configuration.ingress.customDomains, env: {NEXT_PUBLIC_SITE_URL: properties.template.containers[0].env[?name=='NEXT_PUBLIC_SITE_URL'].value | [0], AUTH_TRUSTED_ORIGINS: properties.template.containers[0].env[?name=='AUTH_TRUSTED_ORIGINS'].value | [0], EMAIL_PROVIDER: properties.template.containers[0].env[?name=='EMAIL_PROVIDER'].value | [0], EMAIL_FROM_AUTH: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], MAWICA_DISABLE_EXTERNAL_EMAIL: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0], MAWICA_EMAIL_ALLOWLIST_REQUIRED: properties.template.containers[0].env[?name=='MAWICA_EMAIL_ALLOWLIST_REQUIRED'].value | [0], STRIPE_SECRET_KEY: properties.template.containers[0].env[?name=='STRIPE_SECRET_KEY'].secretRef | [0], MAWICA_STAGING_SANDBOX_PAYMENTS: properties.template.containers[0].env[?name=='MAWICA_STAGING_SANDBOX_PAYMENTS'].value | [0], MAWICA_STAGING_GATES: properties.template.containers[0].env[?name=='MAWICA_STAGING_GATES'].value | [0], STRIPE_PORTAL_CONFIGURATION_ID: properties.template.containers[0].env[?name=='STRIPE_PORTAL_CONFIGURATION_ID'].value | [0]}, ipSecurityRestrictions: properties.configuration.ingress.ipSecurityRestrictions}" -o json)" \
       || { echo "STOP: cannot read the live web app" >&2; exit 1; }
   else
     live='{"exists": false}'
@@ -66,10 +73,26 @@ load_web_params() {
   [[ -n "${SECRETS_JSON:-}" ]] || load_secrets
   WEB_PARAMS="$(python3 -I -c 'import json,os,sys; print(json.dumps({"envId": sys.argv[1], "azureDefaultUrl": sys.argv[2], "live": json.loads(sys.argv[3]), "secrets": json.loads(sys.argv[4]),
       "request": {k: os.environ.get(k, "") for k in ("SITE_URL", "AUTH_TRUSTED_ORIGINS", "CUSTOM_DOMAIN", "CUSTOM_DOMAIN_CERT_ID", "REPLACE_DOMAIN",
-                                                     "EMAIL_PROVIDER", "EMAIL_FROM_AUTH", "MAWICA_DISABLE_EXTERNAL_EMAIL", "MAWICA_EMAIL_ALLOWLIST_REQUIRED")}}))' \
+                                                     "EMAIL_PROVIDER", "EMAIL_FROM_AUTH", "MAWICA_DISABLE_EXTERNAL_EMAIL", "MAWICA_EMAIL_ALLOWLIST_REQUIRED",
+                                                     "STRIPE_SANDBOX", "STAGING_SANDBOX_PAYMENTS", "STAGING_GATES", "STRIPE_PORTAL_CONFIGURATION_ID", "INGRESS_RULES")}}))' \
       "$env_id" "https://ca-mawica-stg.$dom" "$live" "$SECRETS_JSON" | python3 -I "$HERE/web_params.py")" || exit 1
 }
 web_params_file() { python3 -I -c 'import json,sys; print(json.dumps({"parameters": {k: {"value": v} for k, v in json.loads(sys.argv[1]).items()}}))' "$WEB_PARAMS"; }
+jobs_params_file() { # $1 = jobs image ref; the alert address is asked for (personal data: never on a command line, in files or history)
+  local mail; [[ -t 0 ]] || { echo "STOP: run this interactively (the alert address is asked for)" >&2; exit 1; }
+  read -r -p "Alert email address for job failures: " mail
+  [[ "$mail" =~ ^[^[:space:]@\<\>,\;]+@[^[:space:]@\<\>,\;]+\.[A-Za-z]{2,}$ ]] || { echo "STOP: not an email address" >&2; exit 1; }
+  JOBS_PARAMS="$(printf '%s\n%s\n' "$1" "$mail" | python3 -I -c 'import json,sys
+img,mail=sys.stdin.read().split("\n")[:2]
+print(json.dumps({"parameters": {"jobsImage": {"value": img}, "alertEmail": {"value": mail}}}))')"; unset mail
+}
+jobs_preconditions() { # the jobs read these secrets through id-mawica-stg-jobs (grants in app.json: run `web` or `identities` first)
+  load_secrets
+  local rc=0; kv_require database-app-url rate-limit-salt stripe-secret-key || rc=$?
+  case "$rc" in 0) ;; 5) echo "STOP: Key Vault secrets for the jobs are missing (stripe-secrets first)" >&2; exit 1 ;;
+    *) echo "STOP: could not verify the Key Vault secret inventory; nothing was changed" >&2; exit 1 ;; esac
+  [[ -n "$(az identity show -g "$RG" -n id-mawica-stg-jobs --query principalId -o tsv 2>/dev/null || true)" ]] || { echo "STOP: id-mawica-stg-jobs does not exist yet: run $0 identities" >&2; exit 1; }
+}
 
 deploy() { # $1 = deployWebApp, $2 = deployJobs, $3 = rotate (yes/no)
   load_secrets; load_web_params
@@ -161,6 +184,38 @@ print(json.dumps({"parameters": {"resendApiKey": {"value": k}, "recipientAllowli
       --query properties.provisioningState -o tsv
     unset k a
     echo "stored; now grant them to the web identity: $0 identities" ;;
+  stripe-secrets)
+    # Staging readiness I-2. OWNER ONLY, in their own terminal; refuses to overwrite unless ROTATE_STRIPE=yes. The key must be the
+    # restricted SANDBOX key of the authoritative sandbox (Key S); the app refuses anything else anyway (staging-sandbox.ts).
+    load_secrets
+    for n in stripe-secret-key stripe-webhook-secret staging-purchase-allowlist; do
+      if has_secret "$n" && [[ "${ROTATE_STRIPE:-}" != yes ]]; then echo "STOP: $n already exists (ROTATE_STRIPE=yes to replace it deliberately)" >&2; exit 1; fi
+    done
+    [[ -t 0 ]] || { echo "STOP: run this interactively in your own terminal" >&2; exit 1; }
+    read -r -s -p "Stripe restricted sandbox key, Key S (hidden): " k; echo
+    read -r -s -p "Stripe webhook signing secret for the staging endpoint (hidden): " w; echo
+    read -r -s -p "Purchase test-user addresses, comma-separated (hidden): " a; echo
+    printf '%s\n%s\n%s\n' "$k" "$w" "$a" | python3 -I -c 'import re,sys
+k,w,a=sys.stdin.read().split("\n")[:3]
+mails=[x.strip().lower() for x in a.split(",") if x.strip()]
+ok=re.fullmatch(r"rk_test_51UenarLaifZsdpf9[A-Za-z0-9]{8,255}",k) and re.fullmatch(r"whsec_[A-Za-z0-9+/=_-]{16,255}",w) and mails and all(re.fullmatch(r"[^\s@,]{1,64}@[^\s@,]{1,190}\.[a-z]{2,24}",x) for x in mails)
+sys.exit(0 if ok else 1)' || { unset k w a; echo "STOP: key (restricted sandbox key of the authoritative sandbox), webhook secret or addresses malformed; nothing was stored" >&2; exit 1; }
+    az deployment group create -g "$RG" -n mawica-staging-stripe-secrets --template-file "$HERE/stripe-secrets.json" \
+      --parameters "@"<(printf '%s\n%s\n%s\n' "$k" "$w" "$a" | python3 -I -c 'import json,sys
+k,w,a=sys.stdin.read().split("\n")[:3]
+print(json.dumps({"parameters": {"stripeSecretKey": {"value": k}, "stripeWebhookSecret": {"value": w}, "purchaseAllowlist": {"value": ",".join(x.strip().lower() for x in a.split(",") if x.strip())}}}))') \
+      --query properties.provisioningState -o tsv
+    unset k w a
+    echo "stored; grant them with: $0 identities (then STRIPE_SANDBOX=yes $0 web <tag>)" ;;
+  jobs-what-if)
+    need_tag; jobs_preconditions; jobs_params_file "$(digest_ref mawica/jobs "$TAG")"
+    az deployment group what-if -g "$RG" -n mawica-staging-jobs --template-file "$HERE/jobs.json" --parameters "@"<(printf '%s' "$JOBS_PARAMS") \
+      --no-pretty-print -o json | python3 -I "$HERE/whatif-summary.py" ;;
+  jobs)
+    need_tag; jobs_preconditions; jobs_params_file "$(digest_ref mawica/jobs "$TAG")"
+    az deployment group create -g "$RG" -n mawica-staging-jobs --template-file "$HERE/jobs.json" --parameters "@"<(printf '%s' "$JOBS_PARAMS") \
+      --query "properties.{state:provisioningState, outputs:outputs}" -o json
+    unset JOBS_PARAMS ;;
   job-log) job_log "$TAG" "${3:?usage: $0 job-log <job> <execution>}" ;;
   pepper)
     # DISABLED: welcome-pepper exists (created with the infrastructure on 2026-11-18) and must NEVER be rotated: rotating it unlinks
@@ -182,5 +237,5 @@ print(json.dumps({"parameters": {"resendApiKey": {"value": k}, "recipientAllowli
   status)
     az containerapp job list -g "$RG" --query "[].{job:name, image:properties.template.containers[0].image}" -o table
     az containerapp list -g "$RG" --query "[].{app:name, image:properties.template.containers[0].image, revision:properties.latestRevisionName, url:properties.configuration.ingress.fqdn}" -o table ;;
-  *) echo "usage: $0 what-if|identities|roles|roles-resume|migrate|web|status|pepper|email-secrets|job-log [tag]" >&2; exit 2 ;;
+  *) echo "usage: $0 what-if|identities|roles|roles-resume|migrate|web|status|pepper|email-secrets|stripe-secrets|jobs-what-if|jobs|job-log [tag]" >&2; exit 2 ;;
 esac

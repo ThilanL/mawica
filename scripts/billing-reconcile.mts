@@ -4,10 +4,25 @@
 //   npm run billing:reconcile -- --local --now 2027-01-02T00:05:00Z
 //                                             the same, evaluated at a supplied time (P-4, consolidated sandbox window): grace deadlines
 //                                             and period ends. Only with --local and only on the sandbox database (scripts/sandbox-db.mts).
+//   npm run billing:reconcile -- --scheduled  C-3 (staging readiness): the scheduled form. Runs all steps under the database lease with
+//                                             a BillingJobRun history row (src/modules/billing/jobs.ts). Allowed locally (sandbox key)
+//                                             and in staging (MAWICA_DEPLOY_ENV=staging, staging conditions and the verified authoritative
+//                                             sandbox account; src/modules/billing/job-commands.ts). Not with --local or --now.
 // Prints counts only (steps and problems by check): no ids, amounts, customer data or secrets. Exit 1 when any step failed or any
-// integrity problem exists, so a scheduler can alert.
+// integrity problem exists, so a scheduler can alert; 2 when refused.
 try { process.loadEnvFile(".env.local"); } catch { /* real environment */ }
 const local = process.argv.includes("--local");
+if (process.argv.includes("--scheduled")) {
+  if (local || process.argv.includes("--now")) { console.error("Refusing: --scheduled runs every step at the real time; it cannot be combined with --local or --now."); process.exit(2); }
+  const { runBillingJob } = await import("../src/modules/billing/job-commands");
+  const { db } = await import("../src/lib/db");
+  try {
+    process.exitCode = (await runBillingJob("reconcile", "scheduled")).exitCode;
+  } finally {
+    await db.$disconnect();
+  }
+  process.exit();
+}
 const nowAt = process.argv.indexOf("--now");
 let now: Date | undefined;
 if (nowAt >= 0) {

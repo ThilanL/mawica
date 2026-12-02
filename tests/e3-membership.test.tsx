@@ -56,7 +56,10 @@ describe("committed state: memberships are closed", () => {
     }
   });
   it("the account page links to the membership page only behind the gate", () => {
-    expect(read("src/app/(site)/account/page.tsx")).toMatch(/\{subscriptionCheckoutOpen\(\) && \(\s*<Link href="\/account\/membership"/);
+    const page = read("src/app/(site)/account/page.tsx");
+    // C-2: behind the gate AND, in staging, only for an allowlisted test user (stagingUserAllowed is always true outside staging).
+    expect(page).toContain("const membership = subscriptionCheckoutOpen() && stagingUserAllowed(user);");
+    expect(page).toMatch(/\{membership && \(\s*<Link href="\/account\/membership"/);
   });
 });
 

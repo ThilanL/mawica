@@ -1,6 +1,7 @@
 # Mawica container image for Azure Container Apps (staging). Built on Linux x64 in CI so native modules (sharp/libvips, Prisma) match the runtime.
 #   docker build --build-arg NEXT_PUBLIC_SITE_URL=https://<staging host> -t mawica-web .                 # web (target: runner)
 #   docker build --target migrate -t mawica-migrate .                                                    # one-off migration job
+#   docker build --target jobs -t mawica-jobs .                                                          # scheduled billing jobs (infra/staging/jobs.json)
 # No secrets are baked in: runtime values come from Container Apps secrets (Key Vault references) and env vars.
 
 FROM node:24-bookworm-slim AS deps
@@ -20,12 +21,16 @@ COPY . .
 ARG NEXT_PUBLIC_SITE_URL
 # 1 = staging/preview build: X-Robots-Tag noindex, robots.txt disallows all, empty sitemap. Unset for production.
 ARG MAWICA_NOINDEX=""
+# "staging" = staging build: pages that differ on staging (the staging sandbox purchase path, C-2) are rendered per request instead of
+# prerendered. The runtime value on the container must match (app.json sets MAWICA_DEPLOY_ENV=staging). Unset for production.
+ARG MAWICA_DEPLOY_ENV=""
 ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL NODE_ENV=production
 # Build-time placeholders only, scoped to this RUN (not ARG/ENV, so not in the image config or later layers). `next build` imports the
 # route modules to collect page data, and src/lib/auth.ts requires BETTER_AUTH_SECRET at import; nothing connects or signs during the
 # build. Real values come from Azure Key Vault at runtime. Same shape as the CI dummies (.github/workflows/ci.yml).
 RUN DATABASE_URL="postgresql://build:build@127.0.0.1:5433/build" RATE_LIMIT_SALT="build-time-placeholder-only" \
     BETTER_AUTH_SECRET="build-time-placeholder-not-a-secret-000000" WELCOME_PEPPER="build-time-placeholder-not-a-pepper-000000" \
+    MAWICA_DEPLOY_ENV="$MAWICA_DEPLOY_ENV" \
     MAWICA_NOINDEX="$MAWICA_NOINDEX" npm run build \
  && mkdir -p .next/standalone/.next/static && cp -r .next/static/. .next/standalone/.next/static/ \
  && mkdir -p .next/standalone/public && cp -r public/. .next/standalone/public/
@@ -43,3 +48,15 @@ FROM deps AS migrate
 ENV NODE_ENV=production
 USER node
 CMD ["npx", "prisma", "migrate", "deploy"]
+
+# Scheduled billing jobs (staging readiness I-5; infra/staging/jobs.json): the server modules run with tsx, exactly as
+# `npm run billing:reconcile -- --scheduled` and `npm run billing:job -- <job>` do locally. No web server, no build output, no secrets:
+# DATABASE_URL, RATE_LIMIT_SALT and STRIPE_SECRET_KEY come from Key Vault references on the job. The command is set by the job.
+FROM deps AS jobs
+COPY tsconfig.json ./
+COPY src ./src
+COPY scripts ./scripts
+RUN npx prisma generate
+ENV NODE_ENV=production
+USER node
+CMD ["node_modules/.bin/tsx", "--conditions=react-server", "scripts/billing-job.mts"]

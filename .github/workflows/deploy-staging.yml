@@ -11,7 +11,8 @@
 #   deploy -> id-mawica-stg-github  (AZURE_CLIENT_ID): federated for environment staging; may update the web app and the migration job,
 #             start the migration job, and join their environment. Container Apps pull images with the app's own managed identity (AcrPull).
 # Images are tagged with the commit (12 characters) and deployed by digest (immutable).
-# Repository VARIABLES (not secrets): AZURE_CLIENT_ID, AZURE_ACR_PUSH_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, STAGING_URL.
+# Repository VARIABLES (not secrets): AZURE_CLIENT_ID, AZURE_ACR_PUSH_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, STAGING_URL,
+# STAGING_IP_RESTRICTED ("1" while the ingress allowlist of the payment-testing window is on; the smoke test then expects 403).
 # First-time setup (registry, database roles, jobs, the container app itself) is done once by the owner with infra/staging/*.sh.
 name: deploy-staging
 
@@ -27,6 +28,10 @@ on:
         description: "deploy mode only: run prisma migrate deploy (migration job inside the VNet) before updating the app"
         type: boolean
         default: false
+      update_jobs:
+        description: "deploy mode only: also point the scheduled billing jobs (infra/staging/jobs.json, once created by app.sh jobs) at the new jobs image"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -39,6 +44,7 @@ env:
   RG: rg-mawica-staging-aue
   APP: ca-mawica-stg
   MIGRATE_JOB: caj-mawica-stg-migrate
+  BILLING_JOBS: caj-mawica-stg-billing-reconcile caj-mawica-stg-deletion-resume caj-mawica-stg-finance-report
   ACR_LOGIN: acrmawicastgurw2b.azurecr.io
   MAWICA_SUBSCRIPTION_ID: d5b6244c-44ac-49fb-9e93-a628acfea802
 
@@ -53,6 +59,7 @@ jobs:
     outputs:
       web: ${{ steps.push.outputs.web }}
       migrate: ${{ steps.push.outputs.migrate }}
+      jobs: ${{ steps.push.outputs.jobs }}
     steps:
       - uses: actions/checkout@v4
       - name: Require repository variables
@@ -75,13 +82,14 @@ jobs:
           echo "::add-mask::$refresh"
           [ -n "$refresh" ] && [ "$refresh" != null ] || { echo "ACR token exchange failed"; exit 1; }
           printf '%s' "$refresh" | docker login "$ACR_LOGIN" -u 00000000-0000-0000-0000-000000000000 --password-stdin
-      - name: Build and push web and migrate images (Linux x64, Node 24)
+      - name: Build and push web, migrate and jobs images (Linux x64, Node 24)
         id: push
         run: |
           tag="${GITHUB_SHA::12}"
-          docker build --target runner --build-arg NEXT_PUBLIC_SITE_URL="${{ vars.STAGING_URL }}" --build-arg MAWICA_NOINDEX=1 -t "$ACR_LOGIN/mawica/web:$tag" .
+          docker build --target runner --build-arg NEXT_PUBLIC_SITE_URL="${{ vars.STAGING_URL }}" --build-arg MAWICA_NOINDEX=1 --build-arg MAWICA_DEPLOY_ENV=staging -t "$ACR_LOGIN/mawica/web:$tag" .
           docker build --target migrate -t "$ACR_LOGIN/mawica/migrate:$tag" .
-          for img in web migrate; do
+          docker build --target jobs -t "$ACR_LOGIN/mawica/jobs:$tag" .
+          for img in web migrate jobs; do
             docker push "$ACR_LOGIN/mawica/$img:$tag"
             ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$ACR_LOGIN/mawica/$img:$tag")"
             case "$ref" in "$ACR_LOGIN/mawica/$img@sha256:"*) ;; *) echo "no digest for $img"; exit 1 ;; esac
@@ -104,6 +112,7 @@ jobs:
     env:
       WEB_IMAGE: ${{ needs.build.outputs.web }}
       MIGRATE_IMAGE: ${{ needs.build.outputs.migrate }}
+      JOBS_IMAGE: ${{ needs.build.outputs.jobs }}
     steps:
       - uses: azure/login@v2
         with:
@@ -115,6 +124,7 @@ jobs:
           [ "$(az account show --query id -o tsv)" = "$MAWICA_SUBSCRIPTION_ID" ] || { echo "Not the Mawica subscription"; exit 1; }
           case "$WEB_IMAGE" in "$ACR_LOGIN/mawica/web@sha256:"*) ;; *) echo "unexpected web image"; exit 1 ;; esac
           case "$MIGRATE_IMAGE" in "$ACR_LOGIN/mawica/migrate@sha256:"*) ;; *) echo "unexpected migrate image"; exit 1 ;; esac
+          case "$JOBS_IMAGE" in "$ACR_LOGIN/mawica/jobs@sha256:"*) ;; *) echo "unexpected jobs image"; exit 1 ;; esac
       - name: Migrations (job inside the VNet; the database has no public endpoint)
         if: inputs.run_migrations
         run: |
@@ -129,9 +139,25 @@ jobs:
           [ "$state" = "Succeeded" ] || { echo "Migration timed out; the app was NOT updated"; exit 1; }
       - name: Update the web app image (new revision; the previous one stays available for rollback)
         run: az containerapp update -g "$RG" -n "$APP" --image "$WEB_IMAGE" -o none
+      - name: Update the scheduled billing jobs image (only jobs that exist; created once by infra/staging/app.sh jobs)
+        if: inputs.update_jobs
+        run: |
+          for j in $BILLING_JOBS; do
+            if az containerapp job show -g "$RG" -n "$j" --query name -o tsv >/dev/null 2>&1; then
+              az containerapp job update -g "$RG" -n "$j" --image "$JOBS_IMAGE" -o none && echo "updated $j"
+            else
+              echo "skip $j (not created)"
+            fi
+          done
       - name: Smoke tests (first request may include a cold start)
         run: |
           url="${{ vars.STAGING_URL }}"
+          if [ "${{ vars.STAGING_IP_RESTRICTED }}" = "1" ]; then
+            # I-4 window: ingress admits only the allowlisted sources, so a GitHub runner must be refused (proves the restriction).
+            code="$(curl -s -o /dev/null -w '%{http_code}' "$url/api/health" || true)"
+            [ "$code" = "403" ] || { echo "expected 403 from a non-allowlisted source while STAGING_IP_RESTRICTED=1, got $code"; exit 1; }
+            echo "ingress restriction active (403 from the runner); content smoke tests skipped"; exit 0
+          fi
           for _ in $(seq 1 30); do code="$(curl -s -o /dev/null -w '%{http_code}' "$url/api/health" || true)"; [ "$code" = "200" ] && break; sleep 10; done
           [ "$code" = "200" ] || { echo "health check failed ($code)"; exit 1; }
           [ "$(curl -s -o /dev/null -w '%{http_code}' "$url/")" = "200" ]

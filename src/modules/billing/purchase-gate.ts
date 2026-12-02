@@ -1,6 +1,7 @@
 import "server-only";
 import { resolveStripeApiConfig } from "@/modules/billing/config";
-import { PAYMENT_GATES } from "@/modules/billing/flags";
+import { PAYMENT_GATES, type PaymentGate } from "@/modules/billing/flags";
+import { prepareStagingSandbox, stagingPurchaseOpen, stagingUserAllowed } from "@/modules/billing/staging-sandbox";
 
 type EnvLike = Record<string, string | undefined>;
 
@@ -21,15 +22,29 @@ export function purchaseRuntimeAllowed(source: EnvLike = process.env): boolean {
   return !deploy || deploy === "local";
 }
 
-/** Premium pass Checkout is open only when BOTH code gates are on AND the runtime guard allows it. */
+const PREMIUM_GATES: readonly PaymentGate[] = ["checkout", "premiumPurchases"];
+const SUBSCRIPTION_GATES: readonly PaymentGate[] = ["checkout", "subscriptions"];
+
+/**
+ * Premium pass Checkout is open only when EITHER the local sandbox path holds (BOTH code gates on AND the D-1 runtime guard) OR the
+ * owner-approved staging sandbox path holds (C-1: every condition in staging-sandbox.ts, including a verified authoritative account).
+ * The two paths are mutually exclusive: the local one needs MAWICA_DEPLOY_ENV unset or "local", the staging one needs "staging".
+ */
 export function premiumCheckoutOpen(source: EnvLike = process.env): boolean {
-  return PAYMENT_GATES.checkout && PAYMENT_GATES.premiumPurchases && purchaseRuntimeAllowed(source);
+  return (PAYMENT_GATES.checkout && PAYMENT_GATES.premiumPurchases && purchaseRuntimeAllowed(source)) || stagingPurchaseOpen(PREMIUM_GATES, source);
 }
 
-/** E2C: Plus subscription Checkout is open only when the checkout AND subscriptions code gates are on AND the runtime guard allows it. */
+/** E2C: Plus subscription Checkout: the local path (checkout AND subscriptions code gates AND the runtime guard) or the staging path. */
 export function subscriptionCheckoutOpen(source: EnvLike = process.env): boolean {
-  return PAYMENT_GATES.checkout && PAYMENT_GATES.subscriptions && purchaseRuntimeAllowed(source);
+  return (PAYMENT_GATES.checkout && PAYMENT_GATES.subscriptions && purchaseRuntimeAllowed(source)) || stagingPurchaseOpen(SUBSCRIPTION_GATES, source);
 }
+
+/**
+ * C-2: billing pages use these with the gates: `await prepareStagingSandbox()` (cached authoritative-account verification, staging
+ * only) before the gate, then `stagingUserAllowed(user)` (always true outside staging; in staging an email-verified address on the
+ * approved test-user allowlist) after the session is read. Re-exported here so pages read only this module.
+ */
+export { prepareStagingSandbox, stagingUserAllowed };
 
 export class TestClockRefusedError extends Error {
   constructor() { super("STRIPE_TEST_CLOCK_ID is set outside the local sandbox window, or is malformed"); }

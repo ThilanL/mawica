@@ -1,6 +1,6 @@
 # Mawica Billing: Staging Deployment Plan (T3) and Scheduled Operations (T4)
 
-**Status:** plan only. Nothing has been deployed, pushed, merged or changed in Azure. The assessment below was read-only, from the repository.
+**Status:** C-1–C-3 and C-5–C-7 **implemented** and I-1–I-6 **prepared as infrastructure-as-code** (3 December 2026; C-4 not implemented). Nothing has been deployed, pushed, merged or changed in Azure. What was built, the permissions, cost, secrets, sequence and rollback: `MAWICA-STAGING-READINESS-IMPLEMENTATION-REPORT.md` (it supersedes §3, §4, §7 and §10 where they differ).
 **Target:** `https://staging.mawica.com`, as Stripe **sandbox** acceptance for Free, Premium Pass and Plus. Production is out of scope: no production infrastructure exists.
 
 ---

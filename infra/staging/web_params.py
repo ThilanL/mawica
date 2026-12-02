@@ -9,15 +9,21 @@ stdin JSON:
    "azureDefaultUrl": "https://ca-mawica-stg.<env default domain>",
    "live": {"exists": bool, "customDomains": [{"name", "certificateId", "bindingType"}], "env": {"NEXT_PUBLIC_SITE_URL", "AUTH_TRUSTED_ORIGINS"}},
    "request": {"SITE_URL", "AUTH_TRUSTED_ORIGINS", "CUSTOM_DOMAIN", "CUSTOM_DOMAIN_CERT_ID", "REPLACE_DOMAIN",
-               "EMAIL_PROVIDER", "EMAIL_FROM_AUTH", "MAWICA_DISABLE_EXTERNAL_EMAIL", "MAWICA_EMAIL_ALLOWLIST_REQUIRED"}}   (empty = not requested)
+               "EMAIL_PROVIDER", "EMAIL_FROM_AUTH", "MAWICA_DISABLE_EXTERNAL_EMAIL", "MAWICA_EMAIL_ALLOWLIST_REQUIRED",
+               "STRIPE_SANDBOX", "STAGING_SANDBOX_PAYMENTS", "STAGING_GATES", "STRIPE_PORTAL_CONFIGURATION_ID", "INGRESS_RULES"}}
+               (empty = not requested; live also carries "ipSecurityRestrictions" and the billing env values)
   "secrets": [Key Vault secret NAMES] (for the resend precondition; values are never read)
-stdout JSON: {"siteUrl", "authTrustedOrigins", "customDomainName", "customDomainCertificateId"}; exit 1 with "STOP: ..." on stderr.
+stdout JSON: {"siteUrl", "authTrustedOrigins", "customDomainName", "customDomainCertificateId", email..., "stripeSandbox",
+              "stagingSandboxPayments", "stagingGates", "stripePortalConfigurationId", "ingressAllowCidrs"}; exit 1 with "STOP: ..." on stderr.
 
 Rules:
   - siteUrl "" means the Azure default (the template computes it), so the default deployment stays byte-identical.
   - AUTH_TRUSTED_ORIGINS="none" clears the live value; otherwise every entry must be an https origin (no path, no wildcard).
   - A live custom domain is kept unless CUSTOM_DOMAIN names it again (optionally with a new certificate) or REPLACE_DOMAIN=yes.
   - A certificate must be a resource of THIS environment (managedCertificates/ or certificates/). More than one live domain: STOP.
+  - Billing (staging readiness I-2/I-3/I-4) is carried forward from the live app like the domain, so a redeploy can never silently drop
+    the ingress allowlist or re-open purchasing. Staging sandbox payments (STAGING_SANDBOX_PAYMENTS=1) need the Stripe secrets wired,
+    at least one gate, the site at https://staging.mawica.com AND a non-empty ingress allowlist (access restricted during testing).
 """
 import json
 import re
@@ -84,7 +90,63 @@ def decide(d):
             raise Stop("live binding for %s is not SniEnabled; refusing to change its type silently" % name)
     out = {"siteUrl": site_param, "authTrustedOrigins": trusted, "customDomainName": name, "customDomainCertificateId": cert if name else ""}
     out.update(email(req, live_env, set(d.get("secrets") or [])))
+    out.update(billing(req, live if live.get("exists") else {}, live_env, set(d.get("secrets") or []), site))
     return out
+
+
+STAGING_SITE = "https://staging.mawica.com"
+GATES = ("checkout", "premiumPurchases", "subscriptions")
+STRIPE_SECRETS = ("stripe-secret-key", "stripe-webhook-secret", "staging-purchase-allowlist")
+
+
+def billing(req, live, live_env, secrets, site):
+    """Stripe sandbox wiring, the staging purchase switch, its gates, the portal configuration and the ingress allowlist."""
+    yesno = {"yes": True, "no": False}
+    if req.get("STRIPE_SANDBOX") and req["STRIPE_SANDBOX"] not in yesno:
+        raise Stop("STRIPE_SANDBOX must be yes or no")
+    stripe = yesno[req["STRIPE_SANDBOX"]] if req.get("STRIPE_SANDBOX") else bool(live_env.get("STRIPE_SECRET_KEY"))
+    payments = req.get("STAGING_SANDBOX_PAYMENTS") or live_env.get("MAWICA_STAGING_SANDBOX_PAYMENTS") or "0"
+    if payments not in ("0", "1"):
+        raise Stop("STAGING_SANDBOX_PAYMENTS must be 0 or 1")
+    raw_gates = req.get("STAGING_GATES")
+    gates = "" if raw_gates == "none" else (raw_gates or live_env.get("MAWICA_STAGING_GATES") or "")
+    names = [g.strip() for g in gates.split(",") if g.strip()]
+    if any(g not in GATES for g in names) or len(set(names)) != len(names):
+        raise Stop("STAGING_GATES must be a comma-separated subset of %s" % ",".join(GATES))
+    raw_portal = req.get("STRIPE_PORTAL_CONFIGURATION_ID")
+    portal = "" if raw_portal == "none" else (raw_portal or live_env.get("STRIPE_PORTAL_CONFIGURATION_ID") or "")
+    if portal and not re.fullmatch(r"bpc_[A-Za-z0-9]{8,64}", portal):
+        raise Stop("STRIPE_PORTAL_CONFIGURATION_ID must look like bpc_...: %r" % portal)
+
+    raw_rules = req.get("INGRESS_RULES")
+    if raw_rules == "public":
+        rules = []
+    elif raw_rules:
+        rules = json.loads(raw_rules)
+    else:
+        rules = []
+        for r in live.get("ipSecurityRestrictions") or []:
+            if (r.get("action") or "Allow") != "Allow":
+                raise Stop("live ingress has a non-Allow rule (%r); refusing to change it silently" % r.get("name"))
+            rules.append({"name": r.get("name"), "cidr": r.get("ipAddressRange")})
+    if not isinstance(rules, list) or any(not isinstance(r, dict) or not r.get("name") or not r.get("cidr") for r in rules):
+        raise Stop("INGRESS_RULES must be the JSON printed by ingress_rules.py, or 'public'")
+
+    if stripe:
+        missing = [n for n in STRIPE_SECRETS if n not in secrets]
+        if missing:
+            raise Stop("Key Vault secret(s) missing for the Stripe sandbox: %s (create them with app.sh stripe-secrets)" % ", ".join(missing))
+    if payments == "1":
+        if not stripe:
+            raise Stop("STAGING_SANDBOX_PAYMENTS=1 needs STRIPE_SANDBOX=yes")
+        if not names:
+            raise Stop("STAGING_SANDBOX_PAYMENTS=1 needs STAGING_GATES")
+        if site != STAGING_SITE:
+            raise Stop("staging sandbox payments run only at %s" % STAGING_SITE)
+        if not rules:
+            raise Stop("staging sandbox payments need the ingress allowlist (INGRESS_RULES from ingress_rules.py): access must be restricted")
+    return {"stripeSandbox": stripe, "stagingSandboxPayments": payments, "stagingGates": ",".join(names) if stripe else "",
+            "stripePortalConfigurationId": portal if stripe else "", "ingressAllowCidrs": rules}
 
 
 SENDER = re.compile(r"^[^\s@<>,;\"]+@" + HOST + r"$")

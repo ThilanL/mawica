@@ -10,6 +10,7 @@ import { BillingCustomerError } from "@/modules/billing/customers";
 import { CheckoutError } from "@/modules/billing/checkout/premium-pass";
 import { SubscriptionCheckoutError } from "@/modules/billing/checkout/subscription";
 import { premiumCheckoutOpen } from "@/modules/billing/purchase-gate";
+import { prepareStagingSandbox, stagingUserAllowed } from "@/modules/billing/staging-sandbox";
 import { StripeUnavailableError } from "@/modules/billing/stripe-gateway";
 import { SubscriptionManageError } from "@/modules/billing/subscriptions/manage";
 
@@ -22,13 +23,17 @@ export function notFound(): Response {
 
 /**
  * Shared guard for the E2B billing routes. Order: purchase gate (closed → 404, nothing else is evaluated) → Origin (mutations) →
- * session (the user only ever comes from the session) → per-user rate limit.
+ * session (the user only ever comes from the session) → staging test-user allowlist (C-2; not on it → the same 404 as a closed gate)
+ * → per-user rate limit. In staging the authoritative-account verification runs (cached) before the gate. No header other than
+ * Origin (an extra refusal, never a permission) is read: Host, X-Forwarded-* and similar can neither open the gate nor pass the allowlist.
  */
 export async function authorizeBilling(request: Request, opts: { mutating: boolean; bucket: string; limit: number; gate?: () => boolean }): Promise<{ user: SessionUser } | { response: Response }> {
+  await prepareStagingSandbox();
   if (!(opts.gate ?? premiumCheckoutOpen)()) return { response: notFound() }; // E2C routes pass subscriptionCheckoutOpen
   if (opts.mutating && !isAllowedOrigin(request.headers, allowedOrigins)) return { response: json({ error: "Forbidden" }, 403) };
   const user = await getRequestUser(request).catch(() => null);
   if (!user) return { response: json({ error: "Sign in required", code: "SIGN_IN_REQUIRED" }, 401) };
+  if (!stagingUserAllowed(user)) return { response: notFound() };
   const rl = await hit(hashFor(`billing-${opts.bucket}`, user.id), opts.limit, 3600);
   if (!rl.allowed) return { response: json({ error: "Too many requests. Please try again shortly.", code: "RATE_LIMITED" }, 429, { "Retry-After": String(rl.retryAfterSeconds) }) };
   return { user };

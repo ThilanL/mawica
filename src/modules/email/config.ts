@@ -1,6 +1,8 @@
 export type EmailEnv = {
   NODE_ENV?: string;
   MAWICA_ENV?: string;
+  /** "staging" makes the recipient allowlist mandatory and refuses the local outbox (staging readiness, 3 December 2026). */
+  MAWICA_DEPLOY_ENV?: string;
   DATABASE_URL: string;
   EMAIL_PROVIDER?: "none" | "local-outbox" | "acs" | "resend";
   MAIL_LOCAL_OUTBOX?: string;
@@ -17,6 +19,8 @@ export type EmailEnv = {
  * Recipient allowlist (staging). null = no allowlist (every recipient allowed, as in production). A Set = ONLY these exact,
  * normalized addresses may receive any email. When MAWICA_EMAIL_ALLOWLIST_REQUIRED=1, a missing, empty or malformed list is a
  * problem and resolves to an EMPTY Set: nothing is sent to anyone (fail closed). Entries are never echoed in problems.
+ * Staging (MAWICA_DEPLOY_ENV=staging) always requires it, whatever MAWICA_EMAIL_ALLOWLIST_REQUIRED says: a staging deployment can
+ * never email anyone who is not an approved test recipient.
  */
 export type Allowlist = { required: boolean; recipients: ReadonlySet<string> | null; problems: string[] };
 
@@ -24,8 +28,8 @@ export type Allowlist = { required: boolean; recipients: ReadonlySet<string> | n
 export const normalizeRecipient = (a: string) => a.trim().toLowerCase();
 const ADDRESS = /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/;
 
-export function resolveAllowlist(e: Pick<EmailEnv, "EMAIL_RECIPIENT_ALLOWLIST" | "MAWICA_EMAIL_ALLOWLIST_REQUIRED">): Allowlist {
-  const required = e.MAWICA_EMAIL_ALLOWLIST_REQUIRED === "1";
+export function resolveAllowlist(e: Pick<EmailEnv, "EMAIL_RECIPIENT_ALLOWLIST" | "MAWICA_EMAIL_ALLOWLIST_REQUIRED" | "MAWICA_DEPLOY_ENV">): Allowlist {
+  const required = e.MAWICA_EMAIL_ALLOWLIST_REQUIRED === "1" || e.MAWICA_DEPLOY_ENV?.trim() === "staging";
   const raw = e.EMAIL_RECIPIENT_ALLOWLIST;
   if (raw === undefined || raw.trim() === "") {
     return required ? { required, recipients: new Set(), problems: ["EMAIL_RECIPIENT_ALLOWLIST is required but missing or empty"] } : { required, recipients: null, problems: [] };
@@ -44,8 +48,13 @@ export type EmailConfig =
 
 const LOOPBACK = ["localhost", "127.0.0.1", "::1", "[::1]"];
 
-/** The local outbox holds readable one-time codes, so it exists only for development/test or an explicitly marked local run. */
-export function localOutboxAllowed(e: Pick<EmailEnv, "NODE_ENV" | "MAWICA_ENV" | "DATABASE_URL">): boolean {
+/**
+ * The local outbox holds readable one-time codes, so it exists only for development/test or an explicitly marked local run. Never in a
+ * deployed environment (MAWICA_DEPLOY_ENV other than unset or "local"), whatever NODE_ENV or MAWICA_ENV say.
+ */
+export function localOutboxAllowed(e: Pick<EmailEnv, "NODE_ENV" | "MAWICA_ENV" | "DATABASE_URL" | "MAWICA_DEPLOY_ENV">): boolean {
+  const deploy = e.MAWICA_DEPLOY_ENV?.trim();
+  if (deploy && deploy !== "local") return false;
   if (e.NODE_ENV !== "production") return true;
   try { return e.MAWICA_ENV === "local" && LOOPBACK.includes(new URL(e.DATABASE_URL).hostname); } catch { return false; }
 }
