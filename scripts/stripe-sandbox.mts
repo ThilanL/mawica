@@ -55,37 +55,43 @@ export function classifyKey(key: string): string {
   return RESTRICTED_TEST_KEY.test(key) ? "restricted test key" : "malformed";
 }
 
-export type KeyName = "E1" | "Key A" | "Key B";
+export type KeyName = "E1" | "Key A" | "Key B" | "Key C" | "Key S";
 export type ProbedResource =
   | "Products" | "Prices" | "Events" | "Customers" | "Checkout Sessions" | "Subscriptions" | "Invoices"
-  | "Payment Intents" | "Charges" | "Refunds" | "Disputes" | "Webhook Endpoints";
+  | "Payment Intents" | "Charges" | "Refunds" | "Disputes" | "Webhook Endpoints" | "Portal Configurations" | "Test Clocks";
 
 /**
- * Approved READ visibility per key (E2A matrix, owner-approved 2 December 2026). `true` = a read-only list call must succeed;
- * `false` = it must be refused. Write access is never probed (no mutation is ever attempted).
- *
- * Refunds for Key B: the current Stripe Dashboard grants refunds through one combined "Charges and Refunds" permission, so
- * Charges: Read unavoidably includes Refunds: Read (owner-approved). Refunds WRITE remains unapproved: it must stay off in the
- * Dashboard, and no application refund operation exists or is enabled.
+ * Approved READ visibility per key. `true` = a read-only list call must succeed; `false` = it must be refused. Write access is never
+ * probed (no mutation is ever attempted).
+ *  - E1, Key A, Key B: the E2A matrix (owner-approved 2 December 2026). Key B can read refunds only because the Dashboard combines
+ *    Charges and Refunds; Key B never had Refunds Write.
+ *  - Key C (local runtime) and Key S (staging runtime): the consolidated E2B–E3 matrix (owner-approved 3 December 2026, decisions D-1
+ *    and D-4; MAWICA-BILLING-OWNER-ACTION-CHECKLIST.md §B.2). Key C additionally holds Test clocks (D-3, local sandbox window only);
+ *    Key S never does.
  */
+const r = (e1: boolean, a: boolean, b: boolean, c: boolean, st: boolean) => ({ E1: e1, "Key A": a, "Key B": b, "Key C": c, "Key S": st });
 export const APPROVED_READ_ACCESS: Readonly<Record<ProbedResource, Readonly<Record<KeyName, boolean>>>> = Object.freeze({
-  Products: { E1: true, "Key A": true, "Key B": true },
-  Prices: { E1: true, "Key A": true, "Key B": true },
-  Events: { E1: true, "Key A": false, "Key B": true },
-  Customers: { E1: false, "Key A": false, "Key B": true },
-  "Checkout Sessions": { E1: false, "Key A": false, "Key B": true },
-  Subscriptions: { E1: false, "Key A": false, "Key B": true },
-  Invoices: { E1: false, "Key A": false, "Key B": true },
-  "Payment Intents": { E1: false, "Key A": false, "Key B": true },
-  Charges: { E1: false, "Key A": false, "Key B": true },
-  Refunds: { E1: false, "Key A": false, "Key B": true },
-  Disputes: { E1: false, "Key A": false, "Key B": false },
-  "Webhook Endpoints": { E1: false, "Key A": false, "Key B": false },
+  Products: r(true, true, true, true, true),
+  Prices: r(true, true, true, true, true),
+  Events: r(true, false, true, true, true),
+  Customers: r(false, false, true, true, true),
+  "Checkout Sessions": r(false, false, true, true, true),
+  Subscriptions: r(false, false, true, true, true),
+  Invoices: r(false, false, true, true, true),
+  "Payment Intents": r(false, false, true, true, true),
+  Charges: r(false, false, true, true, true),
+  Refunds: r(false, false, true, true, true),
+  Disputes: r(false, false, false, true, true),
+  "Webhook Endpoints": r(false, false, false, false, false),
+  "Portal Configurations": r(false, false, false, true, true),
+  "Test Clocks": r(false, false, false, true, false),
 });
 
-/** Permissions that may be WRITE per key. Everything else must be Read or None. Refunds is deliberately absent everywhere. */
+/** Permissions that may be WRITE per key. Everything else must be Read or None. Refunds Write exists only on the runtime keys C and S. */
 export const APPROVED_WRITE: Readonly<Record<KeyName, readonly string[]>> = Object.freeze({
   E1: [],
   "Key A": ["Products", "Prices"],
   "Key B": ["Customers", "Checkout Sessions"],
+  "Key C": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal", "Refunds", "Test clocks"],
+  "Key S": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal", "Refunds"],
 });

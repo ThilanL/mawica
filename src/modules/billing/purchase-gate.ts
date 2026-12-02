@@ -30,3 +30,25 @@ export function premiumCheckoutOpen(source: EnvLike = process.env): boolean {
 export function subscriptionCheckoutOpen(source: EnvLike = process.env): boolean {
   return PAYMENT_GATES.checkout && PAYMENT_GATES.subscriptions && purchaseRuntimeAllowed(source);
 }
+
+export class TestClockRefusedError extends Error {
+  constructor() { super("STRIPE_TEST_CLOCK_ID is set outside the local sandbox window, or is malformed"); }
+}
+const TEST_CLOCK_RE = /^clock_[A-Za-z0-9]{8,64}$/;
+
+/**
+ * Consolidated sandbox window, prepared change P-3 (owner decision D-3, 3 December 2026): the Stripe test clock that NEW wallet
+ * customers are created on, so renewal, failed-renewal and grace scenarios can be run by advancing the clock.
+ *  - unset → null (normal behaviour; every other environment);
+ *  - set → honoured ONLY where purchasing itself is allowed locally (restricted sandbox key, live payments off, not a production
+ *    build, MAWICA_DEPLOY_ENV unset or "local") and only with a well-formed clock id;
+ *  - set anywhere else, or malformed → TestClockRefusedError (fail closed: a customer can never be moved onto or off a clock later,
+ *    so a silently ignored setting would bind a test user wrongly).
+ */
+export function sandboxTestClockId(source: EnvLike = process.env): string | null {
+  const raw = source.STRIPE_TEST_CLOCK_ID;
+  if (raw === undefined || raw.trim() === "") return null;
+  const id = raw.trim();
+  if (!TEST_CLOCK_RE.test(id) || !purchaseRuntimeAllowed(source)) throw new TestClockRefusedError();
+  return id;
+}

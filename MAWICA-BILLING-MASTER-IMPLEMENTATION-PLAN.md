@@ -24,6 +24,10 @@ There are five separate statuses. "Implemented" never implies any later column.
 | E2E refunds, account deletion, financial reconciliation (real adapters) | ✅ (see §7) | ✅ 1029/1029 ×3 | ⏳ **pending** (needs M6) | ⏳ | ❌ |
 | E2F integration and operational recovery | ✅ (see §7) | ✅ 1033/1033 ×3 | ⏳ **pending** (sandbox window) | ⏳ | ❌ (no scheduler) |
 | E3 customer-facing billing experience | ✅ (see §7) | ✅ 1046/1046 ×3 | ⏳ **pending** (sandbox window) | ⏳ | ❌ |
+| T1 environment preparation (owner actions M1–M6) | ✅ checklist written (`MAWICA-BILLING-OWNER-ACTION-CHECKLIST.md`) | n/a | ⏳ owner actions outstanding | ⏳ | ❌ |
+| T2 consolidated sandbox test | ✅ plan written; tooling P-0–P-6 implemented (owner-approved 3 Dec) | ✅ tooling 1057/1057 ×3 (see §7) | ⏳ **not run** | ⏳ | ❌ |
+| T3 staging sandbox mode and deployment | ✅ plan written (`MAWICA-BILLING-STAGING-DEPLOYMENT-PLAN.md`); code C-1–C-3 and infra I-1–I-6 **not implemented** | ⏳ | n/a | ⏳ **not deployed** | ❌ |
+| T4 scheduled billing operations | ✅ design written (staging plan §10); C-5–C-7 and I-5 **not implemented** | ⏳ | n/a | ⏳ | ❌ (no scheduler) |
 | Corporate / Unlimited / Event | blocked on decisions (§4) | | | | |
 
 Legend: ✅ done · ⏳ not yet · ❌ not ready.
@@ -56,6 +60,8 @@ These must be done before the consolidated sandbox window:
 | M4 | Customer Portal configuration in the sandbox (a Stripe object). **Recommended:** payment-method update and invoice history ON; plan switching OFF (switching runs in-app so every change is settled through Mawica's verified path); cancellation either OFF (in-app "move to Free") or ON with "at period end" only. Its `bpc_…` id goes into `STRIPE_PORTAL_CONFIGURATION_ID`; without it the Portal route answers "not available". | **needs owner approval** (code ready, E2D) |
 | M5 | Plus prices: already provisioned (E2A). Corporate, Unlimited and Event prices are **not** provisioned. | separate authorisation |
 | M6 | **Key B permission scope for E2D.** Besides the E2B/E2C permissions, the restricted key needs **Subscriptions: Write** (plan change, cancel at period end, immediate cancel on deletion), **Subscription schedules: Write** (annual → monthly at renewal) and **Customer portal: Write** (Portal sessions). **E2E adds:** **Refunds: Write** (staff-approved refunds), **Charges: Read** and **Disputes: Read** (verification and the financial report); invoices are read with their payments expanded. The preflight (`scripts/stripe-key-preflight.mts`) probes read access only (LIST calls, including Subscriptions) and has no Subscription schedules or Portal probe; write scopes cannot be verified without writing, so the owner confirms them in the Dashboard. | outstanding (owner, Dashboard) |
+
+**Consolidated (3 December 2026):** M1–M6 are now one ordered owner sequence in `MAWICA-BILLING-OWNER-ACTION-CHECKLIST.md` (blocks A–H local, S staging), with decisions D-1 (dedicated runtime Key C instead of expanding Key B), D-2 (portal cancellation off), D-3 (test clocks, with code P-3/P-4) and D-4 (preflight matrix update P-1). Assessment finding: the preflight's approved matrix in `scripts/stripe-sandbox.mts` still reflects E2B (Disputes denied, Refunds never writable), so a correctly scoped key would fail it until P-1 is approved. Staging finding: `MAWICA_DEPLOY_ENV` is not set by the staging infrastructure (staging is still safe because `NODE_ENV=production` refuses purchasing).
 
 **M2 steps:**
 - **`RATE_LIMIT_SALT`:** rotate locally. The only effect is that rate-limit buckets reset. The owner enters the new value with hidden input; a command can be provided.
@@ -329,3 +335,28 @@ Narrowed guard tests (they now allow exactly these): e2b-b1 gateway surface (the
 - Copy is checked against the approved policies but not yet reviewed by the owner in a browser (sandbox window).
 - The view has no client-side rendering test beyond its first render and the pure describer; button behaviour is covered through the helper and the E2D routes.
 - The Portal button answers "not available yet" until M4 (Portal configuration) is approved.
+
+### 3 December 2026: consolidated sandbox testing and staging readiness (planning only)
+- Wrote `MAWICA-BILLING-OWNER-ACTION-CHECKLIST.md` (T1), `MAWICA-CONSOLIDATED-SANDBOX-TEST-PLAN.md` (T2, 56 scenarios including B5 S1–S13) and `MAWICA-BILLING-STAGING-DEPLOYMENT-PLAN.md` (T3 staging sandbox mode, T4 scheduled jobs).
+- Read-only assessment only: no Stripe call, no credential or Dashboard change, no Azure change, no database change, no code change. Gates remain off.
+- Awaiting owner approval of decisions D-1–D-4 and prepared changes P-0–P-6 (local window), then C-1–C-7 and I-1–I-6 (staging).
+
+### 3 December 2026: sandbox window tooling P-0–P-6 (owner approved D-1–D-4 and P-0–P-6)
+- **Decisions:**
+  - D-1: dedicated runtime Key C, with Key S later for staging; Key B untouched for rollback.
+  - D-2: customer portal cancellation off.
+  - D-3: test clocks in the local window.
+  - D-4: preflight matrix update.
+- **P-1:** Key C and Key S matrices in `scripts/stripe-sandbox.mts`, plus portal-configuration and test-clock read probes. The preflight's `--runtime` checks Key C (`--as "Key B"` for rollback), and `--staging-key` checks Key S.
+- **P-2:** the sandbox status report also covers subscription checkouts, subscriptions, plan changes, payments, refunds and disputes. This was validated read-only against a migrated test database.
+- **P-3:** `sandboxTestClockId` binds new customers to `STRIPE_TEST_CLOCK_ID` only in the local sandbox. It throws (fails closed) anywhere else or on a malformed id.
+- **P-4:** `billing:reconcile -- --local --now <ISO>`, on the sandbox database only (`scripts/sandbox-db.mts`).
+- **P-5:** `scripts/sandbox-refund.mts`. Staff refund steps through the product services. The only Stripe write is the approved-refund submission, behind the runtime guard.
+- **P-6:** replay `--mode livemode`. Expected outcome: `IGNORED` / `LIVE_MODE`.
+- **P-0:** `MAWICA-SANDBOX-GATE-FLIP.patch` (untracked, never committed). It sets three gates (`checkout`, `premiumPurchases`, `subscriptions`). With it applied, 24 tests fail by design (measured 23 of 1046 in a separate worktree, plus the new tooling test).
+- **Found while validating:**
+  - the `User` model's table is `user`, which the refund script and the plan's helper had wrong (fixed);
+  - psql rejects the `?schema=` URL parameter (the plan's helper now strips it);
+  - `CreditAccount.planKey` is not the plan in force (V-6 corrected).
+- **Validation:** suite 1057/1057 ×3 on a fresh database (`mawica_test_tooling_20261203`); TypeScript, ESLint (0 errors), `prisma validate`, empty `migrate diff`, production build, secret scan 0, `git diff --check` all clean.
+- No Stripe call, credential, Dashboard or Azure change was made. Gates remain off in committed code.

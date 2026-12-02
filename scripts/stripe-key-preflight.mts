@@ -15,24 +15,35 @@
  * Prints no secret; account IDs are shown by their last 4 characters only. Never creates, updates or deletes anything.
  *   npx tsx --conditions=react-server scripts/stripe-key-preflight.mts
  *
- * --runtime (E2B B5, plan §1 step 3): checks ONLY the key the app will use, STRIPE_SECRET_KEY in .env.local, against Key B's approved
- * matrix (so the E1 key fails it: Customers and Checkout Sessions denied), plus the shared-Event check with the CLI, and that the
- * STRIPE_WEBHOOK_SECRET in .env.local equals the active `stripe listen` signing secret (compared by SHA-256; neither is printed).
+ * --runtime (consolidated window, owner checklist G.5): checks ONLY the key the app will use, STRIPE_SECRET_KEY in .env.local, against
+ * Key C's approved matrix (so the E1 key and Key B fail it), plus the shared-Event check with the CLI, and that the STRIPE_WEBHOOK_SECRET
+ * in .env.local equals the active `stripe listen` signing secret (compared by SHA-256; neither is printed). `--as "Key B"` keeps the
+ * E2B B5 check available for rollback.
  *   npx tsx --conditions=react-server scripts/stripe-key-preflight.mts --runtime
+ *
+ * --staging-key (owner checklist block S): checks the staging runtime key, supplied as MAWICA_KEY_S in the owner's terminal (hidden
+ * input; never written to a file), against Key S's matrix. No webhook check (staging's endpoint secret lives in Key Vault).
+ *   read -rs "MAWICA_KEY_S?Key S (input hidden): "; echo; MAWICA_KEY_S="$MAWICA_KEY_S" npx tsx --conditions=react-server scripts/stripe-key-preflight.mts --staging-key; unset MAWICA_KEY_S
  */
 import { execFileSync } from "node:child_process";
 import { hash } from "node:crypto";
 import Stripe from "stripe";
 import { resolveStripeApiConfig } from "../src/modules/billing/config.ts";
-import { API_VERSION, APPROVED_READ_ACCESS, type ProbedResource, checkCliAccount, checkKeyAccount, classifyKey } from "./stripe-sandbox.mts";
+import { API_VERSION, APPROVED_READ_ACCESS, APPROVED_WRITE, type KeyName, type ProbedResource, checkCliAccount, checkKeyAccount, classifyKey } from "./stripe-sandbox.mts";
 
 try { process.loadEnvFile(".env.local"); } catch { /* optional */ }
 const runtime = process.argv.includes("--runtime");
-type Name = "E1" | "Key A" | "Key B";
+const stagingKey = process.argv.includes("--staging-key");
+const asArg = process.argv[process.argv.indexOf("--as") + 1];
+const runtimeName: Name = process.argv.includes("--as") && asArg === "Key B" ? "Key B" : "Key C";
+type Name = KeyName;
 const keys: Partial<Record<Name, string>> = runtime
-  ? { "Key B": process.env.STRIPE_SECRET_KEY?.trim() ?? "" }
-  : { E1: process.env.STRIPE_SECRET_KEY?.trim() ?? "", "Key A": process.env.MAWICA_KEY_A?.trim() ?? "", "Key B": process.env.MAWICA_KEY_B?.trim() ?? "" };
-if (runtime) console.log("Mode: --runtime (STRIPE_SECRET_KEY from .env.local checked against Key B's approved matrix)");
+  ? { [runtimeName]: process.env.STRIPE_SECRET_KEY?.trim() ?? "" }
+  : stagingKey
+    ? { "Key S": process.env.MAWICA_KEY_S?.trim() ?? "" }
+    : { E1: process.env.STRIPE_SECRET_KEY?.trim() ?? "", "Key A": process.env.MAWICA_KEY_A?.trim() ?? "", "Key B": process.env.MAWICA_KEY_B?.trim() ?? "" };
+if (runtime) console.log(`Mode: --runtime (STRIPE_SECRET_KEY from .env.local checked against ${runtimeName}'s approved matrix)`);
+if (stagingKey) console.log("Mode: --staging-key (MAWICA_KEY_S checked against Key S's approved matrix)");
 type Probe = { label: ProbedResource; run: (s: Stripe) => PromiseLike<{ data: object[] }> };
 /** Read-only LIST probes. Expectations come from the approved matrix (APPROVED_READ_ACCESS); no write is ever attempted. */
 const probes: Probe[] = [
@@ -48,6 +59,8 @@ const probes: Probe[] = [
   { label: "Refunds", run: (s) => s.refunds.list({ limit: 1 }) },
   { label: "Disputes", run: (s) => s.disputes.list({ limit: 1 }) },
   { label: "Webhook Endpoints", run: (s) => s.webhookEndpoints.list({ limit: 1 }) },
+  { label: "Portal Configurations", run: (s) => s.billingPortal.configurations.list({ limit: 1 }) },
+  { label: "Test Clocks", run: (s) => s.testHelpers.testClocks.list({ limit: 1 }) },
 ];
 
 let stop = false;
@@ -91,8 +104,11 @@ for (const name of Object.keys(keys) as Name[]) {
   }
 }
 
-console.log("\nDashboard confirmation required (cannot be checked without a mutation): Key B \"Charges and Refunds\" is Read, not Write; Refunds Write is not approved for any key.");
-const seenBy = runtime ? (["CLI", "Key B"] as const) : (["CLI", "E1", "Key B"] as const);
+for (const name of Object.keys(keys) as Name[]) {
+  console.log(`\nDashboard confirmation required for ${name} (writes cannot be checked without a mutation): Write only on ${APPROVED_WRITE[name].join(", ") || "nothing"}; everything else Read or None.`);
+}
+const keyNames = Object.keys(keys) as Name[];
+const seenBy: (Name | "CLI")[] = runtime || stagingKey ? ["CLI", ...keyNames] : ["CLI", "E1", "Key B"];
 const seen = seenBy.map((n) => newestEvent[n]);
 const shared = seen.every((id) => id && id === seen[0]);
 console.log(`\nShared-object check (newest Event seen by ${seenBy.join(", ")}): ${shared ? "same event, same account" : "NOT CONFIRMED"}`);
@@ -108,5 +124,5 @@ if (runtime) {
   console.log(`Webhook signing secret (.env.local vs stripe listen, by SHA-256): ${match ? "match" : listener ? "MISMATCH" : "listener secret unavailable"}`);
   if (!match) stop = true;
 }
-console.log(`summary: ${stop ? "STOP - see above" : runtime ? "the runtime key is Key B on the authoritative sandbox with the approved permissions; webhook secret matches" : "all keys are restricted keys on the authoritative sandbox with the approved permissions"}. Read-only: nothing was created or changed.`);
+console.log(`summary: ${stop ? "STOP - see above" : runtime ? `the runtime key is ${runtimeName} on the authoritative sandbox with the approved read permissions; webhook secret matches` : stagingKey ? "Key S is on the authoritative sandbox with the approved read permissions" : "all keys are restricted keys on the authoritative sandbox with the approved permissions"}. Read-only: nothing was created or changed.`);
 process.exit(stop ? 1 : 0);

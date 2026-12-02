@@ -53,22 +53,34 @@ describe("E2A key classification (same rules as the app)", () => {
 });
 
 describe("approved E2A permission matrix", () => {
-  it("Key B may READ refunds only because Stripe combines Charges and Refunds; nobody may write refunds", () => {
-    expect(APPROVED_READ_ACCESS.Refunds).toEqual({ E1: false, "Key A": false, "Key B": true });
+  it("Key B may READ refunds only because Stripe combines Charges and Refunds; only the runtime keys C and S may write refunds", () => {
+    expect(APPROVED_READ_ACCESS.Refunds).toEqual({ E1: false, "Key A": false, "Key B": true, "Key C": true, "Key S": true });
     expect(APPROVED_READ_ACCESS.Charges["Key B"]).toBe(true);
-    for (const writes of Object.values(APPROVED_WRITE)) expect(writes).not.toContain("Refunds");
+    for (const k of ["E1", "Key A", "Key B"] as const) expect(APPROVED_WRITE[k]).not.toContain("Refunds");
+    expect(APPROVED_WRITE["Key C"]).toContain("Refunds");
+    expect(APPROVED_WRITE["Key S"]).toContain("Refunds");
   });
 
   it("keeps every other restriction unchanged (least privilege)", () => {
-    expect(APPROVED_WRITE).toEqual({ E1: [], "Key A": ["Products", "Prices"], "Key B": ["Customers", "Checkout Sessions"] });
-    expect(Object.entries(APPROVED_READ_ACCESS.Disputes)).toEqual([["E1", false], ["Key A", false], ["Key B", false]]);
-    expect(Object.values(APPROVED_READ_ACCESS["Webhook Endpoints"])).toEqual([false, false, false]);
-    const readable = (key: "E1" | "Key A" | "Key B") => Object.entries(APPROVED_READ_ACCESS).filter(([, v]) => v[key]).map(([k]) => k);
+    expect(APPROVED_WRITE).toEqual({
+      E1: [], "Key A": ["Products", "Prices"], "Key B": ["Customers", "Checkout Sessions"],
+      "Key C": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal", "Refunds", "Test clocks"],
+      "Key S": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal", "Refunds"],
+    });
+    expect(APPROVED_READ_ACCESS.Disputes).toEqual({ E1: false, "Key A": false, "Key B": false, "Key C": true, "Key S": true });
+    expect(Object.values(APPROVED_READ_ACCESS["Webhook Endpoints"]).every((v) => v === false)).toBe(true);
+    const readable = (key: "E1" | "Key A" | "Key B" | "Key C" | "Key S") => Object.entries(APPROVED_READ_ACCESS).filter(([, v]) => v[key]).map(([k]) => k);
     expect(readable("E1")).toEqual(["Products", "Prices", "Events"]);
     expect(readable("Key A")).toEqual(["Products", "Prices"]);
-    expect(readable("Key B")).toEqual([
-      "Products", "Prices", "Events", "Customers", "Checkout Sessions", "Subscriptions", "Invoices", "Payment Intents", "Charges", "Refunds",
-    ]);
+    const runtime = ["Products", "Prices", "Events", "Customers", "Checkout Sessions", "Subscriptions", "Invoices", "Payment Intents", "Charges", "Refunds"];
+    expect(readable("Key B")).toEqual(runtime);
+    expect(readable("Key C")).toEqual([...runtime, "Disputes", "Portal Configurations", "Test Clocks"]);
+    expect(readable("Key S")).toEqual([...runtime, "Disputes", "Portal Configurations"]); // staging never holds test clocks
+  });
+
+  it("no key may write products or prices except the provisioning key, and none may manage webhook endpoints", () => {
+    for (const k of ["E1", "Key B", "Key C", "Key S"] as const) expect(APPROVED_WRITE[k].filter((w) => w === "Products" || w === "Prices")).toEqual([]);
+    for (const writes of Object.values(APPROVED_WRITE)) expect(writes.join()).not.toMatch(/Webhook|Payouts|Transfers|Coupons|Promotion/);
   });
 });
 
@@ -78,7 +90,7 @@ describe("E2A scripts and application cannot move money", () => {
   it("the key preflight only lists (no create, update, delete, refund or payment call)", () => {
     const src = read("scripts/stripe-key-preflight.mts");
     expect(src).not.toMatch(/\.(create|update|del|cancel|capture|confirm|pay|void|finalizeInvoice)\(/);
-    expect(src.match(/\.list\(/g)?.length).toBeGreaterThanOrEqual(12);
+    expect(src.match(/\.list\(/g)?.length).toBeGreaterThanOrEqual(14);
   });
 
   it("the provisioning script can only create products and prices, never update, archive or delete", () => {
