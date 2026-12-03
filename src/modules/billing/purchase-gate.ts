@@ -46,6 +46,18 @@ export function subscriptionCheckoutOpen(source: EnvLike = process.env): boolean
  */
 export { prepareStagingSandbox, stagingUserAllowed };
 
+/**
+ * Staging sandbox payment mode (owner request, 3 December 2026): whether a page shows the "Sandbox Mode" banner and the test-card
+ * guide. Display only: it opens nothing. True ONLY in a staging deployment, with live payments off, while the staging purchase path is
+ * open for at least one purchase type (all C-1 conditions, including the verified sandbox account), and for a user the C-2 allowlist
+ * accepts. Never true locally or in production. Call after `prepareStagingSandbox()`, like the gates.
+ */
+export function stagingSandboxModeFor(user: { email: string; emailVerified: boolean } | null, source: EnvLike = process.env): boolean {
+  if (source.MAWICA_DEPLOY_ENV !== "staging" || PAYMENT_GATES.livePayments) return false;
+  const open = stagingPurchaseOpen(PREMIUM_GATES, source) || stagingPurchaseOpen(SUBSCRIPTION_GATES, source);
+  return open && stagingUserAllowed(user, source);
+}
+
 export class TestClockRefusedError extends Error {
   constructor() { super("STRIPE_TEST_CLOCK_ID is set outside the local sandbox window, or is malformed"); }
 }

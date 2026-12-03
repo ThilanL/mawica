@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -34,7 +34,7 @@ import MembershipPage from "@/app/(site)/account/membership/page";
 import { purchasePageOrder } from "@/app/(site)/account/purchase/guard";
 import CreatePage from "@/app/(site)/create/page";
 import { authorizeBilling } from "@/modules/billing/http";
-import { premiumCheckoutOpen, purchaseRuntimeAllowed, sandboxTestClockId, subscriptionCheckoutOpen, TestClockRefusedError } from "@/modules/billing/purchase-gate";
+import { premiumCheckoutOpen, purchaseRuntimeAllowed, sandboxTestClockId, stagingSandboxModeFor, subscriptionCheckoutOpen, TestClockRefusedError } from "@/modules/billing/purchase-gate";
 import {
   __resetStagingVerificationForTests, AUTHORITATIVE_SANDBOX_ACCOUNT, SANDBOX_PRICE_FINGERPRINTS, STAGING_ORIGIN, prepareStagingSandbox, stagingAccountVerified,
   stagingOperationsCheck, stagingPurchaseConfig, stagingPurchaseOpen, stagingUserAllowed, verifyStagingAccount, VERIFY_OK_TTL_MS, VERIFY_RETRY_MS,
@@ -332,17 +332,68 @@ describe("billing pages in staging", () => {
     const shell = CreatePage() as unknown as El;
     expect(shell.props.fallback!.props.purchaseEnabled).toBe(false);
     const dynamic = shell.props.children!;
-    const render = async () => ((await (dynamic.type as () => Promise<El>)()).props.purchaseEnabled);
+    // The tester gets [banner, wizard] (staging sandbox payment mode); everyone else gets the wizard alone.
+    const page = async () => (await (dynamic.type as () => Promise<El>)()) as unknown as { props: { purchaseEnabled?: boolean; children?: unknown } };
+    const wizardOf = (el: Awaited<ReturnType<typeof page>>) => (Array.isArray(el.props.children) ? (el.props.children[1] as El) : (el as unknown as El));
+    const render = async () => wizardOf(await page()).props.purchaseEnabled;
+    const banner = async () => Array.isArray((await page()).props.children);
     session.user = TESTER;
     expect(await render()).toBe(true);
+    expect(await banner()).toBe(true);
     session.user = STRANGER;
     expect(await render()).toBe(false);
+    expect(await banner()).toBe(false);
     session.user = null;
     expect(await render()).toBe(false);
+    expect(await banner()).toBe(false);
   });
 
   it("the wallet and account pages combine the gate with the allowlist", () => {
     expect(read("src/app/(site)/account/wallet/page.tsx")).toContain("const purchaseEnabled = premiumCheckoutOpen() && stagingUserAllowed(user);");
     expect(read("src/app/(site)/account/page.tsx")).toContain("const membership = subscriptionCheckoutOpen() && stagingUserAllowed(user);");
+  });
+});
+
+describe("staging sandbox payment mode banner (owner request, 3 December 2026)", () => {
+  it("shows only in staging, with the window open and verified, to an allowlisted verified user", async () => {
+    expect(stagingSandboxModeFor(TESTER, STAGING)).toBe(false); // not verified yet: nothing shown
+    await verifyStagingAccount(STAGING);
+    expect(stagingSandboxModeFor(TESTER, STAGING)).toBe(true);
+    expect(stagingSandboxModeFor(STRANGER, STAGING)).toBe(false);
+    expect(stagingSandboxModeFor({ ...TESTER, emailVerified: false }, STAGING)).toBe(false);
+    expect(stagingSandboxModeFor(null, STAGING)).toBe(false);
+  });
+
+  it("never shows locally, in production, with the switch off, or with live payments on", async () => {
+    await verifyStagingAccount(STAGING);
+    expect(stagingSandboxModeFor(TESTER, { ...LOCAL })).toBe(false);
+    Object.assign(gates, { checkout: true, subscriptions: true, premiumPurchases: true });
+    expect(stagingSandboxModeFor(TESTER, { ...LOCAL })).toBe(false); // local purchasing open: still no banner
+    expect(stagingSandboxModeFor(TESTER, { ...STAGING, MAWICA_DEPLOY_ENV: "production" })).toBe(false);
+    expect(stagingSandboxModeFor(TESTER, { ...STAGING, MAWICA_DEPLOY_ENV: undefined })).toBe(false);
+    expect(stagingSandboxModeFor(TESTER, { ...STAGING, MAWICA_STAGING_SANDBOX_PAYMENTS: "0" })).toBe(false);
+    expect(stagingSandboxModeFor(TESTER, { ...STAGING, MAWICA_STAGING_GATES: "" })).toBe(false);
+    Object.assign(gates, { livePayments: true });
+    expect(stagingSandboxModeFor(TESTER, STAGING)).toBe(false);
+  });
+
+  it("the banner and test cards live in one display-only component, rendered only behind stagingSandboxModeFor", () => {
+    const banner = read("src/components/billing/SandboxModeBanner.tsx");
+    expect(banner).toContain("Sandbox Mode — No real money will be charged.");
+    expect(banner).not.toMatch(/"use client"|fetch\(|onClick|href=/);
+    const users = ["src/app/(site)/account/wallet/page.tsx", "src/app/(site)/account/membership/page.tsx", "src/app/(site)/create/page.tsx"];
+    for (const f of users) expect(read(f), f).toMatch(/stagingSandboxModeFor\(user\)/);
+    expect(read("src/app/(site)/account/wallet/page.tsx")).toContain("{sandbox && <div className=\"mt-6\"><SandboxModeBanner /></div>}");
+    expect(read("src/app/(site)/account/membership/page.tsx")).toContain("{stagingSandboxModeFor(user) && <div className=\"mt-6\"><SandboxModeBanner /></div>}");
+    expect(read("src/app/(site)/create/page.tsx")).toContain("if (!stagingSandboxModeFor(user)) return wizard;");
+    // The test card numbers appear nowhere else in the application.
+    const walk = (d: string): string[] => readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
+    const hits = walk(path.join(ROOT, "src")).filter((f) => /\.(ts|tsx)$/.test(f) && /4242 4242 4242 4242|4000 0027 6000 3184/.test(readFileSync(f, "utf8")));
+    expect(hits.map((f) => path.relative(ROOT, f))).toEqual(["src/components/billing/SandboxModeBanner.tsx"]);
+  });
+
+  it("the wallet links to Plus only with the same gates as the membership page", () => {
+    expect(read("src/app/(site)/account/wallet/page.tsx")).toContain("const plusAvailable = subscriptionCheckoutOpen() && stagingUserAllowed(user);");
+    expect(read("src/components/wallet/WalletView.tsx")).toMatch(/plusAvailable = false/);
   });
 });
