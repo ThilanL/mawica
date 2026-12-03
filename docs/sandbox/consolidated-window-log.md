@@ -32,3 +32,28 @@ Confirmed by the owner on 3 December 2026. Readiness report §2, steps 1–4.
 **Optional observation (local window, after SUB-07):** advance the clock about 15 days past the first failure. Record that Stripe shows `canceled` and Mawica shows ENDED. Not a scored scenario.
 
 **Purchasing:** closed. No gate open, no live payments.
+
+## 0.1 Staging webhook endpoint and portal (Dashboard step 5, readiness step 7)
+
+**Owner confirmation, 3 December 2026:**
+- destination `mawica-staging-sandbox`;
+- URL `https://staging.mawica.com/api/stripe/webhook`;
+- API version `2026-11-18.endive`;
+- payload style Snapshot;
+- 15 events, status Active;
+- signing secret not revealed.
+
+**Read-only verification** (Stripe CLI `GET`, same day):
+
+| Check | Result |
+|---|---|
+| Webhook endpoints in the sandbox | 1, id suffix `…W0i1JF` |
+| Its URL, API version, status | `https://staging.mawica.com/api/stripe/webhook`, `2026-11-18.endive`, `enabled`, `livemode=false` |
+| Its events | exactly the 15 of checklist §S.2 (set comparison: no missing, no extra) |
+| Portal configurations | 1, id suffix `…grYeHp`, `is_default=true`, `active=true`, `livemode=false` |
+| Portal features | payment-method update **on**; invoice history **on**; customer update **off**; cancel **off**; plan switching **off**; pause **off** |
+| Portal login page (no-code link) | **off** |
+| Portal default return URL | none (Mawica sends `return_url` per session) |
+| Portal privacy / terms links | **not set** on the configuration (`null`). Links only; not a blocker. Optional fix in the Dashboard portal page. |
+
+**Purchasing:** closed.
