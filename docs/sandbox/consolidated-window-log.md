@@ -167,3 +167,41 @@ Results:
 | Orders, entitlements, credits | none. `NOT_MAWICA_ORDER` returns before any order, wallet or entitlement code and before any Stripe call (`webhook/handlers.ts`, `checkoutSession`). Only the webhook-event claim row is written. |
 
 **Purchasing:** closed.
+
+## 0.4 Scheduled billing jobs (readiness step 11): PASSED, 3 December 2026
+
+**Deployment (owner):**
+- Ran `jobs-what-if` then `jobs` for `4046d07c3281`, entering the alert address at a prompt (not recorded here).
+- Cost approved: about AUD 5/month typical, AUD 8 pessimistic.
+
+**Configuration (read-only check):**
+
+| Job | Schedule | Timeout / retries | Command |
+|---|---|---|---|
+| `caj-mawica-stg-billing-reconcile` | `*/15 * * * *` | 600 s / 1 | `billing-reconcile.mts --scheduled` |
+| `caj-mawica-stg-deletion-resume` | `*/15 * * * *` | 240 s / 1 | `billing-job.mts deletion-resume` |
+| `caj-mawica-stg-finance-report` | `0 16 * * *` | 900 s / 1 | `billing-job.mts finance-report` |
+
+- **Image:** `mawica/jobs@sha256:890e81cc2559…` (tag `4046d07c3281`).
+- **Identity:** `id-mawica-stg-jobs`, with exactly 4 role assignments:
+  - AcrPull on the registry;
+  - Key Vault Secrets User on exactly `database-app-url`, `rate-limit-salt` and `stripe-secret-key`.
+  - No webhook secret and no auth secrets.
+- **Job environment:**
+  - `MAWICA_DEPLOY_ENV=staging`, `NODE_ENV=production`;
+  - `EMAIL_PROVIDER=none`, `EMAIL_DELIVERY_ENABLED=0`, `MAWICA_DISABLE_EXTERNAL_EMAIL=1`;
+  - the Stripe key and salt are Key Vault references.
+- **Alerts:**
+  - `alert-mawica-stg-billing-job-failed` and `alert-mawica-stg-billing-reconcile-missed`;
+  - enabled, severity 2, evaluated every 15 min;
+  - action group `ag-mawica-stg-jobs` (enabled, 1 email receiver).
+
+**First executions** (manual start, 04:26 UTC): all **Succeeded**.
+
+| Job | Sandbox verification | Result |
+|---|---|---|
+| reconcile | `staging_sandbox_verification ok:true` | `SUCCEEDED` in 6.1 s; checkout orders, subscriptions and refunds each 0 checked, 0 errors; lifecycle advanced 0; `problems: {}` |
+| deletion-resume | `ok:true` | `SUCCEEDED` in 1.9 s; resumed 0 |
+| finance-report | `ok:true` | `SUCCEEDED` in 1.8 s; checked 0; findings `{}` |
+
+`staging_sandbox_verification ok:true` means each job confirmed Key S on `…dpf9` and the three approved price fingerprints before it started.
