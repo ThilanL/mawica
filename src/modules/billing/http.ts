@@ -13,6 +13,7 @@ import { premiumCheckoutOpen } from "@/modules/billing/purchase-gate";
 import { prepareStagingSandbox, stagingUserAllowed } from "@/modules/billing/staging-sandbox";
 import { StripeUnavailableError } from "@/modules/billing/stripe-gateway";
 import { SubscriptionManageError } from "@/modules/billing/subscriptions/manage";
+import { connection } from "next/server";
 
 export { json };
 
@@ -28,6 +29,7 @@ export function notFound(): Response {
  * Origin (an extra refusal, never a permission) is read: Host, X-Forwarded-* and similar can neither open the gate nor pass the allowlist.
  */
 export async function authorizeBilling(request: Request, opts: { mutating: boolean; bucket: string; limit: number; gate?: () => boolean }): Promise<{ user: SessionUser } | { response: Response }> {
+  await connection(); // request time only: a build-time prerender of a GET route with the gate closed was cached as a 404 (3 Dec 2026)
   await prepareStagingSandbox();
   if (!(opts.gate ?? premiumCheckoutOpen)()) return { response: notFound() }; // E2C routes pass subscriptionCheckoutOpen
   if (opts.mutating && !isAllowedOrigin(request.headers, allowedOrigins)) return { response: json({ error: "Forbidden" }, 403) };

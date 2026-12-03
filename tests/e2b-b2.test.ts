@@ -9,6 +9,7 @@ import { db } from "@/lib/db";
 // fake gateway stands in for Stripe. Obviously fake Stripe-shaped ids only.
 
 const session = vi.hoisted(() => ({ user: null as null | { id: string; email: string; emailVerified: boolean } }));
+vi.mock("next/server", async (importActual) => ({ ...(await importActual<typeof import("next/server")>()), connection: async () => undefined })); // authorizeBilling awaits connection() (request time only)
 vi.mock("@/modules/auth/session", () => ({
   getRequestUser: async () => session.user, getSessionUser: async () => session.user,
   getRequestSession: async () => (session.user ? { user: session.user, createdAt: new Date() } : null),

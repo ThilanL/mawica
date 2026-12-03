@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import { POST as webhook } from "@/app/api/stripe/webhook/route";
 import { POST as changeRoute } from "@/app/api/billing/subscription/change/route";
@@ -19,6 +19,7 @@ import { stripeCancellationAdapter, submitChange } from "@/modules/billing/subsc
 import { CHANGE_SUBMIT_GIVE_UP_MS, reconcileSubscriptions } from "@/modules/billing/subscriptions/sweep";
 import { ensureWallet, walletSummary } from "@/modules/wallet/wallet";
 import { fakeStripe, nowS, PRICES } from "./stubs/fake-stripe-subscriptions";
+vi.mock("next/server", async (importActual) => ({ ...(await importActual<typeof import("next/server")>()), connection: async () => undefined })); // authorizeBilling awaits connection() (request time only)
 
 // E2D: subscription management against a fake Stripe (no network; obviously fake ids). Plus monthly → annual (immediate, settled by
 // the paid proration invoice), annual → monthly (subscription schedule, applied at the verified renewal), move to Free (cancel at
