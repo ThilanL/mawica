@@ -337,7 +337,7 @@ Narrowed guard tests (they now allow exactly these): e2b-b1 gateway surface (the
 - The Portal button answers "not available yet" until M4 (Portal configuration) is approved.
 
 ### 3 December 2026: consolidated sandbox testing and staging readiness (planning only)
-- Wrote `MAWICA-BILLING-OWNER-ACTION-CHECKLIST.md` (T1), `MAWICA-CONSOLIDATED-SANDBOX-TEST-PLAN.md` (T2, 56 scenarios including B5 S1–S13) and `MAWICA-BILLING-STAGING-DEPLOYMENT-PLAN.md` (T3 staging sandbox mode, T4 scheduled jobs).
+- Wrote `MAWICA-BILLING-OWNER-ACTION-CHECKLIST.md` (T1), `MAWICA-CONSOLIDATED-SANDBOX-TEST-PLAN.md` (T2, 55 scenarios plus the CLK-00 dry run, including B5 S1–S13; environment per scenario in its §3.1) and `MAWICA-BILLING-STAGING-DEPLOYMENT-PLAN.md` (T3 staging sandbox mode, T4 scheduled jobs).
 - Read-only assessment only: no Stripe call, no credential or Dashboard change, no Azure change, no database change, no code change. Gates remain off.
 - Awaiting owner approval of decisions D-1–D-4 and prepared changes P-0–P-6 (local window), then C-1–C-7 and I-1–I-6 (staging).
 

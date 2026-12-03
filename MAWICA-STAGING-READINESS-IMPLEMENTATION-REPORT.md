@@ -95,7 +95,7 @@ The guard never reads request headers. Host, `X-Forwarded-*` and custom headers 
 | Job | Schedule (UTC) | Timeout | Command |
 |---|---|---|---|
 | `caj-mawica-stg-billing-reconcile` | `*/15 * * * *` | 600 s | `billing-reconcile.mts --scheduled` |
-| `caj-mawica-stg-deletion-resume` | `*/5 * * * *` | 240 s | `billing-job.mts deletion-resume` |
+| `caj-mawica-stg-deletion-resume` | `*/15 * * * *` | 240 s | `billing-job.mts deletion-resume` |
 | `caj-mawica-stg-finance-report` | `0 16 * * *` | 900 s | `billing-job.mts finance-report` |
 
 The jobs are **not** tagged `costguard=essential`. When the budget trips, the existing cost guard switches them to Manual together with stopping the web app, and the missed-run alert then reports it.
@@ -128,27 +128,27 @@ Australia East may be slightly higher, so **check these in the Azure pricing cal
 
 **Runs per month (30 days):**
 - reconcile: 2,880;
-- deletion: 8,640;
+- deletion: 2,880 (every 15 minutes, owner decision 3 December 2026; was 8,640 at every 5 minutes);
 - finance: 30;
-- total: **11,550 executions**.
+- total: **5,790 executions**.
 
 | Item | Typical (45 s per run) | Pessimistic (90 s per run) |
 |---|---|---|
-| vCPU (0.25 × seconds) | 129,900 vCPU-s → USD 3.12 | 259,900 vCPU-s → USD 6.24 |
-| Memory (0.5 GiB × seconds) | 259,900 GiB-s → USD 0.78 | 519,800 GiB-s → USD 1.56 |
+| vCPU (0.25 × seconds) | 65,138 vCPU-s → USD 1.56 | 130,275 vCPU-s → USD 3.13 |
+| Memory (0.5 GiB × seconds) | 130,275 GiB-s → USD 0.39 | 260,550 GiB-s → USD 0.78 |
 | 2 log alert rules (15-min frequency) | ~USD 1.00 | ~USD 1.00 |
 | Action group email | USD 0 (within the free email allowance) | USD 0 |
 | Log Analytics ingestion (~10–60 MB) | < USD 0.20 | < USD 0.20 |
 | ACR (one more repository; Basic includes 10 GB) | USD 0 unless storage passes 10 GB | USD 0 |
-| **Total** | **≈ USD 5.1 ≈ AUD 8 / month** | **≈ USD 9.0 ≈ AUD 14 / month** |
+| **Total** | **≈ USD 3.2 ≈ AUD 5 / month** | **≈ USD 5.1 ≈ AUD 8 / month** |
 
 **Free grant.** If the subscription's monthly Container Apps grant (180,000 vCPU-s and 360,000 GiB-s) is not used up by the web app, the job compute could be AUD 0. **This is not assumed.** The web app (0.5 vCPU, scale 0–1) draws on the same grant.
 
-**Where the cost is.** Deletion resume (every 5 min) is about 75% of the compute.
+**Where the cost is.** Reconcile and deletion resume (both every 15 min) are about half the compute each.
 
 **Budget.** The budget is AUD 60; the cost guard trips at AUD 55. Before turning the schedules on, check the month's spend so far.
 
-**Cheaper option, if wanted.** Run deletion resume every 15 minutes (`deletionCron` parameter). This brings the typical total to about AUD 4 / month. Deletion retries would then start up to 15 min later. The policy's minimum backoff is already 5 min.
+**Deletion cadence (decided).** Every 15 minutes (`deletionCron` default `*/15 * * * *`). Deletion retries start up to 15 minutes later than at `*/5`; the policy's minimum backoff is 5 minutes.
 
 ---
 
@@ -323,6 +323,6 @@ All of the following ran locally and passed:
 
 ## 10. Open decisions for you
 
-1. **Deletion cadence:** `*/5` as approved (≈ AUD 8/month typical), or `*/15` (≈ AUD 4).
+1. **Deletion cadence:** decided 3 December 2026: every 15 minutes (≈ AUD 5/month typical, ≈ AUD 8 pessimistic, all three jobs).
 2. **Alert address** for the job alerts. You are asked for it at `app.sh jobs`; it is never committed.
 3. **Stripe Dashboard actions in step 3.** Key S, the staging webhook endpoint and the optional portal configuration are Stripe object changes and need your explicit go-ahead.

@@ -210,7 +210,7 @@ az keyvault secret show --vault-name kv-mawica-stg-urw2b --name stripe-secret-ke
 |---|---|---|---|---|
 | `caj-mawica-stg-billing-reconcile` | `npm run billing:reconcile -- --scheduled` | `*/15 * * * *` | 600 s | All steps: payments, subscriptions, refunds, lifecycle, integrity |
 | `caj-mawica-stg-billing-finance` | `npm run billing:sweep -- finance-report --scheduled` | `0 16 * * *` (02:00–03:00 AEST/AEDT) | 900 s | Nightly Stripe ↔ ledger report |
-| `caj-mawica-stg-deletion-resume` | (C-5) `resumeDeletions` entry point | `*/5 * * * *` | 300 s | Runbook §1 job, not billing-only; included so deletion cancellation is not manual |
+| `caj-mawica-stg-deletion-resume` | (C-5) `resumeDeletions` entry point | `*/15 * * * *` (owner decision 3 December 2026) | 300 s | Runbook §1 job, not billing-only; included so deletion cancellation is not manual |
 
 **Job settings.** Each job uses `parallelism: 1`, `replicaCompletionCount: 1`, `replicaRetryLimit: 0` (the next run retries), 0.25 vCPU / 0.5 GiB, the same managed identity and Key Vault refs as the web app, and `MAWICA_DEPLOY_ENV=staging`.
 

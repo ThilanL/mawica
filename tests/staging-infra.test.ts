@@ -190,7 +190,7 @@ describe("I-5 scheduled jobs (jobs.json, Dockerfile, workflow)", () => {
 
   it("three jobs, never overlapping, each finishing before its next schedule", () => {
     expect(jobs.map((j) => j.name)).toEqual(["caj-mawica-stg-billing-reconcile", "caj-mawica-stg-deletion-resume", "caj-mawica-stg-finance-report"]);
-    expect([t.parameters.reconcileCron.defaultValue, t.parameters.deletionCron.defaultValue, t.parameters.financeCron.defaultValue]).toEqual(["*/15 * * * *", "*/5 * * * *", "0 16 * * *"]);
+    expect([t.parameters.reconcileCron.defaultValue, t.parameters.deletionCron.defaultValue, t.parameters.financeCron.defaultValue]).toEqual(["*/15 * * * *", "*/15 * * * *", "0 16 * * *"]);
     expect(jobs.map((j) => j.timeout)).toEqual([600, 240, 900]); // < 15 min, < 5 min, < 1 day
     expect(job.properties.configuration).toContain("'parallelism', 1");
     expect(job.properties.configuration).toContain("'replicaRetryLimit', 1");
