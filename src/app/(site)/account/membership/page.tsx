@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
+import { connection } from "next/server";
 import { MembershipView } from "@/components/billing/MembershipView";
 import { getSessionUser } from "@/modules/auth/session";
 import { membershipOffer } from "@/modules/billing/membership-offer";
@@ -20,6 +21,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * state comes from the owner-only status API, which changes only on verified facts.
  */
 export default async function MembershipPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  await connection(); // request time only: a build-time prerender of the closed gate was cached as a permanent 404 (3 Dec 2026)
   await prepareStagingSandbox();
   if (!subscriptionCheckoutOpen()) notFound();
   const q = await searchParams;

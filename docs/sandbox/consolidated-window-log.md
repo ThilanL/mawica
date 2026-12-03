@@ -235,3 +235,31 @@ Results:
 **Live payments:** off in code. **Production:** untouched.
 
 **Window status:** OPEN for the allowlisted test inboxes only. Close with readiness report step 14.
+
+## 0.6 Sandbox payment mode deployed (3 December 2026)
+
+**Release:**
+- PR ThilanL/mawica#31: CI passed, merged as `5304971adff4`.
+- Images built from `main` by the staging workflow, build-only (run 47041830392). No migrations changed.
+
+**Web app:** `app.sh web 5304971adff4` with the window settings kept.
+- 16 IP rules; payments `1`; gates `checkout,premiumPurchases,subscriptions`.
+- The portal id was carried forward from the live app (`…grYeHp`).
+- Revision `ca-mawica-stg--0000017`, image `sha256:0e19485dbb52…`.
+- health 200, home 200, unknown card 404.
+
+**Jobs:** the three scheduled jobs were pointed at `mawica/jobs@sha256:76abe20b65b5…`, the same command as the workflow's `update_jobs`.
+
+**Re-verification:**
+
+| Check | Result |
+|---|---|
+| `staging_sandbox_verification` | `ok:true` (05:27:01, 05:27:23) |
+| Signed out: membership | 404 |
+| Signed out: both checkout routes | 403 |
+| Forged webhook | 400 |
+| Signed-out wallet page contains the sandbox banner | no |
+| Non-allowlisted source (one-off Azure fetch) | **403** (05:28:10) |
+| Genuine signed delivery (throwaway session, created and expired, unpaid) | `event handled`, `IGNORED`/`NOT_MAWICA_ORDER` (05:27:47) |
+
+**Open item before PP-01:** the owner's signed-in inbox is not accepted by the purchase allowlist, so no buy button and no banner are shown. Either sign in with a step 8 inbox, or rotate the allowlist with `ROTATE_STRIPE=yes app.sh stripe-secrets`.

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // markup; the browser helper runs against a stubbed fetch and storage; the view's wording is checked through its pure describer.
 
 const session = vi.hoisted(() => ({ user: null as null | { id: string; email: string; emailVerified: boolean } }));
+vi.mock("next/server", async (importActual) => ({ ...(await importActual<typeof import("next/server")>()), connection: async () => undefined })); // pages await connection() (request time only)
 vi.mock("@/modules/auth/session", () => ({ getSessionUser: async () => session.user, getRequestUser: async () => session.user }));
 const gate = vi.hoisted(() => ({ forceOpen: false }));
 vi.mock("@/modules/billing/purchase-gate", async (importActual) => {

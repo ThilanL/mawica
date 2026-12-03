@@ -176,6 +176,23 @@ describe("I-2 / I-4 / I-6 deployment helpers (web_params.py, ingress_rules.py, s
     expect(tpl.resources.map((r: { name: string }) => r.name.split("/'")[0]).length).toBe(3);
   });
 
+  it("purchase-allowlist: replaces ONLY the allowlist (hidden prompt, app validation, no Stripe secrets asked), then restarts the app", () => {
+    const sh = read("infra/staging/app.sh");
+    const mode = sh.slice(sh.indexOf("  purchase-allowlist)"), sh.indexOf("  jobs-what-if)"));
+    expect(mode).toContain('read -r -s -p "Purchase test-user addresses, comma-separated (hidden): " a');
+    expect(mode).not.toMatch(/Key S|webhook signing secret|stripe-secret-key|stripe-webhook-secret|ROTATE_STRIPE/);
+    expect(mode).toContain('has_secret staging-purchase-allowlist ||');
+    expect(mode).toContain('re.fullmatch(r"[^\\s@,]{1,64}@[^\\s@,]{1,190}\\.[a-z]{2,24}",x)');
+    expect(mode).toContain('--template-file "$HERE/purchase-allowlist.json"');
+    expect(mode).toContain('az containerapp secret set -g "$RG" -n ca-mawica-stg --secrets "staging-purchase-allowlist=keyvaultref:$kvu,identityref:$sid"');
+    expect(mode).toContain('az containerapp update -g "$RG" -n ca-mawica-stg --revision-suffix "$rev"'); // a restart alone kept the cached value
+    expect(mode).not.toMatch(/echo "\$a"|printf '%s\\n' "\$a"/); // the addresses are never echoed to the terminal
+    const tpl = JSON.parse(read("infra/staging/purchase-allowlist.json"));
+    expect(Object.keys(tpl.parameters)).toEqual(["purchaseAllowlist"]);
+    expect(tpl.parameters.purchaseAllowlist.type).toBe("secureString");
+    expect(tpl.resources.map((r: { name: string }) => r.name)).toEqual(["[concat(variables('kvName'), '/staging-purchase-allowlist')]"]);
+  });
+
   it("app.sh parses, and its Python helpers compile", () => {
     expect(spawnSync("bash", ["-n", resolve(ROOT, "infra/staging/app.sh")]).status).toBe(0);
     for (const f of ["web_params.py", "ingress_rules.py", "kv_secrets.py"]) expect(spawnSync("python3", ["-I", "-c", "import ast,sys; ast.parse(open(sys.argv[1]).read())", resolve(ROOT, "infra/staging", f)]).status).toBe(0);

@@ -1,4 +1,5 @@
 import { notFound, redirect } from "next/navigation";
+import { connection } from "next/server";
 import { getSessionUser } from "@/modules/auth/session";
 import { premiumCheckoutOpen, prepareStagingSandbox, stagingUserAllowed } from "@/modules/billing/purchase-gate";
 
@@ -9,6 +10,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * 404 for a malformed order id, sign-in required, and in staging 404 unless the user is on the approved test-user allowlist (C-2). The order itself is checked by the owner-only status API in the browser.
  */
 export async function purchasePageOrder(searchParams: Promise<Record<string, string | string[] | undefined>>, page: "success" | "cancelled"): Promise<string> {
+  await connection(); // request time only: a build-time prerender of the closed gate was cached as a permanent 404 (3 Dec 2026)
   await prepareStagingSandbox();
   if (!premiumCheckoutOpen()) notFound();
   const raw = (await searchParams).order;
