@@ -9,7 +9,7 @@ Confirmed by the owner on 3 December 2026. Readiness report §2, steps 1–4.
 | Step | Item | Recorded value |
 |---|---|---|
 | 1 | Key A (E2A provisioning key) | Removed; no longer usable |
-| 2 | Key S `mawica-sandbox-runtime-staging (Key S)` | Created with the approved matrix:<br>• **Write:** Customers, Checkout Sessions, Subscriptions, Subscription schedules, Customer portal<br>• **Read:** Charges and Refunds (combined), Products, Prices, Invoices, Payment Intents, Disputes, Events<br>• **None:** everything else, including Test clocks and Webhook endpoints<br>Preflight `--staging-key`: first run STOP on Test Clocks (see §0.2); re-run pending. |
+| 2 | Key S `mawica-sandbox-runtime-staging (Key S)` | Created with the approved matrix:<br>• **Write:** Customers, Checkout Sessions, Subscriptions, Subscription schedules, Customer portal<br>• **Read:** Charges and Refunds (combined), Products, Prices, Invoices, Payment Intents, Disputes, Events<br>• **None:** everything else, including Test clocks and Webhook endpoints<br>Preflight `--staging-key`: first run STOP on Test Clocks (see §0.2); re-run after the approved exception **PASSED** (owner, 3 December 2026). |
 | 3 | Customer portal | Saved per checklist C:<br>• payment-method update and invoice history **on**;<br>• customer information, cancellation, plan switching and pause **off**;<br>• staging privacy and terms links;<br>• no default redirect;<br>• no-code login link **off**. |
 | 4 (D.1) | Payment methods | Cards enabled; other methods unchanged |
 | 4 (D.2) | Adaptive Pricing | **Off** (switched off by the owner) |
@@ -139,6 +139,31 @@ Confirmed by the owner on 3 December 2026. Readiness report §2, steps 1–4.
 | Webhook without a signature | **400**, logged `missing_signature` |
 | Webhook with a 2020 timestamp | **400**, logged `invalid_signature` |
 | `GET` on the webhook route | 405 |
-| Genuine signed delivery | **pending**: no event of the 15 subscribed types exists in the sandbox yet. Stripe refused to resend a `price.created` event because the endpoint is not subscribed to it. Nothing was delivered or created. |
+| Genuine signed delivery | **PASS** (owner-approved, see below). |
+
+**Purchasing:** closed.
+
+**Key S preflight re-run (owner, 3 December 2026):** passed. Last line:
+
+`summary: Key S is on the authoritative sandbox with the approved read permissions. Read-only: nothing was created or changed.`
+
+**Genuine signed webhook delivery (owner-approved, 3 December 2026):**
+
+What was done:
+- Created one throwaway Checkout Session (`cs_test_…`) with the Stripe CLI:
+  - `mode=payment`, the existing AUD 2.99 Premium Pass price, card only;
+  - no customer, metadata `purpose=staging-webhook-signature-check`.
+- Expired it immediately: `status=expired`, `payment_status=unpaid`, `livemode=false`, amount 299 AUD.
+- No product, price or customer was created.
+- A first create attempt was refused with 400: `payment_method_types` has been removed at `2026-09-30.endive`, request `req_QTrLWxBQyPodpc`. Nothing was created by it. Mawica's code already uses `allowed_payment_method_types`.
+
+Results:
+
+| Check | Result |
+|---|---|
+| Stripe event | `checkout.session.expired` `…2WtZJp`, `livemode=false`, `pending_webhooks=0` (delivered and acknowledged with 2xx) |
+| Staging, 03:34:37 UTC | `event handled`, status `IGNORED`, outcome `NOT_MAWICA_ORDER`, attempts 1, 780 ms. The signature was verified (unsigned or forged requests are refused before this point). |
+| Staging, 03:34:50 UTC | the same event delivered again → `duplicate event`, `IGNORED`/`DUPLICATE` (idempotent) |
+| Orders, entitlements, credits | none. `NOT_MAWICA_ORDER` returns before any order, wallet or entitlement code and before any Stripe call (`webhook/handlers.ts`, `checkoutSession`). Only the webhook-event claim row is written. |
 
 **Purchasing:** closed.
