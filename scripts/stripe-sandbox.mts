@@ -67,7 +67,9 @@ export type ProbedResource =
  *    Charges and Refunds; Key B never had Refunds Write.
  *  - Key C (local runtime) and Key S (staging runtime): the consolidated E2B–E3 matrix (owner-approved 3 December 2026, decisions D-1
  *    and D-4; MAWICA-BILLING-OWNER-ACTION-CHECKLIST.md §B.2). Key C additionally holds Test clocks (D-3, local sandbox window only);
- *    Key S never does.
+ *    Key S never does. Key S also has no Refunds Write (owner decision 3 December 2026): staging only reads charges and refunds, and
+ *    `refunds.create` runs only from the local tool scripts/sandbox-refund.mts. The Dashboard combines Charges and Refunds, so Key S
+ *    sets that combined permission to Read.
  */
 const r = (e1: boolean, a: boolean, b: boolean, c: boolean, st: boolean) => ({ E1: e1, "Key A": a, "Key B": b, "Key C": c, "Key S": st });
 export const APPROVED_READ_ACCESS: Readonly<Record<ProbedResource, Readonly<Record<KeyName, boolean>>>> = Object.freeze({
@@ -87,11 +89,11 @@ export const APPROVED_READ_ACCESS: Readonly<Record<ProbedResource, Readonly<Reco
   "Test Clocks": r(false, false, false, true, false),
 });
 
-/** Permissions that may be WRITE per key. Everything else must be Read or None. Refunds Write exists only on the runtime keys C and S. */
+/** Permissions that may be WRITE per key. Everything else must be Read or None. Refunds Write exists only on the local runtime key C. */
 export const APPROVED_WRITE: Readonly<Record<KeyName, readonly string[]>> = Object.freeze({
   E1: [],
   "Key A": ["Products", "Prices"],
   "Key B": ["Customers", "Checkout Sessions"],
   "Key C": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal", "Refunds", "Test clocks"],
-  "Key S": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal", "Refunds"],
+  "Key S": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal"],
 });

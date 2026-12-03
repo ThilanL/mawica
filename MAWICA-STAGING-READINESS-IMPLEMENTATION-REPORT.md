@@ -228,7 +228,7 @@ The first two close the staging path.
 **Stripe and secrets:**
 
 3. **Stripe sandbox (owner, Dashboard).**
-   - Create Key S if not yet done. It needs the read and write permissions from the checklist matrix, without Test Clocks.
+   - Create Key S if not yet done. It needs the read and write permissions from the checklist matrix, without Test Clocks and with Charges and Refunds at Read.
    - Create the staging webhook endpoint `https://staging.mawica.com/api/stripe/webhook` with the E2 event list. Its signing secret is the `whsec_…` value.
    - Optional: create a Customer Portal configuration (`bpc_…`).
    - *These are Stripe object changes, so they need your separate go-ahead.*

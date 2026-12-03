@@ -53,19 +53,19 @@ describe("E2A key classification (same rules as the app)", () => {
 });
 
 describe("approved E2A permission matrix", () => {
-  it("Key B may READ refunds only because Stripe combines Charges and Refunds; only the runtime keys C and S may write refunds", () => {
+  it("Key B may READ refunds only because Stripe combines Charges and Refunds; only the local runtime key C may write refunds", () => {
     expect(APPROVED_READ_ACCESS.Refunds).toEqual({ E1: false, "Key A": false, "Key B": true, "Key C": true, "Key S": true });
     expect(APPROVED_READ_ACCESS.Charges["Key B"]).toBe(true);
     for (const k of ["E1", "Key A", "Key B"] as const) expect(APPROVED_WRITE[k]).not.toContain("Refunds");
     expect(APPROVED_WRITE["Key C"]).toContain("Refunds");
-    expect(APPROVED_WRITE["Key S"]).toContain("Refunds");
+    expect(APPROVED_WRITE["Key S"]).not.toContain("Refunds"); // staging only reads refunds; refunds.create is local-only
   });
 
   it("keeps every other restriction unchanged (least privilege)", () => {
     expect(APPROVED_WRITE).toEqual({
       E1: [], "Key A": ["Products", "Prices"], "Key B": ["Customers", "Checkout Sessions"],
       "Key C": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal", "Refunds", "Test clocks"],
-      "Key S": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal", "Refunds"],
+      "Key S": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal"],
     });
     expect(APPROVED_READ_ACCESS.Disputes).toEqual({ E1: false, "Key A": false, "Key B": false, "Key C": true, "Key S": true });
     expect(Object.values(APPROVED_READ_ACCESS["Webhook Endpoints"]).every((v) => v === false)).toBe(true);

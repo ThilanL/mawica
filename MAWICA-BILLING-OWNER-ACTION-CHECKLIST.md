@@ -91,12 +91,12 @@ If any file is listed, delete just that line in your editor. The key is dead aft
 | **Subscriptions** | **Write** | plan change, cancel at period end, revoke, immediate cancel on deletion or refund-ended coverage (E2D/E2E) |
 | **Subscription schedules** *(may be listed under Subscriptions; if it has its own row, set it here)* | **Write** | annual → monthly at renewal: create, update, release (E2D) |
 | **Customer portal** | **Write** | `billing_portal.sessions.create` with the approved configuration (E2D) |
-| **Refunds** | **Write** | `refunds.create` for staff-approved refunds only, with idempotency key `mawica-refund-<id>` (E2E) |
+| **Refunds** | **Write** on Key C; **Read** on Key S | `refunds.create` for staff-approved refunds only, with idempotency key `mawica-refund-<id>` (E2E). It runs only from the local tool `scripts/sandbox-refund.mts`; staging only reads refunds (webhooks, reconcile). |
 | **Products** | Read | catalogue verification (preflight) |
 | **Prices** | Read | price lookup by `lookup_key` (the price is never sent from the browser) |
 | **Invoices** | Read | renewal, proration settlement, payments expansion (E2C/E2D/E2E) |
 | **Payment Intents** | Read | Premium Pass fulfilment check (amount, currency, customer) |
-| **Charges** | Read | fulfilment check; refunds on a charge; financial report |
+| **Charges** | Read | fulfilment check; refunds on a charge; financial report. The Dashboard combines **Charges and Refunds** into one permission: Key C sets it to Write, Key S to **Read**. |
 | **Disputes** | Read | dispute verification (`charge.dispute.*`) and the financial report |
 | **Events** | Read | preflight shared-Event check; optional event re-fetch |
 | **Test clocks** | Write **only if D-3 is approved** (local key only) | create, advance and delete clocks for the renewal scenarios |
@@ -277,7 +277,7 @@ The dev database, `mawica_test` and every test database stay untouched. Prepared
 
 ## S. Staging (separate sitting, after the local window passes and the staging plan is approved)
 
-1. **Key S:** create `mawica-sandbox-runtime-staging (Key S)` with the §B.2 matrix, **without** Test clocks.
+1. **Key S:** create `mawica-sandbox-runtime-staging (Key S)` with the §B.2 matrix, **without** Test clocks, and with the combined **Charges and Refunds** permission at **Read**, not Write (owner decision 3 December 2026).
 2. **Webhook endpoint:**
    - Go to **Developers → Webhooks → Add endpoint**.
    - URL: `https://staging.mawica.com/api/stripe/webhook`. API version: `2026-11-18.endive`.
