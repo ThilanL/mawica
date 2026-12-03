@@ -296,6 +296,7 @@ The dev database, `mawica_test` and every test database stay untouched. Prepared
 ## S. Staging (separate sitting, after the local window passes and the staging plan is approved)
 
 1. **Key S:** create `mawica-sandbox-runtime-staging (Key S)` with the §B.2 matrix, **without** Test clocks, and with the combined **Charges and Refunds** permission at **Read**, not Write (owner decision 3 December 2026).
+   - **Test clocks read exception (owner-approved 3 December 2026):** the Dashboard shows Test clocks **None**, but the sandbox answers test-clock reads for Key S. The preflight tolerates that read only. Write is verified **denied**: 403 `billing_clock_write`, `req_dULe93X7LjzqTD`. Never set Test clocks to Read or Write on Key S. Evidence: `docs/sandbox/consolidated-window-log.md` §0.2.
 2. **Webhook endpoint:**
    - Go to **Developers → Webhooks → Add endpoint**.
    - URL: `https://staging.mawica.com/api/stripe/webhook`. API version: `2026-11-18.endive`.

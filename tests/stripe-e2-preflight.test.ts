@@ -10,6 +10,8 @@ import {
   AUTHORITATIVE_SANDBOX,
   checkKeyAccount,
   classifyKey,
+  readProbeVerdict,
+  TOLERATED_READ,
 } from "../scripts/stripe-sandbox.mjs";
 
 // Obviously fake keys shaped like real ones. Never real credentials.
@@ -81,6 +83,47 @@ describe("approved E2A permission matrix", () => {
   it("no key may write products or prices except the provisioning key, and none may manage webhook endpoints", () => {
     for (const k of ["E1", "Key B", "Key C", "Key S"] as const) expect(APPROVED_WRITE[k].filter((w) => w === "Products" || w === "Prices")).toEqual([]);
     for (const writes of Object.values(APPROVED_WRITE)) expect(writes.join()).not.toMatch(/Webhook|Payouts|Transfers|Coupons|Promotion/);
+  });
+});
+
+describe("Key S test-clock read exception (owner-approved 3 December 2026)", () => {
+  it("is the only tolerated pair, and leaves the approved matrix itself unchanged", () => {
+    expect(TOLERATED_READ).toEqual({ "Key S": ["Test Clocks"] });
+    expect(Object.isFrozen(TOLERATED_READ) && Object.isFrozen(TOLERATED_READ["Key S"])).toBe(true);
+    expect(APPROVED_READ_ACCESS["Test Clocks"]).toEqual({ E1: false, "Key A": false, "Key B": false, "Key C": true, "Key S": false });
+  });
+
+  it("never grants Test clocks write to Key S", () => {
+    expect(APPROVED_WRITE["Key S"]).not.toContain("Test clocks");
+    expect(APPROVED_WRITE["Key S"].some((w) => /clock/i.test(w))).toBe(false);
+  });
+
+  it("passes Key S test-clock reads either way, with a visible note when allowed", () => {
+    expect(readProbeVerdict("Test Clocks", "Key S", false)).toEqual({ pass: true, note: "" });
+    const allowed = readProbeVerdict("Test Clocks", "Key S", true);
+    expect(allowed.pass).toBe(true);
+    expect(allowed.note).toMatch(/approved read exception/);
+  });
+
+  it("still stops on every other mismatch, for Key S and for the other keys", () => {
+    expect(readProbeVerdict("Webhook Endpoints", "Key S", true)).toMatchObject({ pass: false });
+    expect(readProbeVerdict("Customers", "Key S", false)).toMatchObject({ pass: false });
+    expect(readProbeVerdict("Test Clocks", "Key S", true).pass).toBe(true);
+    for (const k of ["Key A", "Key B"] as const) expect(readProbeVerdict("Test Clocks", k, true)).toMatchObject({ pass: false });
+    expect(readProbeVerdict("Test Clocks", "Key C", false)).toMatchObject({ pass: false });
+  });
+
+  it("the preflight takes its verdicts from readProbeVerdict only", () => {
+    const src = readFileSync(path.resolve(__dirname, "..", "scripts/stripe-key-preflight.mts"), "utf8");
+    expect(src).toContain("const verdict = readProbeVerdict(p.label, name, allowed);");
+    expect(src).not.toMatch(/APPROVED_READ_ACCESS\[/);
+  });
+
+  it("no application code calls a Stripe test-clock endpoint (only the local-only test_clock customer parameter exists)", () => {
+    const files: string[] = [];
+    const walk = (d: string) => { for (const n of readdirSync(d)) { const p = path.join(d, n); if (statSync(p).isDirectory()) walk(p); else if (/\.(ts|tsx)$/.test(n)) files.push(p); } };
+    walk(path.resolve(__dirname, "..", "src"));
+    for (const f of files) expect(readFileSync(f, "utf8"), f).not.toMatch(/testHelpers|test_helpers|testClocks/);
   });
 });
 

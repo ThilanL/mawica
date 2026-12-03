@@ -89,6 +89,24 @@ export const APPROVED_READ_ACCESS: Readonly<Record<ProbedResource, Readonly<Reco
   "Test Clocks": r(false, false, false, true, false),
 });
 
+/**
+ * Owner-approved READ exceptions (3 December 2026). The approved matrix above is unchanged: these pairs are where Stripe's observed
+ * behaviour differs from the Dashboard setting, and the preflight tolerates either answer (allowed or denied) for them only.
+ *  - Key S × Test Clocks: the Dashboard shows Test Clocks = None, yet the sandbox answers GET /v1/test_helpers/test_clocks with 200
+ *    (and 404 for an unknown id) instead of 403. Write is DENIED: the one approved diagnostic POST to advance a non-existent clock was
+ *    refused with 403 (billing_clock_write; request req_dULe93X7LjzqTD; nothing created or changed). Read-only, staging sandbox key
+ *    only. Test clocks WRITE stays forbidden for Key S (APPROVED_WRITE), and the application never calls test-clock endpoints.
+ */
+export const TOLERATED_READ: Readonly<Partial<Record<KeyName, readonly ProbedResource[]>>> = Object.freeze({ "Key S": Object.freeze(["Test Clocks"] as const) });
+
+/** Preflight verdict for one read probe: passes when the answer equals the approved matrix, or for a tolerated (key, resource) pair. */
+export function readProbeVerdict(resource: ProbedResource, key: KeyName, allowed: boolean): { pass: boolean; note: string } {
+  const expected = APPROVED_READ_ACCESS[resource][key];
+  if (allowed === expected) return { pass: true, note: "" };
+  if (TOLERATED_READ[key]?.includes(resource)) return { pass: true, note: " (approved read exception: Stripe sandbox behaviour; write is denied)" };
+  return { pass: false, note: ` (approved matrix says ${expected ? "allowed" : "denied"})` };
+}
+
 /** Permissions that may be WRITE per key. Everything else must be Read or None. Refunds Write exists only on the local runtime key C. */
 export const APPROVED_WRITE: Readonly<Record<KeyName, readonly string[]>> = Object.freeze({
   E1: [],

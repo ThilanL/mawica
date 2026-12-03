@@ -9,7 +9,7 @@ Confirmed by the owner on 3 December 2026. Readiness report §2, steps 1–4.
 | Step | Item | Recorded value |
 |---|---|---|
 | 1 | Key A (E2A provisioning key) | Removed; no longer usable |
-| 2 | Key S `mawica-sandbox-runtime-staging (Key S)` | Created with the approved matrix:<br>• **Write:** Customers, Checkout Sessions, Subscriptions, Subscription schedules, Customer portal<br>• **Read:** Charges and Refunds (combined), Products, Prices, Invoices, Payment Intents, Disputes, Events<br>• **None:** everything else, including Test clocks and Webhook endpoints<br>Preflight `--staging-key`: pending. |
+| 2 | Key S `mawica-sandbox-runtime-staging (Key S)` | Created with the approved matrix:<br>• **Write:** Customers, Checkout Sessions, Subscriptions, Subscription schedules, Customer portal<br>• **Read:** Charges and Refunds (combined), Products, Prices, Invoices, Payment Intents, Disputes, Events<br>• **None:** everything else, including Test clocks and Webhook endpoints<br>Preflight `--staging-key`: first run STOP on Test Clocks (see §0.2); re-run pending. |
 | 3 | Customer portal | Saved per checklist C:<br>• payment-method update and invoice history **on**;<br>• customer information, cancellation, plan switching and pause **off**;<br>• staging privacy and terms links;<br>• no default redirect;<br>• no-code login link **off**. |
 | 4 (D.1) | Payment methods | Cards enabled; other methods unchanged |
 | 4 (D.2) | Adaptive Pricing | **Off** (switched off by the owner) |
@@ -57,3 +57,51 @@ Confirmed by the owner on 3 December 2026. Readiness report §2, steps 1–4.
 | Portal privacy / terms links | **not set** on the configuration (`null`). Links only; not a blocker. Optional fix in the Dashboard portal page. |
 
 **Purchasing:** closed.
+
+## 0.2 Key S test-clock read discrepancy (3 December 2026)
+
+**Preflight `--staging-key`, first run:**
+- **STOP**, on one line only: `Test Clocks: allowed (approved matrix says denied)`.
+- Everything else passed: the sandbox account, the key class, all required reads, Webhook Endpoints denied, and the shared-object check.
+
+**Dashboard (owner):** Key S → Test clocks = **None** (listed under Core). Unchanged.
+
+**Key sourcing (code review):**
+- `--staging-key` reads only `MAWICA_KEY_S` from the hidden prompt.
+- `.env.local` has no such variable.
+- Every probe uses a client built from that key.
+- The Stripe CLI is used only for the CLI account check and the newest-Event check.
+- So there is no fallback to another key.
+
+**Stripe documentation:**
+- Test Clocks is its own permission: `billing_clock_read` / `billing_clock_write`, listed under Billing.
+- No implicit grant through another permission is documented.
+
+**Read diagnostic** (`tmp/key-s-testclock-diagnostic.mts`; GET only; Key S fingerprint `sha256:cc1f3f15`):
+
+| Request | HTTP | Expected under the matrix |
+|---|---|---|
+| `GET /v1/test_helpers/test_clocks` | **200**, 0 objects | 403 |
+| `GET /v1/test_helpers/test_clocks/<non-existent id>` | **404** | 403 |
+| `GET /v1/webhook_endpoints` (control) | 403 | 403 |
+| `GET /v1/customers` (control) | 200 | 200 |
+| `GET /v1/subscriptions` (control) | 200 | 200 |
+
+**Write diagnostic:** the owner approved one POST (`tmp/key-s-testclock-write-probe.mts`, fingerprint `cc1f3f15`, account `…dpf9` confirmed).
+
+| Request | HTTP | Request id | Result |
+|---|---|---|---|
+| `POST /v1/test_helpers/test_clocks/<non-existent id>/advance` | **403** | `req_dULe93X7LjzqTD` | Stripe states the `billing_clock_write` permission is missing |
+
+- Before and after: zero test clocks.
+- Nothing was created or changed.
+
+**Conclusion:** the sandbox answers test-clock **reads** for Key S despite the Dashboard setting of None. The cause is undocumented Stripe behaviour. Test-clock **write** is conclusively **denied**.
+
+**Owner decision (3 December 2026):** a read-only Test Clocks exception for Key S, in the staging sandbox only.
+- The approved matrix is unchanged: Test Clocks read stays "denied" for Key S, and there is no Test clocks write.
+- The preflight tolerates the read only, through `TOLERATED_READ`, and still stops on every other mismatch.
+- Regression tests: `tests/stripe-e2-preflight.test.ts`, "Key S test-clock read exception".
+- Staging guards unchanged:
+  - no application code calls a test-clock endpoint (now also a test);
+  - `STRIPE_TEST_CLOCK_ID` closes the staging purchase path and is refused outside the local window.
