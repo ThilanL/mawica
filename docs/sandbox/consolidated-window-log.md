@@ -263,3 +263,56 @@ Results:
 | Genuine signed delivery (throwaway session, created and expired, unpaid) | `event handled`, `IGNORED`/`NOT_MAWICA_ORDER` (05:27:47) |
 
 **Open item before PP-01:** the owner's signed-in inbox is not accepted by the purchase allowlist, so no buy button and no banner are shown. Either sign in with a step 8 inbox, or rotate the allowlist with `ROTATE_STRIPE=yes app.sh stripe-secrets`.
+
+**Resolved (3 December 2026):**
+- The allowlist was replaced with `app.sh purchase-allowlist`.
+- A revision restart kept serving the cached old value. The command now re-applies the Key Vault reference and starts a new revision (`--allow1`).
+- Builds before PR ThilanL/mawica#32 and ThilanL/mawica#33 prerendered `/account/membership`, the purchase return pages and `GET /api/billing/subscription` as cached 404s. The fix: `connection()` before the gate. Deployed as revision `--0000019` (16 IP rules, switch and gates unchanged).
+
+## 0.7 First staging sandbox payments (3 December 2026, owner's allowlisted account)
+
+Evidence is Stripe (sandbox, `livemode:false`), the staging webhook log, the scheduled reconciliation, and the owner's signed-in pages. Status words and amounts only.
+
+### PP-01 General pass purchase: PASSED (Stripe, webhook, reconciliation)
+
+| Check | Result |
+|---|---|
+| Checkout Session (created 06:48 UTC) | `complete` / `paid`, 299 AUD |
+| Charge | `succeeded`, 299 AUD, not refunded |
+| Webhook | `checkout.session.completed` → `PROCESSED`, outcome `PAID`, 1 attempt |
+| Expired earlier sessions (same day, unpaid) | `checkout.session.expired` → `EXPIRED`; a redelivery → `DUPLICATE` |
+
+Not yet recorded: the pass count on the signed-in wallet or `/api/wallet`. Staging access was lost when the owner's public IP changed; see the note at the end of this section.
+
+### SUB-01 Monthly at AUD 10: PASSED (Stripe, webhook, owner's page)
+
+| Check | Result |
+|---|---|
+| Checkout Session (06:40 UTC) | `complete` / `paid`, 1000 AUD, mode subscription |
+| First invoice | `subscription_create`, `paid`, 1000 AUD, period 3 Dec 2026 → 3 Jan 2027 |
+| Charge | `succeeded`, 1000 AUD; balance transaction `pending` (available 9 Dec), fee 65, net 935 |
+| Webhooks | `customer.subscription.created` → `SYNCED`; `invoice.paid` → `NO_CHANGE`; `checkout.session.completed` → `NO_CHANGE`. All `PROCESSED` on 1 attempt, `pending_webhooks` 0 |
+| Owner's membership page | "Plus (monthly)", renews 3 January 2027, sandbox banner, payment method and invoices, Switch to annual, Move to Free |
+| Subscriptions on the customer | exactly 1 |
+
+### SUB-09 Monthly → annual upgrade: PASSED (Stripe, webhook, owner's page)
+
+| Check | Result |
+|---|---|
+| Proration invoice (06:51 UTC) | `subscription_update`, `paid`, total 5000 AUD |
+| Invoice lines | −1000 "Unused time on Mawica Plus" (to 3 Jan 2027); +6000 "Remaining time" (to 3 Dec 2027) |
+| Proration check | 6000 − 1000 = 5000: 9 minutes into a month credits the full 1000 after rounding, as the plan expects |
+| Charge | `succeeded`, 5000 AUD ("Subscription update") |
+| Subscription | `active`, annual price 6000/year; billing anchor kept (06:42:08 UTC); `cancel_at_period_end` false; still 1 subscription |
+| Webhooks | `customer.subscription.updated` → `SYNCED`; `invoice.paid` → `NO_CHANGE`. `PROCESSED` on 1 attempt |
+| Owner's membership page | "Plus (annual)", renews 3 December 2027, "Switch to monthly ($10/month, from your renewal)", Move to Free |
+
+### V-8 reconciliation (scheduled runs, staging equivalent)
+
+Every 15-minute run from 08:00 to 09:15 UTC: `SUCCEEDED`. The 09:15 run: subscriptions checked 1 → `NO_CHANGE`, checkout orders 0, refunds 0, lifecycle advanced 0, `problems: {}`. `staging_sandbox_verification ok:true` on every run.
+
+### Still to record
+
+These need staging access again, which the owner's new public IP currently blocks:
+- the signed-in `/api/wallet` and wallet page: plan in force `plus`, 50 TOTAL including 5 PREMIUM for the period, the purchased pass and the welcome credit kept, no double grant after the upgrade (SUB-01 and SUB-09 entitlement rows, PP-01 "exactly one pass");
+- SUB-09 `SubscriptionChange` `APPLIED`, read from the membership page state.
