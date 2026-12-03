@@ -205,3 +205,33 @@ Results:
 | finance-report | `ok:true` | `SUCCEEDED` in 1.8 s; checked 0; findings `{}` |
 
 `staging_sandbox_verification ok:true` means each job confirmed Key S on `…dpf9` and the three approved price fingerprints before it started.
+
+## 0.5 Access restriction and payment window opened (readiness steps 12–13), 3 December 2026
+
+**Ingress allowlist** (`ingress_rules.py`; input files kept outside the repository):
+- 16 Allow rules, all `/32`:
+  - `owner`: the owner's address, deliberately not recorded here;
+  - `stripe-webhook-1` … `-15`: Stripe's published webhook source IPs (docs.stripe.com/ips, "Webhook notifications").
+- Container Apps denies every other source.
+
+**Window deploy:**
+- **Preview first** (`what-if`): only Modify on the web app and existing role assignments; no create or delete.
+- **Then** `web 4046d07c3281` with `STRIPE_SANDBOX=yes`, `STAGING_SANDBOX_PAYMENTS=1`, `STAGING_GATES=checkout,premiumPurchases,subscriptions`, `STRIPE_PORTAL_CONFIGURATION_ID=…grYeHp` and the 16 rules.
+  - Result: Succeeded, revision `ca-mawica-stg--0000016`, 04:30 UTC.
+- **GitHub variable:** `STAGING_IP_RESTRICTED=1` on `ThilanL/mawica` (04:30:38 UTC).
+
+**Verification:**
+
+| Check | Result |
+|---|---|
+| Runtime sandbox verification (Key S on `…dpf9`, 3 approved price fingerprints) | `staging_sandbox_verification ok:true` (04:30:52) |
+| From the owner address: home, health | 200, 200 |
+| From the owner address, signed out: `/account/membership` | 404 (allowlisted, verified sign-in required) |
+| From the owner address, signed out: `POST /api/billing/checkout/premium-pass` | 403 (refused) |
+| Forged webhook | 400 |
+| From a non-allowlisted source (one-off fetch from Azure's outbound address via a manual execution of `caj-mawica-stg-finance-report` with an overridden command; job template unchanged) | **403** |
+| Genuine signed delivery through the restriction (2nd throwaway session, created and immediately expired, `livemode=false`) | `event handled`, `IGNORED`/`NOT_MAWICA_ORDER`, 783 ms; redelivery `DUPLICATE` |
+
+**Live payments:** off in code. **Production:** untouched.
+
+**Window status:** OPEN for the allowlisted test inboxes only. Close with readiness report step 14.
