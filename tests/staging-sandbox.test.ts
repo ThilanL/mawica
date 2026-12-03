@@ -401,7 +401,7 @@ describe("staging sandbox payment mode banner (owner request, 3 December 2026)",
 describe("gated billing pages are never prerendered (3 December 2026: build-time 404 cached on staging)", () => {
   // A page that decides notFound() from the gates before any request-time API is prerendered at build time (gates closed) and served
   // as a cached 404 for a year, even after the staging window opens. Each must wait for the request first.
-  const files = ["src/app/(site)/account/membership/page.tsx", "src/app/(site)/account/purchase/guard.ts", "src/app/(site)/create/page.tsx"];
+  const files = ["src/app/(site)/account/membership/page.tsx", "src/app/(site)/account/purchase/guard.ts", "src/app/(site)/create/page.tsx", "src/modules/billing/http.ts"];
   it.each(files)("%s awaits connection() before the staging gate", (f) => {
     const src = read(f);
     expect(src).toContain('import { connection } from "next/server"');

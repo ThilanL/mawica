@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import Stripe from "stripe";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import { POST as webhook } from "@/app/api/stripe/webhook/route";
 import { POST as subscribeRoute } from "@/app/api/billing/checkout/subscription/route";
@@ -16,6 +16,7 @@ import { invoiceFacts, statusFacts } from "@/modules/billing/subscriptions/adapt
 import { reconcileSubscriptions } from "@/modules/billing/subscriptions/sweep";
 import { ensureWallet, walletSummary } from "@/modules/wallet/wallet";
 import { fakeStripe, nowS, PRICES, seq } from "./stubs/fake-stripe-subscriptions";
+vi.mock("next/server", async (importActual) => ({ ...(await importActual<typeof import("next/server")>()), connection: async () => undefined })); // authorizeBilling awaits connection() (request time only)
 
 // E2C: Plus subscription Checkout, the Stripe → Mawica subscription adapter (through the real signed webhook route), the subscription
 // sweep and the new reconciliation checks. Stripe is a fake gateway (no network); obviously fake Stripe-shaped ids only. The committed
