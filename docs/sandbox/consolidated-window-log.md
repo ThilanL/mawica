@@ -105,3 +105,40 @@ Confirmed by the owner on 3 December 2026. Readiness report §2, steps 1–4.
 - Staging guards unchanged:
   - no application code calls a test-clock endpoint (now also a test);
   - `STRIPE_TEST_CLOCK_ID` closes the staging purchase path and is refused outside the local window.
+
+## 0.3 Staging closed deployment (readiness steps 8–10, 3 December 2026)
+
+**Step 8 (owner):**
+- Ran `infra/staging/app.sh stripe-secrets` with hidden prompts.
+- Output: `Succeeded`, "stored".
+- Key Vault inventory (names only, control plane) now includes `stripe-secret-key`, `stripe-webhook-secret` and `staging-purchase-allowlist`. No value was read.
+
+**Step 9 (owner-approved):**
+- `what-if 4046d07c3281` with `STRIPE_SANDBOX=yes`, `STAGING_SANDBOX_PAYMENTS=0`, `STAGING_GATES=none`. Result:
+  - **Create:** `id-mawica-stg-jobs`, its ACR pull, and secret-scoped grants (the three Stripe secrets, `database-app-url` and `rate-limit-salt` for jobs);
+  - **Modify:** the web app and existing role assignments;
+  - no delete, nothing in the database or production.
+- `identities`: Succeeded.
+- `web 4046d07c3281`: Succeeded, revision `ca-mawica-stg--0000015`.
+  - Same image digest `sha256:3243528f05e8…`. No application change since the image: `git diff 4046d07c3281..HEAD -- src prisma Dockerfile package*.json` is empty.
+  - health 200, home 200, unknown card 404.
+
+**Running configuration** (names and switch values only):
+- `NODE_ENV=production`, `MAWICA_DEPLOY_ENV=staging`;
+- `MAWICA_STAGING_SANDBOX_PAYMENTS=0`, `MAWICA_STAGING_GATES=` (empty);
+- `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `MAWICA_STAGING_PURCHASE_ALLOWLIST` and `EMAIL_RECIPIENT_ALLOWLIST` are all Key Vault secret references;
+- no `MAWICA_ENV`, no `STRIPE_TEST_CLOCK_ID`, no portal id yet;
+- ingress public (0 IP rules).
+
+**Step 10 safety checks, purchasing closed:**
+
+| Check | Result |
+|---|---|
+| 8 billing routes, unauthenticated (`/account/membership`, checkout ×2, orders, portal, subscription, change, keep) | all **404** |
+| Webhook with a random `v1` signature | **400**, logged `invalid_signature` |
+| Webhook without a signature | **400**, logged `missing_signature` |
+| Webhook with a 2020 timestamp | **400**, logged `invalid_signature` |
+| `GET` on the webhook route | 405 |
+| Genuine signed delivery | **pending**: no event of the 15 subscribed types exists in the sandbox yet. Stripe refused to resend a `price.created` event because the endpoint is not subscribed to it. Nothing was delivered or created. |
+
+**Purchasing:** closed.
