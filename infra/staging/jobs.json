@@ -11,7 +11,7 @@
     "alertEmail": { "type": "string", "metadata": { "description": "Owner address for the job alerts (action group email receiver). Personal data: passed by app.sh from the owner's prompt, never committed." } },
     "enableSchedules": { "type": "bool", "defaultValue": true, "metadata": { "description": "false: the jobs are created with a Manual trigger (dry deployment; start them by hand)." } },
     "reconcileCron": { "type": "string", "defaultValue": "*/15 * * * *" },
-    "deletionCron": { "type": "string", "defaultValue": "*/5 * * * *" },
+    "deletionCron": { "type": "string", "defaultValue": "*/15 * * * *" },
     "financeCron": { "type": "string", "defaultValue": "0 16 * * *" }
   },
   "variables": {

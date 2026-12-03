@@ -4,7 +4,8 @@ import { notFound, redirect } from "next/navigation";
 import { MembershipView } from "@/components/billing/MembershipView";
 import { getSessionUser } from "@/modules/auth/session";
 import { membershipOffer } from "@/modules/billing/membership-offer";
-import { prepareStagingSandbox, stagingUserAllowed, subscriptionCheckoutOpen } from "@/modules/billing/purchase-gate";
+import { SandboxModeBanner } from "@/components/billing/SandboxModeBanner";
+import { prepareStagingSandbox, stagingSandboxModeFor, stagingUserAllowed, subscriptionCheckoutOpen } from "@/modules/billing/purchase-gate";
 
 export const metadata: Metadata = { title: "Membership | mawica.", robots: { index: false, follow: false } };
 // Reads the session at request time; never cached or prerendered.
@@ -33,6 +34,7 @@ export default async function MembershipPage({ searchParams }: { searchParams: P
         <Link href="/account" className="text-sm font-semibold text-ink-soft underline underline-offset-4 hover:text-midnight">&larr; Your account</Link>
         <p className="mt-6 text-sm font-semibold uppercase tracking-[0.22em]" style={{ color: "#a63d78" }}>Membership</p>
         <h1 className="mt-2 font-display text-4xl leading-tight sm:text-5xl">Your plan</h1>
+        {stagingSandboxModeFor(user) && <div className="mt-6"><SandboxModeBanner /></div>}
         <div className="mt-8"><MembershipView offer={membershipOffer()} checkoutId={checkout} cancelled={cancelled} /></div>
       </div>
     </main>

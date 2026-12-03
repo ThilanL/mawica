@@ -29,7 +29,7 @@ import { execFileSync } from "node:child_process";
 import { hash } from "node:crypto";
 import Stripe from "stripe";
 import { resolveStripeApiConfig } from "../src/modules/billing/config.ts";
-import { API_VERSION, APPROVED_READ_ACCESS, APPROVED_WRITE, type KeyName, type ProbedResource, checkCliAccount, checkKeyAccount, classifyKey } from "./stripe-sandbox.mts";
+import { API_VERSION, APPROVED_WRITE, readProbeVerdict, type KeyName, type ProbedResource, checkCliAccount, checkKeyAccount, classifyKey } from "./stripe-sandbox.mts";
 
 try { process.loadEnvFile(".env.local"); } catch { /* optional */ }
 const runtime = process.argv.includes("--runtime");
@@ -97,10 +97,9 @@ for (const name of Object.keys(keys) as Name[]) {
       }
       allowed = false;
     }
-    const expected = APPROVED_READ_ACCESS[p.label][name];
-    const asExpected = allowed === expected;
-    if (!asExpected && name !== "E1") stop = true;
-    console.log(`  ${p.label}: ${allowed ? "allowed" : "denied"}${asExpected ? "" : ` (approved matrix says ${expected ? "allowed" : "denied"})`}`);
+    const verdict = readProbeVerdict(p.label, name, allowed);
+    if (!verdict.pass && name !== "E1") stop = true;
+    console.log(`  ${p.label}: ${allowed ? "allowed" : "denied"}${verdict.note}`);
   }
 }
 

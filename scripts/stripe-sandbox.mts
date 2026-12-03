@@ -67,7 +67,9 @@ export type ProbedResource =
  *    Charges and Refunds; Key B never had Refunds Write.
  *  - Key C (local runtime) and Key S (staging runtime): the consolidated E2B–E3 matrix (owner-approved 3 December 2026, decisions D-1
  *    and D-4; MAWICA-BILLING-OWNER-ACTION-CHECKLIST.md §B.2). Key C additionally holds Test clocks (D-3, local sandbox window only);
- *    Key S never does.
+ *    Key S never does. Key S also has no Refunds Write (owner decision 3 December 2026): staging only reads charges and refunds, and
+ *    `refunds.create` runs only from the local tool scripts/sandbox-refund.mts. The Dashboard combines Charges and Refunds, so Key S
+ *    sets that combined permission to Read.
  */
 const r = (e1: boolean, a: boolean, b: boolean, c: boolean, st: boolean) => ({ E1: e1, "Key A": a, "Key B": b, "Key C": c, "Key S": st });
 export const APPROVED_READ_ACCESS: Readonly<Record<ProbedResource, Readonly<Record<KeyName, boolean>>>> = Object.freeze({
@@ -87,11 +89,29 @@ export const APPROVED_READ_ACCESS: Readonly<Record<ProbedResource, Readonly<Reco
   "Test Clocks": r(false, false, false, true, false),
 });
 
-/** Permissions that may be WRITE per key. Everything else must be Read or None. Refunds Write exists only on the runtime keys C and S. */
+/**
+ * Owner-approved READ exceptions (3 December 2026). The approved matrix above is unchanged: these pairs are where Stripe's observed
+ * behaviour differs from the Dashboard setting, and the preflight tolerates either answer (allowed or denied) for them only.
+ *  - Key S × Test Clocks: the Dashboard shows Test Clocks = None, yet the sandbox answers GET /v1/test_helpers/test_clocks with 200
+ *    (and 404 for an unknown id) instead of 403. Write is DENIED: the one approved diagnostic POST to advance a non-existent clock was
+ *    refused with 403 (billing_clock_write; request req_dULe93X7LjzqTD; nothing created or changed). Read-only, staging sandbox key
+ *    only. Test clocks WRITE stays forbidden for Key S (APPROVED_WRITE), and the application never calls test-clock endpoints.
+ */
+export const TOLERATED_READ: Readonly<Partial<Record<KeyName, readonly ProbedResource[]>>> = Object.freeze({ "Key S": Object.freeze(["Test Clocks"] as const) });
+
+/** Preflight verdict for one read probe: passes when the answer equals the approved matrix, or for a tolerated (key, resource) pair. */
+export function readProbeVerdict(resource: ProbedResource, key: KeyName, allowed: boolean): { pass: boolean; note: string } {
+  const expected = APPROVED_READ_ACCESS[resource][key];
+  if (allowed === expected) return { pass: true, note: "" };
+  if (TOLERATED_READ[key]?.includes(resource)) return { pass: true, note: " (approved read exception: Stripe sandbox behaviour; write is denied)" };
+  return { pass: false, note: ` (approved matrix says ${expected ? "allowed" : "denied"})` };
+}
+
+/** Permissions that may be WRITE per key. Everything else must be Read or None. Refunds Write exists only on the local runtime key C. */
 export const APPROVED_WRITE: Readonly<Record<KeyName, readonly string[]>> = Object.freeze({
   E1: [],
   "Key A": ["Products", "Prices"],
   "Key B": ["Customers", "Checkout Sessions"],
   "Key C": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal", "Refunds", "Test clocks"],
-  "Key S": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal", "Refunds"],
+  "Key S": ["Customers", "Checkout Sessions", "Subscriptions", "Subscription schedules", "Customer portal"],
 });

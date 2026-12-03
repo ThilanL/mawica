@@ -91,12 +91,12 @@ If any file is listed, delete just that line in your editor. The key is dead aft
 | **Subscriptions** | **Write** | plan change, cancel at period end, revoke, immediate cancel on deletion or refund-ended coverage (E2D/E2E) |
 | **Subscription schedules** *(may be listed under Subscriptions; if it has its own row, set it here)* | **Write** | annual → monthly at renewal: create, update, release (E2D) |
 | **Customer portal** | **Write** | `billing_portal.sessions.create` with the approved configuration (E2D) |
-| **Refunds** | **Write** | `refunds.create` for staff-approved refunds only, with idempotency key `mawica-refund-<id>` (E2E) |
+| **Refunds** | **Write** on Key C; **Read** on Key S | `refunds.create` for staff-approved refunds only, with idempotency key `mawica-refund-<id>` (E2E). It runs only from the local tool `scripts/sandbox-refund.mts`; staging only reads refunds (webhooks, reconcile). |
 | **Products** | Read | catalogue verification (preflight) |
 | **Prices** | Read | price lookup by `lookup_key` (the price is never sent from the browser) |
 | **Invoices** | Read | renewal, proration settlement, payments expansion (E2C/E2D/E2E) |
 | **Payment Intents** | Read | Premium Pass fulfilment check (amount, currency, customer) |
-| **Charges** | Read | fulfilment check; refunds on a charge; financial report |
+| **Charges** | Read | fulfilment check; refunds on a charge; financial report. The Dashboard combines **Charges and Refunds** into one permission: Key C sets it to Write, Key S to **Read**. |
 | **Disputes** | Read | dispute verification (`charge.dispute.*`) and the financial report |
 | **Events** | Read | preflight shared-Event check; optional event re-fetch |
 | **Test clocks** | Write **only if D-3 is approved** (local key only) | create, advance and delete clocks for the renewal scenarios |
@@ -139,6 +139,24 @@ The Dashboard is the second layer:
 2. **Settings → Payments → Adaptive Pricing** (or **Checkout and Payment Links → Adaptive Pricing**). Confirm it is **off**. If on, switch it off. This is a sandbox setting change, and is approved by this checklist only if you agree.
 3. **Settings → Billing → Subscriptions and emails.** For the sandbox, **turn off customer emails** (receipts, upcoming renewal, failed payment). Test customers have no email in Stripe anyway (D-2), so this is belt and braces.
 4. **Settings → Billing → Subscriptions → Manage failed payments (Smart Retries).** Note the current retry schedule and the final action, and write them in the test log. The final action must be **"cancel the subscription"** or **"leave past due"** as set today. Do not change it during the window. The failed-renewal scenario (T2 P-SUB-06) records what Stripe actually does.
+
+**Recorded 3 December 2026 (owner confirmation, sandbox `…dpf9`; also in `docs/sandbox/consolidated-window-log.md` §0):**
+
+| Item | Recorded value |
+|---|---|
+| Cards (D.1) | Enabled; other payment methods unchanged |
+| Adaptive Pricing (D.2) | **Off** (switched off in the sandbox by the owner) |
+| Customer subscription emails (D.3) | All five options off. Successful-payment and refund receipts (Settings → Business → Customer emails) not separately verified; sandbox does not send automatic receipts. |
+| Smart Retries (D.4) | **On**, 8 retries within 2 weeks |
+| Subscription after the first failed renewal | Left overdue (`past_due`) |
+| Subscription when all retries fail | **Cancel the subscription** |
+| Invoice when all retries fail | **Leave overdue** |
+
+Owner decision: keep these unchanged for the staging and local windows. They match Mawica's policy:
+- 72-hour grace, then suspension, on Mawica's own clock;
+- recovery on `invoice.paid` while the period is current;
+- `customer.subscription.deleted` → ENDED;
+- a later payment of the overdue invoice opens `PAYMENT_AFTER_SUBSCRIPTION_END` for refund review.
 
 ---
 
@@ -277,7 +295,8 @@ The dev database, `mawica_test` and every test database stay untouched. Prepared
 
 ## S. Staging (separate sitting, after the local window passes and the staging plan is approved)
 
-1. **Key S:** create `mawica-sandbox-runtime-staging (Key S)` with the §B.2 matrix, **without** Test clocks.
+1. **Key S:** create `mawica-sandbox-runtime-staging (Key S)` with the §B.2 matrix, **without** Test clocks, and with the combined **Charges and Refunds** permission at **Read**, not Write (owner decision 3 December 2026).
+   - **Test clocks read exception (owner-approved 3 December 2026):** the Dashboard shows Test clocks **None**, but the sandbox answers test-clock reads for Key S. The preflight tolerates that read only. Write is verified **denied**: 403 `billing_clock_write`, `req_dULe93X7LjzqTD`. Never set Test clocks to Read or Write on Key S. Evidence: `docs/sandbox/consolidated-window-log.md` §0.2.
 2. **Webhook endpoint:**
    - Go to **Developers → Webhooks → Add endpoint**.
    - URL: `https://staging.mawica.com/api/stripe/webhook`. API version: `2026-11-18.endive`.

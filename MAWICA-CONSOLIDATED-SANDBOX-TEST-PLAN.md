@@ -3,7 +3,20 @@
 **Status:** ready to run once the owner actions are done; tooling P-0–P-6 implemented (3 December 2026). No scenario has been run. No real Stripe payment has been made. All purchasing gates are `false` in the committed code.
 **Baseline:** `feature/stripe-e2-sandbox-integration` at `a22fc4a`. 1046/1046 tests passed ×3 (fake Stripe only).
 **Scope:** Free, Premium Pass (AUD 2.99), Plus monthly (AUD 10.00), Plus annual (AUD 60.00). Corporate, Unlimited, Event and promo codes are out of scope and must stay unofferable throughout.
-**Where:** first the local sandbox window (`next dev`, the Stripe CLI listener, the isolated local database). Staging acceptance repeats a subset later (staging plan §8).
+**Count:** **55 scenarios**, plus the CLK-00 test-clock dry run, which makes no payment.
+- PP 13;
+- SUB 16, including SUB-09b and SUB-10b;
+- POR 5;
+- RF 8;
+- DSP 1;
+- FIN 1;
+- SEC 11.
+
+**Where (owner decision, 3 December 2026, staging-first):**
+- **Staging, first:** the 36 scenarios marked S in §3.1 run on `staging.mawica.com`.
+- **Local:** the 18 marked L run in one consolidated local window: test clocks, failed renewals, grace, suspension, recovery, Mawica-issued refunds, account closure, and anything the staging guard refuses.
+- **Automated only:** SEC-03.
+- **No relaxation:** the staging guard is never relaxed to make a scenario possible there.
 **Evidence:** text only, no screenshots. Every scenario records the command outputs named in its "Verify" line in the window log `docs/sandbox/consolidated-window-log.md` (created at the window; ids may be shown as suffixes; no secrets).
 
 Earlier plan: `STRIPE-E2B-B5-SANDBOX-TEST-PLAN.md` (S1–S13) is folded into the Premium Pass group below. Its scenario details (exact clicks) still apply.
@@ -148,6 +161,82 @@ sq() { /opt/homebrew/opt/postgresql@17/bin/psql -X -A -F ' | ' -v ON_ERROR_STOP=
 | V-10 | Stripe side | Dashboard: the customer (search `mawica_account_id` metadata), its subscription, invoices, payments, refunds and disputes. Record status words, not ids. |
 
 **Baseline at the start, and after every group:** V-8 exit 0, and V-9 with no findings (except findings the scenario expects).
+
+**On staging** the database is private, so V-1 to V-9 are replaced by the following. Verify every entitlement step on the page and `/api/wallet` before moving on.
+
+| Local | Staging equivalent |
+|---|---|
+| V-1, V-2, V-4, V-6 (entitlements) | `/account/wallet`, `/account/membership` and `GET /api/wallet` in the signed-in tab: plan in force, credits, passes |
+| V-7 (events) | the staging endpoint's delivery log in the Dashboard (status 200 per event) |
+| V-8 (integrity) | a manual run of `caj-mawica-stg-billing-reconcile` (`az containerapp job start`), then `app.sh job-log`: integrity counts only |
+| V-9 (finance report) | a manual run of `caj-mawica-stg-finance-report`, then `app.sh job-log` |
+| V-10 (Stripe side) | unchanged |
+
+### 3.1 Environment per scenario (55, plus CLK-00)
+
+Legend:
+- **S:** staging.
+- **L:** local window.
+- **A:** automated tests only.
+- **S → L:** started on staging, completed locally.
+
+**Why a scenario is local:** one of these, given in the table.
+- **(c)** Test clocks: Key S has none, and `STRIPE_TEST_CLOCK_ID` closes the staging path.
+- **(r)** Staff refund tool P-5 is local-only.
+- **(d)** The deletion registry is off in deployed environments.
+- **(o)** Local-only operator tooling (P-4, P-6, swapping in an invalid key).
+
+| Group | S (staging) | L (local) | A |
+|---|---|---|---|
+| Premium Pass (13) | PP-01, PP-02, PP-03, PP-04, PP-05, PP-06, PP-07 (the session expires by itself after 31 min), PP-08, PP-09 (Dashboard or CLI resend to the staging endpoint), PP-10, PP-11 (disable the staging endpoint, buy, re-enable; the reconcile job settles it), PP-13 | PP-12 (d) | |
+| Plus (16) | SUB-01, SUB-02, SUB-03, SUB-09, SUB-09b, SUB-10 (request and schedule only; S → L), SUB-10b, SUB-11, SUB-12, SUB-14 | SUB-04 (c), SUB-05 (c), SUB-06 (c), SUB-07 (c, o), SUB-08 (c), SUB-13 (c); SUB-10 taking effect at renewal (c) | |
+| Portal (5) | POR-01, POR-02, POR-03, POR-04, POR-05 | | |
+| Refunds, closure, disputes (10) | DSP-01, FIN-01 (both jobs, run manually) | RF-01 (r), RF-02 (r), RF-03 (r), RF-04 (r), RF-05 (r), RF-06 (r), RF-07 (d), RF-08 (d) | |
+| Security and operations (11) | SEC-01, SEC-02, SEC-05 (its PP-09 part; S → L for SUB-04 and RF-03), SEC-06, SEC-08 (two manual reconcile runs), SEC-10, SEC-11 | SEC-04 (o), SEC-07 (o), SEC-09 (o) | SEC-03 |
+| **Total 55** | **36** | **18** | **1** |
+
+CLK-00 is local and opens the local window.
+
+**Staging order (owner priority):**
+1. PP-01;
+2. PP-02, PP-03;
+3. PP-04 to PP-08;
+4. SUB-01, SUB-03, SUB-14;
+5. SUB-02;
+6. POR-01 to POR-05;
+7. SUB-09, SUB-09b, SUB-10, SUB-10b;
+8. SUB-11, SUB-12;
+9. wallet and entitlement checks after every step;
+10. PP-09 to PP-11, DSP-01, SEC-01, SEC-02, SEC-05, SEC-06, SEC-08, SEC-10, FIN-01;
+11. PP-13 and SEC-11 last.
+
+### 3.2 Local and staging sharing one sandbox: why they cannot interfere
+
+Both environments use `acct_…dpf9`. Every event reaches both:
+- the staging endpoint;
+- the local `stripe listen`, which forwards the whole account.
+
+Isolation comes from each database, not from Stripe. Checked in the code on 3 December 2026:
+
+- **Webhooks act only on objects the receiving database created.**
+  - Checkout events need a local `BillingOrder` or `SubscriptionCheckout` with that session id. Otherwise the outcome is `NOT_MAWICA_ORDER`, with no Stripe call.
+  - Subscription and invoice events need a local `BillingSubscription` or `SubscriptionCheckout` for that subscription. Otherwise they are deferred, with no effect.
+  - Refund and dispute events need a charge recorded locally (`isOurCharge`). Otherwise they are deferred.
+  - Ownership checks need the customer in the local `BillingCustomer` table.
+
+  The other environment's events are therefore recorded as `IGNORED` or `DEFERRED_PHASE2` and never change orders, subscriptions or entitlements. Expect such rows in V-7 and in the staging delivery log; they are not findings.
+- **Idempotency keys cannot collide.** Every key is built from a database-generated random UUID (`BillingOrder`, `SubscriptionCheckout`, `SubscriptionChange`, `RefundRequest`, `CreditAccount`) or from a Stripe object id. Neither environment can receive the other's object from Stripe's idempotency cache.
+- **No account-wide listing.**
+  - The app lists only prices, by lookup key.
+  - Reconcile, sweep and the finance report retrieve only ids recorded in their own database.
+  - A Dashboard refund or dispute on the other environment's charge is invisible to this one.
+- **Separate test customers.**
+  - Staging uses the owner's allowlisted real test inboxes.
+  - Local uses `mawica-sbx-*@example.test`.
+  - Stripe customers carry no email, only `mawica_account_id`, which is a UUID from their own database.
+
+  In the Dashboard, find a customer by that metadata value, taken from the environment's own account page or logs.
+- **Operational rule.** Run local operator commands (`billing:reconcile --local`, `sandbox-refund.mts`, webhook replays) only against the local sandbox database. They refuse anything else. Never point a local key or listener at the staging endpoint.
 
 ---
 
