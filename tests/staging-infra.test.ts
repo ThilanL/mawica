@@ -184,7 +184,8 @@ describe("I-2 / I-4 / I-6 deployment helpers (web_params.py, ingress_rules.py, s
     expect(mode).toContain('has_secret staging-purchase-allowlist ||');
     expect(mode).toContain('re.fullmatch(r"[^\\s@,]{1,64}@[^\\s@,]{1,190}\\.[a-z]{2,24}",x)');
     expect(mode).toContain('--template-file "$HERE/purchase-allowlist.json"');
-    expect(mode).toContain("az containerapp revision restart");
+    expect(mode).toContain('az containerapp secret set -g "$RG" -n ca-mawica-stg --secrets "staging-purchase-allowlist=keyvaultref:$kvu,identityref:$sid"');
+    expect(mode).toContain('az containerapp update -g "$RG" -n ca-mawica-stg --revision-suffix "$rev"'); // a restart alone kept the cached value
     expect(mode).not.toMatch(/echo "\$a"|printf '%s\\n' "\$a"/); // the addresses are never echoed to the terminal
     const tpl = JSON.parse(read("infra/staging/purchase-allowlist.json"));
     expect(Object.keys(tpl.parameters)).toEqual(["purchaseAllowlist"]);

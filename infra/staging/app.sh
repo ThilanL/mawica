@@ -226,10 +226,15 @@ print(len(set(mails)) if ok else 0)')" || n=0
 print(json.dumps({"parameters": {"purchaseAllowlist": {"value": ",".join(dict.fromkeys(x.strip().lower() for x in sys.stdin.read().split(",") if x.strip()))}}}))') \
       --query properties.provisioningState -o tsv
     unset a
-    # Container Apps reads Key Vault references when a replica starts: restart the active revision so the new allowlist is used.
-    rev="$(az containerapp show -g "$RG" -n ca-mawica-stg --query properties.latestRevisionName -o tsv)"
-    az containerapp revision restart -g "$RG" -n ca-mawica-stg --revision "$rev" -o none
-    echo "stored $n address(es); restarted $rev" ;;
+    # Container Apps caches Key Vault secret values at the app level: a revision restart alone kept serving the OLD list (3 Dec 2026).
+    # Re-apply the same versionless reference (forces a fresh read), then roll a new revision (same image, env, ingress and IP rules).
+    sid="$(az containerapp secret show -g "$RG" -n ca-mawica-stg --secret-name staging-purchase-allowlist --query identity -o tsv)"
+    kvu="$(az containerapp secret show -g "$RG" -n ca-mawica-stg --secret-name staging-purchase-allowlist --query keyVaultUrl -o tsv)"
+    [[ -n "$sid" && "$kvu" == https://kv-mawica-stg-*.vault.azure.net/secrets/staging-purchase-allowlist ]] || { echo "STOP: unexpected secret reference on ca-mawica-stg" >&2; exit 1; }
+    az containerapp secret set -g "$RG" -n ca-mawica-stg --secrets "staging-purchase-allowlist=keyvaultref:$kvu,identityref:$sid" -o none 2>/dev/null
+    rev="al$(date -u +%m%d%H%M)"
+    az containerapp update -g "$RG" -n ca-mawica-stg --revision-suffix "$rev" -o none
+    echo "stored $n address(es); new revision ca-mawica-stg--$rev (check: diagnostic shows the new entry count)" ;;
   jobs-what-if)
     need_tag; jobs_preconditions; jobs_params_file "$(digest_ref mawica/jobs "$TAG")"
     az deployment group what-if -g "$RG" -n mawica-staging-jobs --template-file "$HERE/jobs.json" --parameters "@"<(printf '%s' "$JOBS_PARAMS") \
