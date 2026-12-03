@@ -1,5 +1,23 @@
 import type { NextConfig } from "next";
 
+const CSP = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "media-src 'self' blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' blob: data:",
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+  "frame-src 'none'",
+  "frame-ancestors 'none'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "upgrade-insecure-requests",
+].join("; ");
+
 const nextConfig: NextConfig = {
   // Self-contained server bundle (node .next/standalone/server.js): runs in the staging container on Azure Container Apps.
   output: "standalone",
@@ -14,8 +32,14 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
           // xr-spatial-tracking: Android "View in AR" (WebXR immersive-ar) on our own pages only. Camera stays off for page scripts (WebXR does not need it).
           { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), xr-spatial-tracking=(self)" },
-          // Short while HTTPS/domain setup is proven on staging; raise to a year (and consider includeSubDomains) at launch.
-          { key: "Strict-Transport-Security", value: "max-age=86400" },
+          // Production (indexable) builds: one year (soft-launch readiness B6). Staging/preview builds (MAWICA_NOINDEX=1) keep one day.
+          // No includeSubDomains: staging and mail subdomains are managed separately.
+          { key: "Strict-Transport-Security", value: process.env.MAWICA_NOINDEX === "1" ? "max-age=86400" : "max-age=31536000" },
+          { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+          // CSP (B6). Partial prerendering rules out nonces (Next CSP guide), so scripts allow 'unsafe-inline' and everything else is
+          // locked down: same-origin only, no plugins, no framing, no foreign forms or base URIs. blob:/data: cover photo previews, the AR
+          // (USDZ/GLB) exports and three.js textures. Development needs eval and the HMR websocket, so the policy is production-only.
+          ...(process.env.NODE_ENV === "production" ? [{ key: "Content-Security-Policy", value: CSP }] : []),
           // Staging/preview builds only (MAWICA_NOINDEX=1 at build time): every response, including card pages, is noindex.
           ...(process.env.MAWICA_NOINDEX === "1" ? [{ key: "X-Robots-Tag", value: "noindex, nofollow" }] : []),
         ],
