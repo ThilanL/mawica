@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": { "description": "Mawica STAGING purchase test-user allowlist ONLY, written by `infra/staging/app.sh purchase-allowlist` (interactive, hidden prompt). Replaces the value of the existing staging-purchase-allowlist secret; never touches the Stripe key or the webhook signing secret. secureString: the addresses are not kept in deployment history. Read by id-mawica-stg-app only (secret-scoped grant in app.json)." },
+  "parameters": {
+    "purchaseAllowlist": { "type": "secureString", "minLength": 6 }
+  },
+  "variables": { "kvName": "[concat('kv-mawica-stg-', take(uniqueString(resourceGroup().id), 5))]" },
+  "resources": [
+    { "type": "Microsoft.KeyVault/vaults/secrets", "apiVersion": "2023-07-01", "name": "[concat(variables('kvName'), '/staging-purchase-allowlist')]",
+      "properties": { "contentType": "staging purchase test-user allowlist (comma-separated addresses; personal data)", "value": "[parameters('purchaseAllowlist')]" } }
+  ]
+}

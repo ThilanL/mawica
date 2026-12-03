@@ -13,6 +13,8 @@
 #   infra/staging/app.sh status             show jobs, app revision and URL
 #   infra/staging/app.sh stripe-secrets     OWNER ONLY, interactive: store the staging Stripe sandbox key (Key S), webhook signing secret and
 #                                           purchase test-user allowlist in Key Vault (hidden prompts; staging readiness I-2)
+#   infra/staging/app.sh purchase-allowlist OWNER ONLY, interactive: replace ONLY the purchase test-user allowlist (hidden prompt; the Stripe
+#                                           key and webhook secret are untouched), then restart the web app's active revision to load it
 #   infra/staging/app.sh jobs-what-if <tag> preview of the scheduled billing jobs (infra/staging/jobs.json; no changes)
 #   infra/staging/app.sh jobs    <tag>      create/update the scheduled billing jobs and their alerts (I-5; asks for the alert address)
 # Billing settings for `web` / `what-if` (carried forward from the live app unless set; web_params.py): STRIPE_SANDBOX=yes|no,
@@ -207,6 +209,27 @@ print(json.dumps({"parameters": {"stripeSecretKey": {"value": k}, "stripeWebhook
       --query properties.provisioningState -o tsv
     unset k w a
     echo "stored; grant them with: $0 identities (then STRIPE_SANDBOX=yes $0 web <tag>)" ;;
+  purchase-allowlist)
+    # Replaces ONLY staging-purchase-allowlist (the addresses allowed to buy in the staging sandbox window). Same validation as the app
+    # (staging-sandbox.ts EMAIL_RE after trim + lowercase). Addresses are personal data: hidden prompt, never printed, never on a command line.
+    load_secrets
+    has_secret staging-purchase-allowlist || { echo "STOP: staging-purchase-allowlist does not exist yet: run $0 stripe-secrets first" >&2; exit 1; }
+    [[ -t 0 ]] || { echo "STOP: run this interactively in your own terminal" >&2; exit 1; }
+    read -r -s -p "Purchase test-user addresses, comma-separated (hidden): " a; echo
+    n="$(printf '%s' "$a" | python3 -I -c 'import re,sys
+mails=[x.strip().lower() for x in sys.stdin.read().split(",") if x.strip()]
+ok=mails and len(mails)<=20 and all(re.fullmatch(r"[^\s@,]{1,64}@[^\s@,]{1,190}\.[a-z]{2,24}",x) for x in mails)
+print(len(set(mails)) if ok else 0)')" || n=0
+    [[ "$n" -gt 0 ]] || { unset a; echo "STOP: addresses malformed (comma-separated email addresses, at most 20); nothing was stored" >&2; exit 1; }
+    az deployment group create -g "$RG" -n mawica-staging-purchase-allowlist --template-file "$HERE/purchase-allowlist.json" \
+      --parameters "@"<(printf '%s' "$a" | python3 -I -c 'import json,sys
+print(json.dumps({"parameters": {"purchaseAllowlist": {"value": ",".join(dict.fromkeys(x.strip().lower() for x in sys.stdin.read().split(",") if x.strip()))}}}))') \
+      --query properties.provisioningState -o tsv
+    unset a
+    # Container Apps reads Key Vault references when a replica starts: restart the active revision so the new allowlist is used.
+    rev="$(az containerapp show -g "$RG" -n ca-mawica-stg --query properties.latestRevisionName -o tsv)"
+    az containerapp revision restart -g "$RG" -n ca-mawica-stg --revision "$rev" -o none
+    echo "stored $n address(es); restarted $rev" ;;
   jobs-what-if)
     need_tag; jobs_preconditions; jobs_params_file "$(digest_ref mawica/jobs "$TAG")"
     az deployment group what-if -g "$RG" -n mawica-staging-jobs --template-file "$HERE/jobs.json" --parameters "@"<(printf '%s' "$JOBS_PARAMS") \
@@ -237,5 +260,5 @@ print(json.dumps({"parameters": {"stripeSecretKey": {"value": k}, "stripeWebhook
   status)
     az containerapp job list -g "$RG" --query "[].{job:name, image:properties.template.containers[0].image}" -o table
     az containerapp list -g "$RG" --query "[].{app:name, image:properties.template.containers[0].image, revision:properties.latestRevisionName, url:properties.configuration.ingress.fqdn}" -o table ;;
-  *) echo "usage: $0 what-if|identities|roles|roles-resume|migrate|web|status|pepper|email-secrets|stripe-secrets|jobs-what-if|jobs|job-log [tag]" >&2; exit 2 ;;
+  *) echo "usage: $0 what-if|identities|roles|roles-resume|migrate|web|status|pepper|email-secrets|stripe-secrets|purchase-allowlist|jobs-what-if|jobs|job-log [tag]" >&2; exit 2 ;;
 esac
