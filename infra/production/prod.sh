@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+# Mawica PRODUCTION (free-only soft launch). Every mode that changes Azure is run by the OWNER, after explicit approval, in their own terminal.
+# Nothing here touches staging, DNS or Stripe. Production secrets are NEW (generated here or typed at hidden prompts), never copied from staging.
+#
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh preflight             read-only: subscription is pay-as-you-go (not the Free Trial, not
+#                                                                          staging's), region SKUs, what exists already
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh what-if               preview of the foundation (main.json; placeholder secrets; no changes)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh create                CHARGEABLE: resource group + foundation (refuses once PostgreSQL exists)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh email-secret          OWNER: Resend production API key (hidden prompt) -> Key Vault
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh app-what-if <tag>     preview of the workload (app.json) for images tagged <tag>
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh roles <tag>           ONCE: new database role passwords -> Key Vault; jobs; run the role job
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh migrate <tag>         run `prisma migrate deploy` (migration job inside the VNet)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh web <tag>             create/update the web app (owner-only ingress until LAUNCH=yes)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh status                app revision, URL, ingress rule count, custom domain
+#
+# Settings for app-what-if / web (environment variables; carried forward from the live app when unset):
+#   SITE_URL=https://www.mawica.com (only once the domain is bound)   EMAIL_FROM_AUTH=<sender@mail.mawica.com>   EMAIL_DELIVERY=0|1
+#   OWNER_CIDR=<a.b.c.d/32> (pre-launch access; never committed)   LAUNCH=yes (remove the IP restriction: public)   ALERTS=yes (prompt for
+#   the alert address and create the health/error alerts)   CUSTOM_DOMAIN / CUSTOM_DOMAIN_CERT_ID (bind www after `az containerapp hostname`).
+set -euo pipefail
+
+STAGING_SUBSCRIPTION="d5b6244c-44ac-49fb-9e93-a628acfea802"
+TENANT="82fd894e-62c7-4fc9-9773-4dc2ae8b2ee8"
+RG="rg-mawica-prod-aue"; LOCATION="australiaeast"; APP="ca-mawica-prd"; ENVN="cae-mawica-prd"
+HERE="$(cd "$(dirname "$0")" && pwd)"; STG="$HERE/../staging"
+export AZURE_CONFIG_DIR="${AZURE_CONFIG_DIR:-$HOME/.azure-mawica}" AZURE_CORE_ONLY_SHOW_ERRORS=true
+MODE="${1:-status}"; TAG="${2:-}"
+
+# ---------------------------------------------------------------- guards (every mode)
+[[ -n "${PROD_SUBSCRIPTION:-}" ]] || { echo "STOP: set PROD_SUBSCRIPTION to the production (pay-as-you-go) subscription id" >&2; exit 1; }
+[[ "$PROD_SUBSCRIPTION" != "$STAGING_SUBSCRIPTION" ]] || { echo "STOP: that is the staging Free Trial subscription; production needs its own pay-as-you-go subscription" >&2; exit 1; }
+az account set --subscription "$PROD_SUBSCRIPTION" >/dev/null
+read -r sub ten < <(az account show --query "[id, tenantId]" -o tsv | paste -sd' ' -)
+[[ "$sub" == "$PROD_SUBSCRIPTION" && "$ten" == "$TENANT" ]] || { echo "STOP: not the Mawica tenant / production subscription" >&2; exit 1; }
+quota="$(az rest --method get --url "https://management.azure.com/subscriptions/$sub?api-version=2022-12-01" --query subscriptionPolicies.quotaId -o tsv)"
+case "$quota" in FreeTrial*|*Trial*) echo "STOP: subscription offer is $quota; a trial is disabled when its credit ends (not for production)" >&2; exit 1 ;; esac
+
+need_tag() { [[ -n "$TAG" ]] || { echo "usage: $0 $MODE <image tag>" >&2; exit 2; }; }
+rg_exists() { [[ "$(az group exists -n "$RG")" == true ]]; }
+pg_exists() { rg_exists && [[ -n "$(az postgres flexible-server list -g "$RG" --query '[].name' -o tsv 2>/dev/null || true)" ]]; }
+acr() { az acr list -g "$RG" --query "[0].name" -o tsv; }
+kv() { az keyvault list -g "$RG" --query "[0].name" -o tsv; }
+digest_ref() { local a d; a="$(acr)"; d="$(az acr repository show -n "$a" --image "$1:$2" --query digest -o tsv)"
+  [[ "$d" == sha256:* ]] || { echo "STOP: $1:$2 not found in $a" >&2; exit 1; }; echo "$a.azurecr.io/$1@$d"; }
+ask_email() { # personal data: prompted, never on a command line, in files or in history
+  [[ -t 0 ]] || { echo "STOP: run interactively (an alert address is asked for)" >&2; exit 1; }
+  read -r -p "$1: " ALERT_EMAIL
+  [[ "$ALERT_EMAIL" =~ ^[^[:space:]@\<\>,\;]+@[^[:space:]@\<\>,\;]+\.[A-Za-z]{2,}$ ]] || { echo "STOP: not an email address" >&2; exit 1; }
+}
+foundation_params() { # NEW secrets, generated here, piped to ARM (never on disk or argv); placeholder values for what-if only
+  local pw ba pe rl
+  if [[ "${1:-}" == placeholder ]]; then pw="Mw0000000000000000000000000000000Zq9"; ba="$(printf '0%.0s' {1..64})"; pe="$ba"; rl="$(printf '0%.0s' {1..48})"
+  else pw="Mw$(openssl rand -hex 16)Zq9"; ba="$(openssl rand -hex 32)"; pe="$(openssl rand -hex 32)"; rl="$(openssl rand -hex 24)"; fi
+  printf '%s\n%s\n%s\n%s\n%s\n' "$pw" "$ba" "$pe" "$rl" "$ALERT_EMAIL" | python3 -I -c 'import json,sys
+pw,ba,pe,rl,mail=sys.stdin.read().split("\n")[:5]
+print(json.dumps({"parameters":{"pgAdminPassword":{"value":pw},"betterAuthSecret":{"value":ba},"welcomePepper":{"value":pe},"rateLimitSalt":{"value":rl},"alertEmail":{"value":mail}}}))'
+}
+secrets_json() { local v; v="$(kv)"; az keyvault secret list --vault-name "$v" --query "[].name" -o json 2>/dev/null || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
+app_params() { # $1 = rotate (yes/no). Carries the live custom domain and ingress forward unless explicitly changed.
+  local live cidrs dom cert rot=() web mig pgi
+  web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
+  pgi="$(digest_ref mirror/postgres 17)"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions}" -o json 2>/dev/null || echo '{}')"
+  dom="${CUSTOM_DOMAIN:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("d") or "")')}"
+  cert="${CUSTOM_DOMAIN_CERT_ID:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("c") or "")')}"
+  if [[ "${LAUNCH:-}" == yes ]]; then cidrs='[]'
+  elif [[ -n "${OWNER_CIDR:-}" ]]; then
+    [[ "$OWNER_CIDR" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/(32|31|30|29|28)$ ]] || { echo "STOP: OWNER_CIDR must be a.b.c.d/32 (narrow)" >&2; exit 1; }
+    cidrs="$(python3 -I -c 'import json,sys; print(json.dumps([{"name":"owner","cidr":sys.argv[1]}]))' "$OWNER_CIDR")"
+  else
+    cidrs="$(printf '%s' "$live" | python3 -I -c 'import json,sys; r=json.load(sys.stdin).get("r") or []; print(json.dumps([{"name":x["name"],"cidr":x["ipAddressRange"]} for x in r]))')"
+    [[ "$cidrs" != '[]' ]] || { echo "STOP: no ingress restriction would apply (set OWNER_CIDR before launch, or LAUNCH=yes to go public)" >&2; exit 1; }
+  fi
+  [[ "$1" == yes ]] && rot=(--parameters "@"<(printf '{"parameters":{"appDbPassword":{"value":"Ma%sQ7x"},"migrateDbPassword":{"value":"Mm%sR4y"}}}' "$(openssl rand -hex 20)" "$(openssl rand -hex 20)"))
+  APP_ARGS=(--template-file "$HERE/app.json" --parameters webImage="$web" migrateImage="$mig" rolesImage="$pgi"
+    rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
+    siteUrl="${SITE_URL:-}" emailFromAuth="${EMAIL_FROM_AUTH:-}" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}"
+    customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$(secrets_json)" ingressAllowCidrs="$cidrs"
+    alertEmail="${ALERT_EMAIL:-}" ${rot[@]+"${rot[@]}"})
+}
+
+case "$MODE" in
+  preflight)
+    echo "subscription offer: $quota (ok)"
+    echo "resource group $RG exists: $(az group exists -n "$RG")"
+    az postgres flexible-server list-skus -l "$LOCATION" --query "[0].supportedServerEditions[?name=='Burstable'].supportedServerSkus[?name=='Standard_B1ms'].name | [0]" -o tsv | sed 's/^/PostgreSQL B1ms available in australiaeast: /'
+    for p in Microsoft.App Microsoft.DBforPostgreSQL Microsoft.KeyVault Microsoft.OperationalInsights Microsoft.Insights Microsoft.ContainerRegistry Microsoft.Network Microsoft.ManagedIdentity; do
+      printf '%-32s %s\n' "$p" "$(az provider show -n "$p" --query registrationState -o tsv)"; done ;;
+  what-if)
+    ALERT_EMAIL="owner@example.invalid"
+    az deployment group what-if -g "$RG" -n mawica-production --template-file "$HERE/main.json" --parameters "@"<(foundation_params placeholder) \
+      pgZone="${PG_ZONE:-}" --no-pretty-print -o json 2>/dev/null | python3 -I "$STG/whatif-summary.py" \
+      || echo "(resource group $RG does not exist yet: what-if needs it; run 'create' only after approval, or create the empty group first)" ;;
+  create)
+    pg_exists && { echo "STOP: PostgreSQL already exists in $RG; re-running would rotate secrets (the welcome pepper must never rotate)" >&2; exit 1; }
+    [[ "${APPROVED:-}" == yes ]] || { echo "STOP: chargeable. Re-run with APPROVED=yes once the owner has approved the production cost" >&2; exit 1; }
+    ask_email "Budget alert email address"
+    az group create -n "$RG" -l "$LOCATION" --tags app=mawica env=production -o none
+    az deployment group create -g "$RG" -n mawica-production --template-file "$HERE/main.json" --parameters "@"<(foundation_params) \
+      pgZone="${PG_ZONE:-}" --query "properties.{state:provisioningState, outputs:outputs}" -o json
+    unset ALERT_EMAIL ;;
+  email-secret)
+    v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG (create first)" >&2; exit 1; }
+    if secrets_json | grep -q '"resend-api-key"' && [[ "${ROTATE_EMAIL:-}" != yes ]]; then echo "STOP: resend-api-key exists (ROTATE_EMAIL=yes to replace)" >&2; exit 1; fi
+    [[ -t 0 ]] || { echo "STOP: run interactively" >&2; exit 1; }
+    read -r -s -p "Resend PRODUCTION API key (hidden): " k; echo
+    printf '%s' "$k" | python3 -I -c 'import re,sys; sys.exit(0 if re.fullmatch(r"re_[A-Za-z0-9_-]{16,}", sys.stdin.read()) else 1)' || { unset k; echo "STOP: not a Resend key; nothing stored" >&2; exit 1; }
+    az deployment group create -g "$RG" -n mawica-production-email --template-file "$HERE/email-secret.json" \
+      --parameters "@"<(printf '%s' "$k" | python3 -I -c 'import json,sys; print(json.dumps({"parameters":{"resendApiKey":{"value":sys.stdin.read()}}}))') \
+      --query properties.provisioningState -o tsv
+    unset k ;;
+  app-what-if)
+    need_tag; [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params no
+    az deployment group what-if -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=true --no-pretty-print -o json | python3 -I "$STG/whatif-summary.py" ;;
+  roles)
+    need_tag
+    if secrets_json | grep -q '"pg-app-password"' && [[ "${ROTATE:-}" != yes ]]; then echo "STOP: database role secrets exist; re-running would rotate them" >&2; exit 1; fi
+    a="$(acr)"; az acr repository show -n "$a" --image mirror/postgres:17 -o none 2>/dev/null || az acr import -n "$a" --source docker.io/library/postgres:17 --image mirror/postgres:17 -o none
+    # 1) new passwords + grants (the jobs may fail to resolve Key Vault references until the new grants are effective);
+    # 2) retry WITHOUT new passwords until the jobs deploy (up to ~10 minutes), so Key Vault stays the single source of truth.
+    app_params yes
+    az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=false -o none 2>/dev/null && ok=1 || ok=0
+    echo "role passwords and grants written (values never shown)"
+    app_params no
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      [[ "$ok" == 1 ]] && break
+      sleep 60; az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=false -o none 2>/dev/null && ok=1 && echo "jobs deployed (retry $i)"
+    done
+    [[ "$ok" == 1 ]] || { echo "STOP: jobs still not deployable; re-run '$0 roles $TAG' with ROTATE=yes only after investigating" >&2; exit 1; }
+    ex="$(az containerapp job start -g "$RG" -n caj-mawica-prd-dbroles --query name -o tsv)"; echo "role job started: $ex (check: az containerapp job execution show)" ;;
+  migrate)
+    need_tag; img="$(digest_ref mawica/migrate "$TAG")"
+    az containerapp job update -g "$RG" -n caj-mawica-prd-migrate --image "$img" -o none
+    ex="$(az containerapp job start -g "$RG" -n caj-mawica-prd-migrate --query name -o tsv)"
+    for _ in $(seq 1 60); do st="$(az containerapp job execution show -g "$RG" -n caj-mawica-prd-migrate --job-execution-name "$ex" --query properties.status -o tsv)"; [[ "$st" == Succeeded || "$st" == Failed ]] && break; sleep 10; done
+    echo "migration: ${st:-unknown}"; [[ "$st" == Succeeded ]] ;;
+  web)
+    need_tag; [[ "${APPROVED:-}" == yes ]] || { echo "STOP: re-run with APPROVED=yes once the owner has approved this production deployment" >&2; exit 1; }
+    [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params no
+    az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=true --query "properties.{state:provisioningState, outputs:outputs}" -o json
+    unset ALERT_EMAIL ;;
+  status)
+    az containerapp show -g "$RG" -n "$APP" --query "{revision:properties.latestRevisionName, url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`), domain:properties.configuration.ingress.customDomains[0].name}" -o table ;;
+  *) echo "usage: $0 preflight|what-if|create|email-secret|app-what-if|roles|migrate|web|status [tag]" >&2; exit 2 ;;
+esac
