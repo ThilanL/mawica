@@ -133,6 +133,17 @@ Built from a clean `git archive HEAD` (no `.env.local`, no untracked folders) wi
 - The workflow builds only with `PROD_URL=https://www.mawica.com` and smoke-tests `PROD_SMOKE_TEST_URL`, falling back to `PROD_URL`. Production hosts only.
 - `prod.sh` carries the runtime site URL forward from the live app, accepting only the Azure default host or www, so a later run can't revert a launched site.
 
+**Later the same day (verified):**
+- Administrator bypass on `production` is now **off**.
+- The Resend key is in Key Vault as `resend-api-key` (name only; deployment `mawica-production-email` Succeeded). Five secret names in total.
+- PR #35 merged as `ce9f4ca7c0bd`.
+- First `deploy-production` run in **build-only** mode (run 47716422150) succeeded. Build, bundle guard and push passed; migrations, app update and smoke tests were skipped by design.
+- The registry holds only `mawica/web` and `mawica/migrate`, both tagged `ce9f4ca7c0bd`:
+  - web index `sha256:48acd714f10d…`;
+  - migrate `sha256:33b992ed6769…`.
+- `prod.sh` digest lookup (`az acr repository show --image`) resolves both, so `roles`, `migrate` and `web` can deploy by digest.
+- Next gate: `prod.sh roles ce9f4ca7c0bd`, the first production database change. It also imports `postgres:17` into the production registry as `mirror/postgres:17`.
+
 ## 2. Outstanding launch blockers (free-only)
 
 | # | Blocker | Owner | Effort |
