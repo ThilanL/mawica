@@ -13,6 +13,11 @@ name: deploy-production
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "build-only: build, guard and push the images to the production registry (first-time setup: prod.sh roles/web need them). deploy: also migrate (optional), update the app and smoke-test."
+        type: choice
+        options: [build-only, deploy]
+        default: build-only
       run_migrations:
         description: "run prisma migrate deploy (migration job inside the VNet) before updating the app (expand-only migrations)"
         type: boolean
@@ -91,7 +96,7 @@ jobs:
         if: always()
         run: docker logout "$ACR_LOGIN" || true
       - name: Migrations (job inside the VNet; the database has no public endpoint)
-        if: inputs.run_migrations
+        if: inputs.mode == 'deploy' && inputs.run_migrations
         env:
           MIGRATE_IMAGE: ${{ steps.push.outputs.migrate }}
         run: |
@@ -103,6 +108,7 @@ jobs:
           done
           [ "$state" = "Succeeded" ] || { echo "Migration timed out; the app was NOT updated"; exit 1; }
       - name: Update the web app image (new revision; the previous image digest is in the job summary for rollback)
+        if: inputs.mode == 'deploy'
         env:
           WEB_IMAGE: ${{ steps.push.outputs.web }}
         run: |
@@ -110,6 +116,7 @@ jobs:
           echo "- rollback target (previous image): \`$prev\`" >> "$GITHUB_STEP_SUMMARY"
           az containerapp update -g "$RG" -n "$APP" --image "$WEB_IMAGE" -o none
       - name: Smoke tests (free-only launch invariants)
+        if: inputs.mode == 'deploy'
         run: |
           url="${{ vars.PROD_URL }}"
           if [ "${{ vars.PROD_IP_RESTRICTED }}" = "1" ]; then

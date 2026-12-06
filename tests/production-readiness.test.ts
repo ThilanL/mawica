@@ -147,3 +147,13 @@ describe("prod.sh operability (7 December 2026)", () => {
     expect(sh).toMatch(/trap '\[\[ -n "\$PREV_SUBSCRIPTION" \]\] && az account set --subscription "\$PREV_SUBSCRIPTION"/);
   });
 });
+
+describe("deploy-production.yml build-only mode (first-time setup)", () => {
+  const wf = readFileSync(resolve(process.cwd(), ".github/workflows/deploy-production.yml"), "utf8");
+  it("defaults to build-only; migrations, the app update and smoke tests run only in deploy mode", () => {
+    expect(wf).toMatch(/mode:\n\s+description: "build-only:[^"]*"\n\s+type: choice\n\s+options: \[build-only, deploy\]\n\s+default: build-only/);
+    expect(wf).toContain("if: inputs.mode == 'deploy' && inputs.run_migrations");
+    expect(wf.match(/if: inputs\.mode == 'deploy'\n/g)?.length).toBe(2);
+    expect(wf).not.toMatch(/^\s+push:/m); // still manual only
+  });
+});
