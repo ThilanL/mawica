@@ -29,6 +29,9 @@ MODE="${1:-status}"; TAG="${2:-}"
 # ---------------------------------------------------------------- guards (every mode)
 [[ -n "${PROD_SUBSCRIPTION:-}" ]] || { echo "STOP: set PROD_SUBSCRIPTION to the production (pay-as-you-go) subscription id" >&2; exit 1; }
 [[ "$PROD_SUBSCRIPTION" != "$STAGING_SUBSCRIPTION" ]] || { echo "STOP: that is the staging Free Trial subscription; production needs its own pay-as-you-go subscription" >&2; exit 1; }
+# `az account set` changes the CLI default for every later command (staging's app.sh relies on it): restore it however this script exits.
+PREV_SUBSCRIPTION="$(az account show --query id -o tsv 2>/dev/null || true)"
+trap '[[ -n "$PREV_SUBSCRIPTION" ]] && az account set --subscription "$PREV_SUBSCRIPTION" >/dev/null 2>&1' EXIT
 az account set --subscription "$PROD_SUBSCRIPTION" >/dev/null
 read -r sub ten < <(az account show --query "[id, tenantId]" -o tsv | paste -sd' ' -)
 [[ "$sub" == "$PROD_SUBSCRIPTION" && "$ten" == "$TENANT" ]] || { echo "STOP: not the Mawica tenant / production subscription" >&2; exit 1; }
@@ -55,7 +58,11 @@ foundation_params() { # NEW secrets, generated here, piped to ARM (never on disk
 pw,ba,pe,rl,mail=sys.stdin.read().split("\n")[:5]
 print(json.dumps({"parameters":{"pgAdminPassword":{"value":pw},"betterAuthSecret":{"value":ba},"welcomePepper":{"value":pe},"rateLimitSalt":{"value":rl},"alertEmail":{"value":mail}}}))'
 }
-secrets_json() { local v; v="$(kv)"; az keyvault secret list --vault-name "$v" --query "[].name" -o json 2>/dev/null || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
+# Secret NAMES through the management API (complete, paged, fail-closed: staging's kv_secrets.py). The owner has no Key Vault data-plane
+# role (RBAC vault), so the data-plane secret listing is forbidden; values are never read either way.
+secrets_json() { local v; v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG" >&2; exit 1; }
+  python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$v/secrets?api-version=2023-07-01" \
+    || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
 app_params() { # $1 = rotate (yes/no). Carries the live custom domain and ingress forward unless explicitly changed.
   local live cidrs dom cert rot=() web mig pgi
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
@@ -83,7 +90,9 @@ case "$MODE" in
   preflight)
     echo "subscription offer: $quota (ok)"
     echo "resource group $RG exists: $(az group exists -n "$RG")"
-    az postgres flexible-server list-skus -l "$LOCATION" --query "[0].supportedServerEditions[?name=='Burstable'].supportedServerSkus[?name=='Standard_B1ms'].name | [0]" -o tsv | sed 's/^/PostgreSQL B1ms available in australiaeast: /'
+    az postgres flexible-server list-skus -l "$LOCATION" -o json 2>/dev/null | python3 -I -c 'import json,sys
+d=json.load(sys.stdin); ok=any(s["name"]=="Standard_B1ms" for c in d for e in (c.get("supportedServerEditions") or []) if e["name"]=="Burstable" for s in e.get("supportedServerSkus",[]))
+print("PostgreSQL B1ms available in australiaeast:", "yes" if ok else "NO")'
     for p in Microsoft.App Microsoft.DBforPostgreSQL Microsoft.KeyVault Microsoft.OperationalInsights Microsoft.Insights Microsoft.ContainerRegistry Microsoft.Network Microsoft.ManagedIdentity; do
       printf '%-32s %s\n' "$p" "$(az provider show -n "$p" --query registrationState -o tsv)"; done ;;
   what-if)

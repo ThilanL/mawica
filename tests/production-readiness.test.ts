@@ -136,3 +136,14 @@ describe("production budget (owner decision 7 December 2026)", () => {
     expect(Object.values(n).map((x) => `${x.thresholdType}:${x.threshold}`).sort()).toEqual(["Actual:100", "Actual:75", "Forecasted:100"]);
   });
 });
+
+describe("prod.sh operability (7 December 2026)", () => {
+  const sh = readFileSync(resolve(process.cwd(), "infra/production/prod.sh"), "utf8");
+  it("lists Key Vault secret names through the management API (fail-closed helper), never the data plane", () => {
+    expect(sh).toContain('python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/');
+    expect(sh).not.toContain("az keyvault secret list");
+  });
+  it("restores the caller's default subscription on exit", () => {
+    expect(sh).toMatch(/trap '\[\[ -n "\$PREV_SUBSCRIPTION" \]\] && az account set --subscription "\$PREV_SUBSCRIPTION"/);
+  });
+});
