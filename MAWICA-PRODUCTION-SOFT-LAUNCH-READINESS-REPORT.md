@@ -78,12 +78,43 @@ Built from a clean `git archive HEAD` (no `.env.local`, no untracked folders) wi
 
 ---
 
+### Update, 7 December 2026: production foundation provisioned and verified (owner-approved; no app deployed)
+
+**B0 done.** `mawica-production` is pay-as-you-go (`PayAsYouGo_2014-09-01`), in the Mawica tenant, with a different ID from staging. Staging is now pay-as-you-go too.
+
+**Foundation (`prod.sh create`):** 19 resources in `rg-mawica-prod-aue`, matching the what-if (create only). Verified read-only:
+
+| Area | Result |
+|---|---|
+| PostgreSQL `psql-mawica-prd-kg2gr` | v17, B1ms, 32 GB autogrow, backups 35 days, public access **Disabled** (VNet-delegated subnet), `require_secure_transport` on, HA off |
+| Key Vault `kv-mawica-prd-kg2gr` | RBAC, purge protection, 90-day soft delete; 4 new secrets (`better-auth-secret`, `database-url`, `rate-limit-salt`, `welcome-pepper`), names only checked |
+| Registry `acrmawicaprdkg2gr` | Basic, admin user off, anonymous pull off |
+| Logs | `log-mawica-prd` 30 days, 1 GB/day cap; `appi-mawica-prd` workspace-based |
+| Container Apps environment `cae-mawica-prd` | VNet-integrated, Consumption profile, logs to Log Analytics |
+| Budget `budget-mawica-prd` | AUD 150/month from 1 Dec 2026; alerts at 75% actual, 100% actual and 100% forecast, to the Owner role and the owner's alert address |
+| OIDC `id-mawica-prd-github` | Issuer `token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`, subjects `repo:ThilanL/mawica:environment:production` and the immutable-id form. Only role so far: AcrPush on the production registry (web-app and migration-job roles come with `app.json`) |
+| Isolation | Production identities have no assignments in staging. The 6 staging identities have none in production. Production VNet `10.50.0.0/16` has no peerings |
+
+**GitHub:**
+- The `production` environment has required reviewer ThilanL (self-review allowed) and deployments from branch `main` only. No environment secrets.
+- The repository variables `PROD_AZURE_CLIENT_ID`, `PROD_AZURE_SUBSCRIPTION_ID`, `PROD_ACR_LOGIN` and `AZURE_TENANT_ID` match Azure.
+- **Open:** administrator bypass is still allowed (`can_admins_bypass: true`).
+- **Open:** `PROD_URL` is `https://www.mawica.com`, but the domain still points to a third-party host, so the first runs would build for, and smoke-test, the wrong site. Set it to `https://ca-mawica-prd.orangeforest-78f987e0.australiaeast.azurecontainerapps.io` and `PROD_IP_RESTRICTED=1` until step 7.
+
+**Fixes found while verifying:**
+- `prod.sh` listed secret names through the Key Vault data plane, which the owner can't access. It now uses staging's paged, fail-closed management-API inventory.
+- `prod.sh` now restores the caller's default subscription on exit. `create` had left the CLI on production.
+- The PostgreSQL SKU preflight line now reports correctly.
+- `deploy-production` has a **build-only** mode, which is the default. First-time setup needs images in the registry before the app exists.
+
+**Email:** `mail.mawica.com` is already a verified Resend sending domain (DKIM, SPF and DMARC present). Production needs only a **separate** Resend API key (sending access, domain `mail.mawica.com`), stored with `prod.sh email-secret`; no DNS change. `mawica.com` has no MX, so `hello@mawica.com` (B4) needs a mailbox and an MX change (owner, DNS approval).
+
 ## 2. Outstanding launch blockers (free-only)
 
 | # | Blocker | Owner | Effort |
 |---|---|---|---|
-| B0 | **Azure subscription is a Free Trial.** Trials are disabled when the credit ends. Production needs a pay-as-you-go subscription. | Owner | 1 h |
-| B1 | **No production environment** (definitions now prepared; nothing provisioned). Needs a resource group, VNet, PostgreSQL, Key Vault, identities, Container Apps environment and app, migration job, Log Analytics, budget, and a `deploy-production` workflow with an environment approval gate. | Claude prepares; owner approves cost | 1–2 days |
+| B0 | ~~Azure subscription is a Free Trial.~~ **Done 7 December**: pay-as-you-go `mawica-production`. | Owner | done |
+| B1 | **Foundation provisioned 7 December**; remaining: images, database roles, migrations, web app (steps 4–6). Was: no production environment (definitions now prepared; nothing provisioned). Needs a resource group, VNet, PostgreSQL, Key Vault, identities, Container Apps environment and app, migration job, Log Analytics, budget, and a `deploy-production` workflow with an environment approval gate. | Claude prepares; owner approves cost | 1–2 days |
 | B2 | **Domain not bound.** www must point at the production app with a managed certificate. The apex must redirect to www. | Owner (GoDaddy), Claude prepares | 0.5 day + DNS propagation |
 | B3 | **Legal pages show placeholders:** legal entity, ABN, address, contact email, governing law, minimum age, data region and retention, liability. The privacy page also contradicts itself ("no accounts" vs accounts) and doesn't mention photo uploads. | Owner content (legal review advised) | Owner-dependent |
 | B4 | **The contact address can't receive email** (no MX on mawica.com). Needed for privacy requests, abuse and support. | Owner (mail hosting) | 1 h |
