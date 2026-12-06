@@ -126,3 +126,13 @@ describe("security headers and error reporting (B5, B6)", () => {
     expect(describeServerError("boom", { method: "POST" }, { routePath: "/api/cards", routeType: "route" })).toMatchObject({ name: "string", message: "boom", digest: undefined });
   });
 });
+
+describe("production budget (owner decision 7 December 2026)", () => {
+  it("is AUD 150 a month with an actual-spend alert at 75%, plus 100% actual and forecast", () => {
+    const tpl = JSON.parse(readFileSync(resolve(process.cwd(), "infra/production/main.json"), "utf8"));
+    expect(tpl.parameters.budgetAmountAud.defaultValue).toBe(150);
+    const b = tpl.resources.find((r: { type: string }) => r.type === "Microsoft.Consumption/budgets");
+    const n = b.properties.notifications as Record<string, { threshold: number; thresholdType: string }>;
+    expect(Object.values(n).map((x) => `${x.thresholdType}:${x.threshold}`).sort()).toEqual(["Actual:100", "Actual:75", "Forecasted:100"]);
+  });
+});

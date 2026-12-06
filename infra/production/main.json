@@ -401,10 +401,10 @@
           "startDate": "[parameters('budgetStartDate')]"
         },
         "notifications": {
-          "actual80": {
+          "actual75": {
             "enabled": true,
             "operator": "GreaterThanOrEqualTo",
-            "threshold": 80,
+            "threshold": 75,
             "contactRoles": [
               "Owner"
             ],

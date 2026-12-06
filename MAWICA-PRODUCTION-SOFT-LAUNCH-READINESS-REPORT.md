@@ -124,7 +124,7 @@ These are estimates. Confirm with the Azure pricing calculator before approval. 
 | Application Insights availability test | `/api/health`, 2 locations, every 15 min | ~10 |
 | VNet + private DNS zone | DB private access | 1–2 |
 | Managed certificate (www) | Container Apps managed cert | 0 |
-| Budget + cost alerts | Consumption budget, alert at 80% | 0 |
+| Budget + cost alerts | Consumption budget AUD 150, alerts at 75% and 100% (actual) and 100% (forecast) | 0 |
 | **Total without CDN** | | **≈ 85–140** |
 | Optional Azure Front Door Standard (N1) | CDN + WAF-ready | +55 base + traffic |
 | **Total with Front Door** | | **≈ 140–205** |
