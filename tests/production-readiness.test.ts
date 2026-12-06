@@ -157,3 +157,26 @@ describe("deploy-production.yml build-only mode (first-time setup)", () => {
     expect(wf).not.toMatch(/^\s+push:/m); // still manual only
   });
 });
+
+describe("permanent PROD_URL vs PROD_SMOKE_TEST_URL; one build kept through domain activation (8 December 2026)", () => {
+  const wf = readFileSync(resolve(process.cwd(), ".github/workflows/deploy-production.yml"), "utf8");
+  const sh = readFileSync(resolve(process.cwd(), "infra/production/prod.sh"), "utf8");
+  it("builds with the permanent origin only, and smoke-tests PROD_SMOKE_TEST_URL (falling back to PROD_URL), production hosts only", () => {
+    expect(wf).toContain('[ "$site" = "https://www.mawica.com" ] ||');
+    expect(wf).toContain('--build-arg NEXT_PUBLIC_SITE_URL="$site"');
+    expect(wf).toContain('url="${{ vars.PROD_SMOKE_TEST_URL || vars.PROD_URL }}"');
+    expect(wf).toContain("https://www.mawica.com|https://ca-mawica-prd.*.australiaeast.azurecontainerapps.io) ;;");
+  });
+  it("only SEO code reads the build-time site URL; every runtime URL (auth, CSRF, share link, QR) comes from the parsed environment", () => {
+    const git = (...a: string[]) => spawnSync("git", a, { encoding: "utf8" }).stdout.trim().split("\n").sort();
+    const hits = git("grep", "-l", "process.env.NEXT_PUBLIC_SITE_URL", "--", "src");
+    expect(hits).toEqual(["src/lib/site.ts"]);
+    const users = git("grep", "-l", "@/lib/site", "--", "src");
+    expect(users).toEqual(["src/app/(card)/layout.tsx", "src/app/(site)/layout.tsx", "src/app/robots.ts", "src/app/sitemap.ts"]);
+  });
+  it("prod.sh carries the runtime site URL forward and only accepts the Azure default host or www", () => {
+    expect(sh).toContain("properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0]");
+    expect(sh).toContain('[[ -z "$site" || "$site" == https://www.mawica.com ]] ||');
+    expect(sh).toContain('siteUrl="$site" emailFromAuth');
+  });
+});
