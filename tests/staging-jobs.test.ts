@@ -169,6 +169,16 @@ describe("C-7 BILLING_JOB_STALE integrity check", () => {
     expect(await check(at(61 * MIN))).toContainEqual({ check: "BILLING_JOB_STALE", ref: "reconcile" });
   });
 
+  it("reconcile is never locked by its own failures: a finished FAILED reconcile run counts as alive; other jobs still need a success", async () => {
+    await add("reconcile", "scheduled", "SUCCEEDED", at(-6 * 60 * MIN)); // before a platform gap
+    await add("reconcile", "scheduled", "FAILED", at(-15 * MIN)); // first run after the gap (reported its own staleness)
+    await add("deletion-resume", "scheduled", "SUCCEEDED", at(-10 * MIN));
+    await add("finance-report", "scheduled", "SUCCEEDED", at(-60 * MIN));
+    expect(await check(T0)).toEqual([]);
+    await add("deletion-resume", "scheduled", "FAILED", at(-5 * MIN)); // a failed deletion-resume run is NOT proof of health
+    expect(await check(at(25 * MIN))).toContainEqual({ check: "BILLING_JOB_STALE", ref: "deletion-resume" });
+  });
+
   it("is part of the reconciliation's integrity checks", async () => {
     await add("finance-report", "scheduled", "FAILED", at(-27 * 60 * MIN));
     const problems = await db.$transaction((tx) => reconcileAll(tx, T0), { timeout: 60_000 });

@@ -1,0 +1,137 @@
+# Build and deploy Mawica PRODUCTION (free-only soft launch). Manual only: Actions -> deploy-production -> Run workflow, branch main.
+# Nothing runs until the owner approves the "production" GitHub environment (required reviewer; deployment branch: main only).
+# First-time setup (foundation, database roles, the web app, custom domain) is done once by the owner with infra/production/prod.sh.
+#
+# Azure sign-in: OpenID Connect only (no stored secrets), identity id-mawica-prd-github, federated for environment "production":
+# AcrPush on the production registry, Contributor on the web app and the migration job only, and the environment join role.
+# Images are tagged with the commit (12 characters) and deployed by digest. The web image is a PRODUCTION build: indexable (no
+# MAWICA_NOINDEX), MAWICA_DEPLOY_ENV unset at build time, so no staging sandbox path exists in it.
+# Repository VARIABLES (not secrets): PROD_AZURE_CLIENT_ID, PROD_AZURE_SUBSCRIPTION_ID, AZURE_TENANT_ID, PROD_URL (https://www.mawica.com
+# after the domain is bound; the Azure default URL before), PROD_ACR_LOGIN, PROD_IP_RESTRICTED ("1" until launch: smoke test expects 403).
+name: deploy-production
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "build-only: build, guard and push the images to the production registry (first-time setup: prod.sh roles/web need them). deploy: also migrate (optional), update the app and smoke-test."
+        type: choice
+        options: [build-only, deploy]
+        default: build-only
+      run_migrations:
+        description: "run prisma migrate deploy (migration job inside the VNet) before updating the app (expand-only migrations)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  RG: rg-mawica-prod-aue
+  APP: ca-mawica-prd
+  MIGRATE_JOB: caj-mawica-prd-migrate
+  STAGING_SUBSCRIPTION_ID: d5b6244c-44ac-49fb-9e93-a628acfea802
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production          # required reviewer: the owner; main branch only
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ACR_LOGIN: ${{ vars.PROD_ACR_LOGIN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require repository variables
+        run: |
+          for v in "${{ vars.PROD_URL }}" "${{ vars.PROD_AZURE_CLIENT_ID }}" "${{ vars.PROD_AZURE_SUBSCRIPTION_ID }}" "${{ vars.AZURE_TENANT_ID }}" "$ACR_LOGIN"; do
+            [ -n "$v" ] || { echo "Missing a production repository variable"; exit 1; }
+          done
+          case "$ACR_LOGIN" in acrmawicaprd*.azurecr.io) ;; *) echo "PROD_ACR_LOGIN is not the production registry"; exit 1 ;; esac
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.PROD_AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.PROD_AZURE_SUBSCRIPTION_ID }}
+      - name: Subscription guard (production subscription; never staging's, never a trial)
+        run: |
+          sub="$(az account show --query id -o tsv)"
+          [ "$sub" = "${{ vars.PROD_AZURE_SUBSCRIPTION_ID }}" ] && [ "$sub" != "$STAGING_SUBSCRIPTION_ID" ] || { echo "Not the production subscription"; exit 1; }
+          quota="$(az rest --method get --url "https://management.azure.com/subscriptions/$sub?api-version=2022-12-01" --query subscriptionPolicies.quotaId -o tsv)"
+          case "$quota" in *Trial*) echo "Trial subscription ($quota): refusing to deploy production"; exit 1 ;; esac
+      - name: Registry sign-in (short-lived ACR token from the Entra token; no admin user)
+        run: |
+          aad="$(az account get-access-token --query accessToken -o tsv)"; echo "::add-mask::$aad"
+          refresh="$(curl -fsS -X POST "https://$ACR_LOGIN/oauth2/exchange" --data-urlencode grant_type=access_token --data-urlencode "service=$ACR_LOGIN" \
+            --data-urlencode "tenant=${{ vars.AZURE_TENANT_ID }}" --data-urlencode "access_token=$aad" | jq -r .refresh_token)"
+          echo "::add-mask::$refresh"; [ -n "$refresh" ] && [ "$refresh" != null ] || { echo "ACR token exchange failed"; exit 1; }
+          printf '%s' "$refresh" | docker login "$ACR_LOGIN" -u 00000000-0000-0000-0000-000000000000 --password-stdin
+      - name: Build and push web and migrate images (production build; Linux x64, Node 24)
+        id: push
+        run: |
+          tag="${GITHUB_SHA::12}"
+          site="${{ vars.PROD_URL }}"; case "$site" in https://*) ;; *) echo "PROD_URL must be https"; exit 1 ;; esac
+          docker build --target runner --build-arg NEXT_PUBLIC_SITE_URL="$site" -t "$ACR_LOGIN/mawica/web:$tag" .
+          docker build --target migrate -t "$ACR_LOGIN/mawica/migrate:$tag" .
+          for img in web migrate; do
+            docker push "$ACR_LOGIN/mawica/$img:$tag"
+            ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$ACR_LOGIN/mawica/$img:$tag")"
+            case "$ref" in "$ACR_LOGIN/mawica/$img@sha256:"*) ;; *) echo "no digest for $img"; exit 1 ;; esac
+            echo "$img=$ref" >> "$GITHUB_OUTPUT"; echo "- $img: \`$ref\` (tag $tag)" >> "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Bundle guard (no sandbox or staging material in browser code)
+        run: |
+          cid="$(docker create "$ACR_LOGIN/mawica/web:${GITHUB_SHA::12}")"; docker cp "$cid:/app/.next/static" /tmp/static; docker rm "$cid" >/dev/null
+          for p in "4242 4242" "Sandbox Mode" "Test-payment guide" "staging.mawica.com" "acct_1Uenar" "pk_test" "sk_test" "rk_test" "whsec_"; do
+            if grep -rqF -- "$p" /tmp/static; then echo "browser bundle contains '$p'"; exit 1; fi
+          done
+      - name: Sign out of the registry
+        if: always()
+        run: docker logout "$ACR_LOGIN" || true
+      - name: Migrations (job inside the VNet; the database has no public endpoint)
+        if: inputs.mode == 'deploy' && inputs.run_migrations
+        env:
+          MIGRATE_IMAGE: ${{ steps.push.outputs.migrate }}
+        run: |
+          az containerapp job update -g "$RG" -n "$MIGRATE_JOB" --image "$MIGRATE_IMAGE" -o none
+          run="$(az containerapp job start -g "$RG" -n "$MIGRATE_JOB" --query name -o tsv)"
+          for _ in $(seq 1 60); do
+            state="$(az containerapp job execution show -g "$RG" -n "$MIGRATE_JOB" --job-execution-name "$run" --query properties.status -o tsv)"
+            [ "$state" = "Succeeded" ] && break; [ "$state" = "Failed" ] && { echo "Migration failed; the app was NOT updated"; exit 1; }; sleep 10
+          done
+          [ "$state" = "Succeeded" ] || { echo "Migration timed out; the app was NOT updated"; exit 1; }
+      - name: Update the web app image (new revision; the previous image digest is in the job summary for rollback)
+        if: inputs.mode == 'deploy'
+        env:
+          WEB_IMAGE: ${{ steps.push.outputs.web }}
+        run: |
+          prev="$(az containerapp show -g "$RG" -n "$APP" --query 'properties.template.containers[0].image' -o tsv)"
+          echo "- rollback target (previous image): \`$prev\`" >> "$GITHUB_STEP_SUMMARY"
+          az containerapp update -g "$RG" -n "$APP" --image "$WEB_IMAGE" -o none
+      - name: Smoke tests (free-only launch invariants)
+        if: inputs.mode == 'deploy'
+        run: |
+          url="${{ vars.PROD_URL }}"
+          if [ "${{ vars.PROD_IP_RESTRICTED }}" = "1" ]; then
+            code="$(curl -s -o /dev/null -w '%{http_code}' "$url/api/health" || true)"
+            [ "$code" = "403" ] || { echo "expected 403 from the runner while PROD_IP_RESTRICTED=1, got $code"; exit 1; }
+            echo "pre-launch ingress restriction active (403); content smoke tests run by the owner"; exit 0
+          fi
+          for _ in $(seq 1 30); do code="$(curl -s -o /dev/null -w '%{http_code}' "$url/api/health" || true)"; [ "$code" = "200" ] && break; sleep 10; done
+          [ "$code" = "200" ] || { echo "health check failed ($code)"; exit 1; }
+          [ "$(curl -s -o /dev/null -w '%{http_code}' "$url/")" = "200" ]
+          [ "$(curl -s -o /dev/null -w '%{http_code}' "$url/c/doesnotexist1")" = "404" ]
+          [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/api/billing/checkout/premium-pass")" = "404" ]
+          [ "$(curl -s -o /dev/null -w '%{http_code}' "$url/api/billing/subscription")" = "404" ]
+          h="$(curl -sI "$url/")"
+          echo "$h" | grep -qi "strict-transport-security: max-age=31536000"
+          echo "$h" | grep -qi "content-security-policy: default-src 'self'"
+          if echo "$h" | grep -qi "x-robots-tag: noindex"; then echo "production must be indexable"; exit 1; fi
+          curl -s "$url/robots.txt" | grep -q "^Allow: /$"

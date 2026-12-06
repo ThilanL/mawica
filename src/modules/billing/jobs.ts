@@ -133,10 +133,15 @@ type Tx = Prisma.TransactionClient;
  * Integrity check BILLING_JOB_STALE (read-only). Applies only to jobs that have run on a schedule at least once, so local and test
  * databases (manual runs or none) never report it. A job is stale when its last successful scheduled run is older than its
  * staleAfterMs, or when a run has stopped heartbeating for more than twice its lease without being closed.
+ * Reconcile is the job that runs this check, so for reconcile a FINISHED run (SUCCEEDED or FAILED) proves it is alive: counting only
+ * successes made it self-locking (7 December 2026: after a 6-hour platform gap, every run reported "reconcile is stale", failed, and so
+ * stayed stale forever). Its failures are already reported by the job-failed alert, and a reconcile that stops running by the
+ * reconcile-missed alert.
  */
 export async function staleJobProblems(tx: Tx, now: Date): Promise<{ check: "BILLING_JOB_STALE"; ref: string }[]> {
   const rows = await tx.$queryRaw<{ job: string; first: Date; lastOk: Date | null; stuck: bigint }[]>`
-    SELECT job, MIN("startedAt") AS first, MAX("startedAt") FILTER (WHERE status = 'SUCCEEDED') AS "lastOk",
+    SELECT job, MIN("startedAt") AS first,
+           MAX("startedAt") FILTER (WHERE status = 'SUCCEEDED' OR (job = 'reconcile' AND status = 'FAILED')) AS "lastOk",
            COUNT(*) FILTER (WHERE status = 'RUNNING' AND "heartbeatAt" < ${new Date(now.getTime() - 2 * 5 * 60_000)}) AS stuck
       FROM "BillingJobRun" WHERE "trigger" = 'scheduled' GROUP BY job`;
   const out: { check: "BILLING_JOB_STALE"; ref: string }[] = [];
