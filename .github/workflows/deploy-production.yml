@@ -6,8 +6,13 @@
 # AcrPush on the production registry, Contributor on the web app and the migration job only, and the environment join role.
 # Images are tagged with the commit (12 characters) and deployed by digest. The web image is a PRODUCTION build: indexable (no
 # MAWICA_NOINDEX), MAWICA_DEPLOY_ENV unset at build time, so no staging sandbox path exists in it.
-# Repository VARIABLES (not secrets): PROD_AZURE_CLIENT_ID, PROD_AZURE_SUBSCRIPTION_ID, AZURE_TENANT_ID, PROD_URL (https://www.mawica.com
-# after the domain is bound; the Azure default URL before), PROD_ACR_LOGIN, PROD_IP_RESTRICTED ("1" until launch: smoke test expects 403).
+# Repository VARIABLES (not secrets): PROD_AZURE_CLIENT_ID, PROD_AZURE_SUBSCRIPTION_ID, AZURE_TENANT_ID, PROD_ACR_LOGIN,
+#   PROD_URL            the PERMANENT public origin, https://www.mawica.com. Built into the image (canonical URLs, Open Graph, sitemap,
+#                       robots: src/lib/site.ts), so the same image is kept when the custom domain is activated (no rebuild).
+#   PROD_SMOKE_TEST_URL where the smoke tests reach the app: the Azure default host (https://ca-mawica-prd.<env domain>) until the
+#                       domain is bound; optional afterwards (falls back to PROD_URL).
+#   PROD_IP_RESTRICTED  "1" until launch: the smoke test then expects 403 from the runner.
+# Runtime URLs (auth base URL, cookies, CSRF origins, share links, QR codes) come from the app's environment (prod.sh SITE_URL), not the build.
 name: deploy-production
 
 on:
@@ -77,7 +82,7 @@ jobs:
         id: push
         run: |
           tag="${GITHUB_SHA::12}"
-          site="${{ vars.PROD_URL }}"; case "$site" in https://*) ;; *) echo "PROD_URL must be https"; exit 1 ;; esac
+          site="${{ vars.PROD_URL }}"; [ "$site" = "https://www.mawica.com" ] || { echo "PROD_URL must be the permanent origin https://www.mawica.com"; exit 1; }
           docker build --target runner --build-arg NEXT_PUBLIC_SITE_URL="$site" -t "$ACR_LOGIN/mawica/web:$tag" .
           docker build --target migrate -t "$ACR_LOGIN/mawica/migrate:$tag" .
           for img in web migrate; do
@@ -118,7 +123,8 @@ jobs:
       - name: Smoke tests (free-only launch invariants)
         if: inputs.mode == 'deploy'
         run: |
-          url="${{ vars.PROD_URL }}"
+          url="${{ vars.PROD_SMOKE_TEST_URL || vars.PROD_URL }}"
+          case "$url" in https://www.mawica.com|https://ca-mawica-prd.*.australiaeast.azurecontainerapps.io) ;; *) echo "smoke-test URL is not production"; exit 1 ;; esac
           if [ "${{ vars.PROD_IP_RESTRICTED }}" = "1" ]; then
             code="$(curl -s -o /dev/null -w '%{http_code}' "$url/api/health" || true)"
             [ "$code" = "403" ] || { echo "expected 403 from the runner while PROD_IP_RESTRICTED=1, got $code"; exit 1; }

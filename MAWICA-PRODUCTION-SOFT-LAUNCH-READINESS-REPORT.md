@@ -109,6 +109,30 @@ Built from a clean `git archive HEAD` (no `.env.local`, no untracked folders) wi
 
 **Email:** `mail.mawica.com` is already a verified Resend sending domain (DKIM, SPF and DMARC present). Production needs only a **separate** Resend API key (sending access, domain `mail.mawica.com`), stored with `prod.sh email-secret`; no DNS change. `mawica.com` has no MX, so `hello@mawica.com` (B4) needs a mailbox and an MX change (owner, DNS approval).
 
+### Update, 8 December 2026: permanent URL vs smoke-test URL; one image through domain activation
+
+**GitHub (verified):**
+- `production` environment: required reviewer ThilanL; deployments from `main` only.
+- **Administrator bypass is still allowed.**
+- `PROD_URL=https://www.mawica.com` is permanent. `PROD_SMOKE_TEST_URL` is the Azure default host of `ca-mawica-prd`, which matches the environment's domain. `PROD_IP_RESTRICTED=1`.
+
+**Resend:** the production key exists in Resend but is **not yet in Key Vault**. The secret names are still only the four created by the foundation, and no email deployment has run. Run `prod.sh email-secret`.
+
+**Build-time vs runtime URL (verified on a real build with a marker origin):**
+- The build-time origin (`PROD_URL`) appears only in `src/lib/site.ts`: canonical URLs, Open Graph, the sitemap and robots. It is in no browser chunk.
+- Everything else reads the runtime environment (`BETTER_AUTH_URL`/`NEXT_PUBLIC_SITE_URL` set by `prod.sh` `SITE_URL`):
+  - the auth base URL and cookies (host-only, Secure);
+  - CSRF and Origin checks;
+  - the published-card link that the WhatsApp share uses;
+  - QR codes and scheduled-delivery links.
+- Sign-in emails contain only a code, with no links.
+- **So one image built for `https://www.mawica.com` is kept through domain activation.** Private testing on the Azure host works for sign-in, cookies, CSRF, sharing and QR. Activation is `SITE_URL=https://www.mawica.com … prod.sh web <same tag>`, with no rebuild.
+- Expected during private testing: canonical, Open Graph and the sitemap already point to www, so link previews and SEO can only be checked after activation.
+
+**Changes:**
+- The workflow builds only with `PROD_URL=https://www.mawica.com` and smoke-tests `PROD_SMOKE_TEST_URL`, falling back to `PROD_URL`. Production hosts only.
+- `prod.sh` carries the runtime site URL forward from the live app, accepting only the Azure default host or www, so a later run can't revert a launched site.
+
 ## 2. Outstanding launch blockers (free-only)
 
 | # | Blocker | Owner | Effort |

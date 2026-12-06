@@ -67,7 +67,12 @@ app_params() { # $1 = rotate (yes/no). Carries the live custom domain and ingres
   local live cidrs dom cert rot=() web mig pgi
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
-  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions}" -o json 2>/dev/null || echo '{}')"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  # Runtime site URL (auth base URL, cookies, CSRF origins, share links, QR codes). Carried forward from the live app unless SITE_URL is
+  # set, so a later `web` run can never silently move a launched site back to the Azure default host. The Azure default host is
+  # represented by an empty value (app.json derives it). SEO URLs are fixed at build time from PROD_URL (src/lib/site.ts).
+  site="${SITE_URL:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; s=json.load(sys.stdin).get("s") or ""; print("" if s.endswith(".azurecontainerapps.io") else s)')}"
+  [[ -z "$site" || "$site" == https://www.mawica.com ]] || { echo "STOP: SITE_URL must be empty (Azure default host) or https://www.mawica.com" >&2; exit 1; }
   dom="${CUSTOM_DOMAIN:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("d") or "")')}"
   cert="${CUSTOM_DOMAIN_CERT_ID:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("c") or "")')}"
   if [[ "${LAUNCH:-}" == yes ]]; then cidrs='[]'
@@ -81,7 +86,7 @@ app_params() { # $1 = rotate (yes/no). Carries the live custom domain and ingres
   [[ "$1" == yes ]] && rot=(--parameters "@"<(printf '{"parameters":{"appDbPassword":{"value":"Ma%sQ7x"},"migrateDbPassword":{"value":"Mm%sR4y"}}}' "$(openssl rand -hex 20)" "$(openssl rand -hex 20)"))
   APP_ARGS=(--template-file "$HERE/app.json" --parameters webImage="$web" migrateImage="$mig" rolesImage="$pgi"
     rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
-    siteUrl="${SITE_URL:-}" emailFromAuth="${EMAIL_FROM_AUTH:-}" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}"
+    siteUrl="$site" emailFromAuth="${EMAIL_FROM_AUTH:-}" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$(secrets_json)" ingressAllowCidrs="$cidrs"
     alertEmail="${ALERT_EMAIL:-}" ${rot[@]+"${rot[@]}"})
 }
