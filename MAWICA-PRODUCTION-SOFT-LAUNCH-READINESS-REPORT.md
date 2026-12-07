@@ -395,12 +395,129 @@ The owner ran `prod.sh web ce9f4ca7c0bd` (01:27:54–01:28:18 UTC). The deployme
 
 **Tests:** 1203/1203; tsc and lint clean.
 
+### Milestone, 7 December 2026: private production web deployment SUCCEEDED (main `5158ba00aeba`, PR #39)
+
+The owner ran `prod.sh web` (`APPROVED=yes`, `ALERTS=yes`). Revision **`ca-mawica-prd--ulfh7cy`** started at 02:42 UTC. The checks below were read-only, using Azure and curl from the owner's allowed IP. Nothing was changed: no DNS, ingress, payment, email, migration, secret or staging change.
+
+**Phase A: infrastructure (all pass)**
+
+| # | Check | Result |
+|---|---|---|
+| A1 | Revision health and traffic | App Succeeded/Running, single revision mode. `ulfh7cy` is the latest and ready revision with **100% of traffic**. It is Healthy and Running with 1 replica, 0 restarts. Scale is 1–3. |
+| A2 | Image | `acrmawicaprdkg2gr.azurecr.io/mawica/web@sha256:48acd714f10d…`, the approved digest (tag `ce9f4ca7c0bd`), pinned by digest. |
+| A3 | Probes | Startup, readiness and liveness all target `/api/health` on 8080. `/api/health` returns `200 {"status":"ok"}` in about 0.16 s. |
+| A4 | Startup logs | System events in order: SyncingSecretFromAzureKeyVault…Succeeded, PulledImage (02:41:58), ContainerCreated/Started (02:42:00), RollingRevisionCompleted, ContainerAppReady. **No warning events.** Console shows `Next.js 16.4.5`, `Ready`, and **0 error/exception lines**. |
+| A5 | Database | `/api/health` runs `SELECT 1` through `database-app-url` (`mawica_app`) and returns 200; on failure it would return 503. Sign-in page and account gate render from the database-backed session layer. |
+| A6 | Key Vault references | 5 secret references (`database-app-url`, `better-auth-secret`, `welcome-pepper`, `rate-limit-salt`, `resend-api-key`) via `id-mawica-prd-app`. The sync event succeeded and the app started; no value was read or printed. |
+| A7 | Identity and registry | `id-mawica-prd-app` holds AcrPull on `acrmawicaprdkg2gr` (`eddc84e2…`) plus Key Vault Secrets User scoped to exactly those 5 secrets. Registry auth uses the identity only (no password). |
+| A8 | IP restriction | Exactly **1** rule: `owner`, Allow, a single `/32`. The address is not recorded here. |
+| A9 | External 403 | Configured: any address outside the single Allow rule is denied by Container Apps ingress. **This could not be tested from the allowed machine.** The owner confirms it on mobile data (checklist C0). |
+| A10 | HTTPS only | `allowInsecure: false`. `http://` returns **301** to `https://`. HSTS `max-age=31536000`. |
+| A11 | Alerts | `alert-mawica-prd-restarts` (threshold 3 in 15 min) and `alert-mawica-prd-server-errors` (10 in 15 min) are enabled, severity 2, wired to `ag-mawica-prd` (1 email receiver). App Insights auto-created its free Smart Detection rule and action group. |
+| A12 | Public availability test | **Disabled as intended.** There is no `webtests` resource and no `alert-mawica-prd-health-down`; both exist only once ingress is public. |
+| A13 | Staging | `ca-mawica-stg` is Running on revision `ca-mawica-stg--0000020`, image `…@sha256:ea0bdad20f6f…`. There were **no write operations** in the staging subscription since 6 December. The CLI default is still the staging subscription. |
+
+**Phase B: application configuration (all pass)**
+
+| # | Check | Result |
+|---|---|---|
+| B-1 | Environment | `NODE_ENV=production`, `MAWICA_DEPLOY_ENV=production`, `TRUSTED_PROXY_HOPS=1`, `DATABASE_POOL_MAX=5`, `PORT=8080`. No `MAWICA_NOINDEX`, no Stripe variable, no `ENABLE_PROXY_DEBUG`/`ADMIN_TOKEN`. |
+| B-2 | Auth email | `EMAIL_PROVIDER=resend`, `MAWICA_DISABLE_EXTERNAL_EMAIL=0`, `RESEND_API_KEY` taken from Key Vault. |
+| B-3 | Sender | `EMAIL_FROM_AUTH=no-reply@mail.mawica.com` (the verified Resend domain). |
+| B-4 | Payments | `PAYMENT_GATES` are all false (code constants) and `purchaseRuntimeAllowed` refuses in production. Live probes: `POST /api/billing/checkout/premium-pass` → 404, `GET /api/billing/subscription` → 404, `POST /api/billing/portal` → 404, `/api/billing/orders` → 404. `POST /api/stripe/webhook` → **503** ("signing secret not configured"), as designed with no Stripe configuration. One probe is far below the server-error alert threshold. |
+| B-5 | Card-delivery email | `EMAIL_DELIVERY_ENABLED=0`, so `emailDeliveryEnabled()` is false. |
+| B-6 | Sandbox content | `/`, `/sign-in`, `/create`, `/about`, `/privacy` and `/terms` contain none of: `4242 4242`, `Sandbox`, `Test-payment`, `test mode`, `staging.mawica.com`, `pk_test`, `Buy now`, `Checkout`. The CI bundle guard passed on this image. `/lab/*` and `/api/_proxy-debug` return 404. |
+| B-7 | URLs | **Built in** (canonical, `og:url`, sitemap, robots `Sitemap:`): `https://www.mawica.com`. **Runtime** (`BETTER_AUTH_URL`, `NEXT_PUBLIC_SITE_URL`, which set auth, cookies, CSRF origins, share links and QR codes): the Azure host, until the domain is activated. Robots is `Allow: /` with no `x-robots-tag: noindex`; the site is indexable once public. |
+| B-8 | Headers and cookies | HSTS (1 year), CSP `default-src 'self' …`, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy` (camera, microphone, geolocation and payment off; xr self), COOP `same-origin`. Auth cookies are `__Secure-mawica.*` (Secure, HttpOnly, SameSite=Lax, because the base URL is https). CSRF: a foreign `Origin` with a cookie → **403 INVALID_ORIGIN**; form-encoded → 415. Only `/ok`, `send-verification-otp`, `sign-in/email-otp` and `sign-out` are reachable; everything else returns 404. |
+
+**Decision: GO for owner acceptance testing.** Nothing failed and no fix or rebuild is needed.
+
+#### Owner acceptance checklist (private; run from the allowed IP unless stated)
+
+URL: `https://ca-mawica-prd.orangeforest-78f987e0.australiaeast.azurecontainerapps.io`.
+
+**Before you start:**
+- Only the allowed IP can open the app. Phones must use the **same Wi-Fi** (the same public IP); mobile data returns 403.
+- Share links and QR codes made now use the Azure host. That is expected until the domain is activated.
+- Every card you publish is real production data and spends real allowance.
+
+Tick each box, and note anything that fails along with the time (UTC is best). Do **not** reply with codes or email contents.
+
+- **C0 Access control**
+  - [ ] On mobile data (Wi-Fi off), the URL shows **403**.
+  - [ ] On the allowed Wi-Fi it loads.
+  - [ ] `http://` redirects to `https://`.
+- **C1 Homepage and navigation**
+  - [ ] The homepage loads on desktop and phone.
+  - [ ] Hero, card gallery, About, Privacy, Terms and footer links all work.
+  - [ ] No sandbox, test-payment or "Buy" content appears.
+  - [ ] Note the known copy items N3 and B7: the temporary-artwork notice and the Plus/Birthday/Wedding references.
+- **C2 Registration and email verification** (email one-time code; there are no passwords)
+  - [ ] At `/sign-in`, enter a new address you control.
+  - [ ] The code arrives within about 1 minute from `no-reply@mail.mawica.com`. Not in spam is a bonus.
+  - [ ] It signs you in and creates the account.
+  - [ ] A wrong code is refused. Repeated sends are rate-limited (3 a minute; 5 an hour per address).
+- **C3 Sign-in and sign-out**
+  - [ ] Sign out, then sign in again with a fresh code.
+  - [ ] `/account` redirects to sign-in when signed out.
+  - [ ] An expired code (older than 5 minutes) is refused.
+- **C4 Profile**
+  - [ ] `/account` shows your details.
+  - [ ] Notification settings save.
+  - [ ] Membership shows the Free plan with **no purchase option**.
+- **C5 Catalogue and template selection**
+  - [ ] All six free cards are listed: Snow Globe, Christmas Tree, Special Gift, Warm Wishes, New Year Celebration, New Year 2027.
+  - [ ] The premium Lumi's Wish card is offered in `/create`.
+  - [ ] Previews animate.
+- **C6 Creation and personalisation**
+  - [ ] Recipient and sender names and the message save.
+  - [ ] Photo upload works on Lumi's Wish.
+  - [ ] The preview matches the result.
+  - [ ] Length limits and validation messages read clearly.
+- **C7 Premium welcome entitlement**
+  - [ ] The wallet (`/account/wallet`) shows **1 premium welcome credit** and **10 sends** for the period.
+  - [ ] Publish one Lumi's Wish card. It uses 1 send and the welcome credit.
+  - [ ] A second premium publish is refused with a clear message and no charge offer.
+- **C8 Free allowance**
+  - [ ] Each standard publish uses 1 send.
+  - [ ] Optional, because it uses the allowance: after 10 sends the 11th is refused with "renews on <date>" and no card is created.
+- **C9 Publishing**
+  - [ ] Publishing returns a share page.
+  - [ ] The card opens at `/c/<slug>`.
+  - [ ] A wrong slug shows 404.
+  - [ ] The wallet activity lists the publish.
+- **C10 Share links and QR codes**
+  - [ ] Copy link works.
+  - [ ] The QR code scans on a phone **on the same Wi-Fi** and opens the card.
+  - [ ] The link uses the Azure host (expected for now).
+- **C11 3D scenes and AR**
+  - [ ] The Snow Globe, Christmas Tree and Special Gift scenes play smoothly.
+  - [ ] "View in AR":
+    - iPhone Safari opens Quick Look;
+    - Android Chrome opens WebXR;
+    - desktop shows the QR code;
+    - in-app browsers explain how to open the card in Safari or Chrome.
+  - [ ] Music and sound controls work.
+- **C12 Responsiveness**
+  - [ ] Check a small phone, a large phone, a tablet and desktop, in portrait and landscape.
+  - [ ] No horizontal scrolling and no clipped buttons.
+  - [ ] The create wizard is usable one-handed.
+- **C13 Purchasing disabled**
+  - [ ] No buy, upgrade, checkout or portal button appears anywhere.
+  - [ ] `/account/purchase/success` shows nothing purchasable.
+  - [ ] No Stripe page is reachable.
+- **C14 Account deletion** (optional, on a throwaway address)
+  - [ ] `/account/delete` removes the account and signs you out.
+  - [ ] Re-registering the same email does **not** grant a second welcome credit.
+
+**After testing:** report pass or fail per item. On a fail, Claude reads the logs by the timestamp (read-only). The remaining steps toward public launch are B2 (domain), B3/B4 (legal, contact mailbox) and B7 (artwork decision), then removing the IP rule. Each needs separate owner approval.
+
 ## 2. Outstanding launch blockers (free-only)
 
 | # | Blocker | Owner | Effort |
 |---|---|---|---|
 | B0 | ~~Azure subscription is a Free Trial.~~ **Done 7 December**: pay-as-you-go `mawica-production`. | Owner | done |
-| B1 | **Foundation provisioned 7 December**; remaining: images, database roles, migrations, web app (steps 4–6). Was: no production environment (definitions now prepared; nothing provisioned). Needs a resource group, VNet, PostgreSQL, Key Vault, identities, Container Apps environment and app, migration job, Log Analytics, budget, and a `deploy-production` workflow with an environment approval gate. | Claude prepares; owner approves cost | 1–2 days |
+| B1 | ~~Production environment.~~ **Done 7 December**: foundation, roles, migrations and the private web app (`ca-mawica-prd--ulfh7cy`), verified post-deployment. Earlier: foundation provisioned; remaining were images, database roles, migrations, web app (steps 4–6). Was: no production environment (definitions now prepared; nothing provisioned). Needs a resource group, VNet, PostgreSQL, Key Vault, identities, Container Apps environment and app, migration job, Log Analytics, budget, and a `deploy-production` workflow with an environment approval gate. | Claude prepares; owner approves cost | 1–2 days |
 | B2 | **Domain not bound.** www must point at the production app with a managed certificate. The apex must redirect to www. | Owner (GoDaddy), Claude prepares | 0.5 day + DNS propagation |
 | B3 | **Legal pages show placeholders:** legal entity, ABN, address, contact email, governing law, minimum age, data region and retention, liability. The privacy page also contradicts itself ("no accounts" vs accounts) and doesn't mention photo uploads. | Owner content (legal review advised) | Owner-dependent |
 | B4 | **The contact address can't receive email** (no MX on mawica.com). Needed for privacy requests, abuse and support. | Owner (mail hosting) | 1 h |
@@ -506,7 +623,9 @@ Staging stays as it is (about AUD 60/month budget). Free-only production needs n
 
 ## 8. Free-only soft-launch GO / NO-GO
 
-**NO-GO now.** B0–B4 and B7–B9 are open: the subscription is a Free Trial, no production environment exists yet (definitions are ready), and the legal pages and contact are unfinished. B5 and B6 are done.
+**Update, 7 December 2026:** B0, B1, B5, B6, B8 and B9 are done. The app is deployed privately and **GO for owner acceptance testing** (see the milestone above). Public launch is still **NO-GO** until B2 (domain), B3/B4 (legal, contact mailbox) and B7 (artwork decision) are closed and acceptance passes.
+
+Earlier status: **NO-GO now.** B0–B4 and B7–B9 are open: the subscription is a Free Trial, no production environment exists yet (definitions are ready), and the legal pages and contact are unfinished. B5 and B6 are done.
 
 **GO** for a free-only soft launch once those are closed and the §7 checklist passes. No further application code changes are required for launch. Purchasing is provably off in a production build.
 
