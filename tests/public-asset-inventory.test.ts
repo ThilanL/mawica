@@ -71,7 +71,7 @@ describe("public asset inventory", () => {
     expect(bad).toEqual([]);
     for (const p of prefixes.keys()) expect(excluded(`public${p.slice(0, -1)}`), p).toBe(false);
     // the snow-globe AR and its CC BY credits ship
-    for (const p of ["public/ar/snow-globe.usdz", "public/ar/snow-globe-still.usdz", "public/ar/snow-globe.usdz.json", "public/ar/snow-globe-still.usdz.json", "public/models/snow-globe/CREDITS.md"]) expect(excluded(p), p).toBe(false);
+    for (const p of ["public/ar/snow-globe.usdz", "public/ar/snow-globe-still.usdz", "public/ar/snow-globe.usdz.json", "public/ar/snow-globe-still.usdz.json", "public/models/snow-globe/CREDITS.md", "public/ar/snow-globe-CREDITS.md"]) expect(excluded(p), p).toBe(false);
   });
   it("every excluded public file is unreferenced, or belongs to a switched-off feature", () => {
     const excludedFiles = walk(path.join(root, "public")).map((f) => path.relative(root, f).split(path.sep).join("/")).filter(excluded);
