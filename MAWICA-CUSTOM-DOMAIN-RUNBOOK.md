@@ -4,6 +4,16 @@ Prepared 7 December 2026. Owner decision: **Option A**. Issue the free Container
 
 Companions: `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md` (whole launch plan) and `MAWICA-PRODUCTION-SOFT-LAUNCH-READINESS-REPORT.md` (history).
 
+## Progress log
+
+| When (UTC, 7 Dec 2026) | Milestone | Verified (read-only) |
+|---|---|---|
+| — | PR #41 merged to main as `e946d95` (CI #80/#81 green). Deadlock follow-up tracked as issue #42. | ARM validation passed. What-If showed only the 16 `certval-*` Allow rules added; no create, delete or permission change. |
+| 12:09 | **Step 3 done (owner):** `CERT_VALIDATION=yes … prod.sh web ce9f4ca7c0bd` from local `b3d84cf`. Deployment `mawica-production-app` Succeeded. | **17 rules**, all Allow: `owner` equals the owner's current public IP, plus `certval-01…16` equal to the approved list in order. No other rule. `external: true`, `allowInsecure: false`, no custom domain yet. Image `sha256:48acd714f10d…` unchanged. Still revision `ca-mawica-prd--ulfh7cy`: Healthy, 100% traffic, the same replica since 02:41, 0 restarts. System events: ContainerAppReady and Key Vault sync Succeeded, no warnings. No console errors since 03:15. `/api/health` 200. |
+| 12:09 | Invariants after step 3 | `EMAIL_DELIVERY_ENABLED=0`, no Stripe variables, `MAWICA_DEPLOY_ENV=production`. Checkout and subscription → 404. Runtime URL still the Azure host. Only the 2 scheduled-query alerts; **no** web test and no health-down alert. |
+| before 12:17 | **Step 4a/4b done (owner, GoDaddy):** `www` TTL 3600 → 600 (value still `mawica.com.`); added TXT `asuid.www` (TTL 600). | Both `ns07` and `ns08` serve `asuid.www` TXT = the verification ID and `www CNAME mawica.com.` TTL 600. Apex A records, `staging`, `send.mail`, `resend._domainkey.mail` (identical on both servers), `_dmarc`, `_domainconnect` and NS are unchanged from the snapshot. No CAA, no apex MX. Cloudflare (1.1.1.1) and Google (8.8.8.8) already return TTL 600 and the TXT. SOA serial `2026120701`. |
+| next | Step 4c: switch `www` CNAME → Azure (owner approval). Then step 5: bind and issue. | — |
+
 ## 1. Why a validation mode is needed (verified 7 December 2026)
 
 - **Microsoft Learn**, *Custom domain names and free managed certificates in Azure Container Apps* (updated September 2026):
