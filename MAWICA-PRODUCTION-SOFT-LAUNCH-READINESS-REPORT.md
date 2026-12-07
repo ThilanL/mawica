@@ -360,6 +360,41 @@ The owner ran `prod.sh web ce9f4ca7c0bd` (01:27:54–01:28:18 UTC). The deployme
 
 **Recovery (after the PR is merged and the owner approves):** the same `web` command again. The IP rule and sender are carried forward or re-validated.
 
+### Validation, 7 December 2026: `InvalidTemplate` after PR #38, fixed and validated against production
+
+**Timing:** PR #38 merged at 01:55:15 UTC (`ed6f0b9`). The owner's `web` attempt failed **ARM validation** at 02:01:58 UTC, so it came from the merged template.
+- Error: `The resource 'Microsoft.ManagedIdentity/userAssignedIdentities/id-mawica-prd-app' is not defined in the template`.
+- Validation runs before any change, so nothing was deployed. Deployment history still shows only the 01:28 failure.
+
+**Root cause:** PR #38's new `appAcrPull` declared `dependsOn` on `id-mawica-prd-app`. That identity is created by `main.json` (the foundation), not by `app.json`, and ARM rejects a dependency on a resource outside the template. The role and migration identities are defined in `app.json`, which is why their grants were valid.
+- The read-only what-if run before PR #38 did **not** report this; only full validation does.
+
+**Fix:**
+- The `dependsOn` is removed. `reference()` reads the existing identity's principal ID without one. The app still depends on `appAcrPull`, so the grant exists before the app.
+- `prod.sh app-what-if` now runs `az deployment group validate` before the what-if.
+- New test: every `dependsOn` in `app.json` must resolve to a resource defined in the template. It flags the PR #38 defect.
+
+**Templates:** `prod.sh web` deploys `infra/production/app.json` only. These are ARM JSON templates; the repository has no Bicep.
+
+**Validation against `rg-mawica-prod-aue` (read-only).** Intended private configuration: the owner's current IP /32, `no-reply@mail.mawica.com`, alerts on with a placeholder address, image `ce9f4ca7c0bd`.
+- The merged template reproduces the owner's `InvalidTemplate`.
+- The fixed template: **ARM template validation passed**.
+- **What-if:**
+  - **Create:** the app's AcrPull on the registry (`eddc84e2…`), `alert-mawica-prd-server-errors`, and GitHub's role on the app.
+  - **Modify:** the app in place (containers and `maxInactiveRevisions`, not ingress) and the restart alert query.
+  - **No change:** both jobs and the role identities.
+  - **No Delete, no Replace and no ingress or public-access change.**
+  - The `principalId` "modify" lines on existing grants are what-if's unevaluated `reference()` artefact.
+
+**Partial resources:**
+- `ca-mawica-prd` is Failed with **0 revisions**, so no compute.
+- 20 resources in the group. Budget spend so far: AUD 0 (reported with a lag).
+- The only new ongoing cost is `alert-mawica-prd-restarts`, about AUD 1 a month.
+
+**Image:** `ce9f4ca7c0bd` (`sha256:48acd714f10d…`) is reused. No rebuild is needed.
+
+**Tests:** 1203/1203; tsc and lint clean.
+
 ## 2. Outstanding launch blockers (free-only)
 
 | # | Blocker | Owner | Effort |

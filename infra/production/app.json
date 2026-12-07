@@ -322,9 +322,6 @@
         "count": 1
       },
       "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
-      "dependsOn": [
-        "[variables('appId')]"
-      ],
       "properties": {
         "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('acrPull'))]",
         "principalId": "[reference(variables('appId'), '2023-01-31').principalId]",
