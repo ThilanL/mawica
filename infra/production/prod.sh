@@ -20,6 +20,9 @@
 #   SITE_URL=https://www.mawica.com (only once the domain is bound)   EMAIL_FROM_AUTH=<sender@mail.mawica.com>   EMAIL_DELIVERY=0|1
 #   OWNER_CIDR=<a.b.c.d/32> (pre-launch access; never committed)   LAUNCH=yes (remove the IP restriction: public)   ALERTS=yes (prompt for
 #   the alert address and create the health/error alerts)   CUSTOM_DOMAIN / CUSTOM_DOMAIN_CERT_ID (bind www after `az containerapp hostname`).
+#   CERT_VALIDATION=yes (with OWNER_CIDR; never with LAUNCH): TEMPORARY extra Allow rules for DigiCert's published domain-validation
+#   ranges (cert-validation-cidrs.json) so the www managed certificate can be issued while the site stays private; the next run
+#   without it removes them. The list must have been re-checked against DigiCert's page within 30 days (CERT_VALIDATION_TODAY: tests only).
 set -euo pipefail
 
 STAGING_SUBSCRIPTION="d5b6244c-44ac-49fb-9e93-a628acfea802"
@@ -67,7 +70,7 @@ secrets_json() { local v; v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault
   python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$v/secrets?api-version=2023-07-01" \
     || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
 app_params() { # Sets APP_ARGS and $from. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
-  local live cidrs dom cert web mig pgi
+  local live dom cert web mig pgi   # cidrs stays global: deploy_web checks the live rules against it
   from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
@@ -82,15 +85,32 @@ app_params() { # Sets APP_ARGS and $from. Carries the live custom domain, sender
   from="${EMAIL_FROM_AUTH:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("f") or "")')}"
   dom="${CUSTOM_DOMAIN:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("d") or "")')}"
   cert="${CUSTOM_DOMAIN_CERT_ID:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("c") or "")')}"
+  # Temporary certificate-validation mode (Option A, owner decision 7 December 2026): the Container Apps managed certificate is issued
+  # only if DigiCert's validation servers can reach the app, so CERT_VALIDATION=yes adds their published ranges (cert-validation-cidrs.json)
+  # as extra Allow rules NEXT TO the owner rule. It needs an explicit OWNER_CIDR, can never be combined with LAUNCH=yes, and any later
+  # run without CERT_VALIDATION=yes drops the certval-* rules again (back to owner-only). Every range is checked (public IPv4, narrow).
+  [[ "${CERT_VALIDATION:-}" != yes || "${LAUNCH:-}" != yes ]] || { echo "STOP: CERT_VALIDATION=yes and LAUNCH=yes are exclusive (validation mode keeps the app private)" >&2; exit 1; }
+  [[ "${CERT_VALIDATION:-}" != yes || -n "${OWNER_CIDR:-}" ]] || { echo "STOP: CERT_VALIDATION=yes needs OWNER_CIDR (the owner's current public address)" >&2; exit 1; }
+  # The runtime URL may move to www only once www.mawica.com is bound with a certificate (sign-in, cookies and links would break otherwise).
+  [[ "$site" != https://www.mawica.com || ( "$dom" == www.mawica.com && -n "$cert" ) ]] || { echo "STOP: SITE_URL=https://www.mawica.com needs www.mawica.com bound with its managed certificate first (az containerapp hostname bind)" >&2; exit 1; }
   if [[ "${LAUNCH:-}" == yes ]]; then cidrs='[]'
   elif [[ -n "${OWNER_CIDR:-}" ]]; then
     [[ "$OWNER_CIDR" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/(32|31|30|29|28)$ ]] || { echo "STOP: OWNER_CIDR must be a.b.c.d/32 (narrow)" >&2; exit 1; }
     # A real public address: valid octets, not private, loopback, link-local, reserved or 0.0.0.0 (e.g. an empty curl result).
     python3 -I -c 'import ipaddress,sys; n=ipaddress.ip_network(sys.argv[1], strict=False); sys.exit(0 if n.version == 4 and n.is_global and n.prefixlen >= 28 else 1)' "$OWNER_CIDR" 2>/dev/null \
       || { echo "STOP: OWNER_CIDR is not a public IPv4 address (got an empty or private address?)" >&2; exit 1; }
-    cidrs="$(python3 -I -c 'import json,sys; print(json.dumps([{"name":"owner","cidr":sys.argv[1]}]))' "$OWNER_CIDR")"
+    if [[ "${CERT_VALIDATION:-}" == yes ]]; then
+      cidrs="$(python3 -I "$HERE/cert_validation.py" "$HERE/cert-validation-cidrs.json" "$OWNER_CIDR" ${CERT_VALIDATION_TODAY:+"$CERT_VALIDATION_TODAY"})" || { echo "STOP: cert-validation-cidrs.json failed its checks" >&2; exit 1; }
+    else
+      cidrs="$(python3 -I -c 'import json,sys; print(json.dumps([{"name":"owner","cidr":sys.argv[1]}]))' "$OWNER_CIDR")"
+    fi
   else
-    cidrs="$(printf '%s' "$live" | python3 -I -c 'import json,sys; r=json.load(sys.stdin).get("r") or []; print(json.dumps([{"name":x["name"],"cidr":x["ipAddressRange"]} for x in r]))')"
+    [[ "${CERT_VALIDATION:-}" != yes ]] || { echo "STOP: CERT_VALIDATION=yes needs OWNER_CIDR" >&2; exit 1; }
+    # Carry the live rules forward, except temporary certificate-validation rules (certval-*): a run without CERT_VALIDATION=yes
+    # always ends validation mode.
+    cidrs="$(printf '%s' "$live" | python3 -I -c 'import json,sys; r=json.load(sys.stdin).get("r") or []; print(json.dumps([{"name":x["name"],"cidr":x["ipAddressRange"]} for x in r if not x["name"].startswith("certval-")]))')"
+    [[ "$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(sum(1 for x in (json.load(sys.stdin).get("r") or []) if x["name"].startswith("certval-")))')" == 0 ]] \
+      || echo "note: removing the temporary certificate-validation rules (certval-*); the app goes back to owner-only access"
     [[ "$cidrs" != '[]' ]] || { echo "STOP: no ingress restriction would apply (set OWNER_CIDR before launch, or LAUNCH=yes to go public)" >&2; exit 1; }
   fi
   APP_ARGS=(--template-file "$HERE/app.json" --parameters webImage="$web" migrateImage="$mig" rolesImage="$pgi"
@@ -118,7 +138,7 @@ deploy_jobs() { local rc=0
 # Web deployment, safe to re-run after a partial failure (ARM is incremental: existing identities, secrets, grants and jobs are reused;
 # a Failed container app is updated in place). The only retried error is the registry pull permission not yet being effective for
 # the app's identity (its AcrPull grant is created in the same deployment, before the app). Anything else stops with Azure's message.
-deploy_web() { local i ok=0 rules
+deploy_web() { local i ok=0 rules names want
   for i in 1 2 3 4 5 6; do
     if DEPLOY_ERR="$(az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=true -o none 2>&1 >/dev/null)"; then ok=1; break; fi
     if [[ "$DEPLOY_ERR" == *"unable to pull image using Managed identity"* && "$i" -lt 6 ]]; then
@@ -135,6 +155,13 @@ deploy_web() { local i ok=0 rules
   # Never leave a pre-launch app public by accident.
   rules="$(az containerapp show -g "$RG" -n "$APP" --query "length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)" -o tsv)"
   [[ "${LAUNCH:-}" == yes || "${rules:-0}" -ge 1 ]] || { echo "STOP: the app has NO ingress restriction and LAUNCH is not yes; investigate now" >&2; exit 1; }
+  # The live rule names must be exactly what was deployed: validation rules only in validation mode, and always next to the owner rule.
+  names="$(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.ipSecurityRestrictions[].name" -o tsv | tr -d '\r' | sort | tr '\n' ' ')"
+  want="$(printf '%s' "$cidrs" | python3 -I -c 'import json,sys; print(" ".join(sorted(x["name"] for x in json.load(sys.stdin))))')"
+  [[ "${names% }" == "$want" ]] || { echo "STOP: the live ingress rules ($names) differ from those deployed ($want); investigate now" >&2; exit 1; }
+  if [[ "${CERT_VALIDATION:-}" == yes ]]; then
+    echo "certificate-validation mode: owner + $(( rules - 1 )) DigiCert validation ranges; NOT public. Bind www.mawica.com now, then re-run web without CERT_VALIDATION."
+  fi
   az containerapp show -g "$RG" -n "$APP" --query "{state:properties.provisioningState, running:properties.runningStatus, revision:properties.latestReadyRevisionName, url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)}" -o json; }
 mirror_postgres() { local a; a="$(acr)"; az acr repository show -n "$a" --image mirror/postgres:17 -o none 2>/dev/null || az acr import -n "$a" --source docker.io/library/postgres:17 --image mirror/postgres:17 -o none; }
 # After the passwords are in Key Vault: re-deploy the jobs WITHOUT new passwords until the new secret grants are effective (up to ~10

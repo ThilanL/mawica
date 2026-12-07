@@ -57,6 +57,8 @@ Binding (OWNER, after both records resolve): `az containerapp hostname add --hos
 
 After launch the app is public, so renewals are fine under A and B.
 
+**Owner decision, 7 December 2026: Option A.** It is implemented as `prod.sh web CERT_VALIDATION=yes` (16 DigiCert addresses next to the owner rule; removed by the next run). The runbook, exact DNS records, private www checklist and rollback are in `MAWICA-CUSTOM-DOMAIN-RUNBOOK.md`.
+
 ### 1.3 Apex redirect
 Recommended: **GoDaddy domain forwarding**, `mawica.com` → `https://www.mawica.com`, **301 (permanent), forward only, no masking.** Masking frames the site, can show a blank page and hurts SEO.
 - GoDaddy says HTTPS is applied automatically to forwarded domains, but this could not be confirmed independently, and path preservation is not documented. **Verify after enabling:** `curl -vI https://mawica.com/`, `curl -I http://mawica.com/about` (expect 301 to `https://www.mawica.com/…` with a valid certificate).
