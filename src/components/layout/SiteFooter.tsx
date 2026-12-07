@@ -6,7 +6,7 @@ import "./site-footer.css";
 const cols = [
   { title: "Cards", links: [["Christmas Cards", "/#christmas"], ["New Year Cards", "/#new-year"], ["Create Free Card", "/create"]] },
   { title: "Mawica", links: [["How It Works", "/#how-it-works"], ["About", "/about"], ["Contact", "/about#contact"], ["Sign In", "/sign-in"]] },
-  { title: "Legal", links: [["Privacy Policy", "/privacy"], ["Terms of Use", "/terms"]] },
+  { title: "Legal", links: [["Privacy Policy", "/privacy"], ["Terms and Conditions", "/terms"]] },
 ] as const;
 
 const traits = ["No app needed", "Opens on any phone", "Link, WhatsApp or QR"] as const;
