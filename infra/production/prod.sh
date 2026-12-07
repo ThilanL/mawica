@@ -138,7 +138,7 @@ deploy_jobs() { local rc=0
 # Web deployment, safe to re-run after a partial failure (ARM is incremental: existing identities, secrets, grants and jobs are reused;
 # a Failed container app is updated in place). The only retried error is the registry pull permission not yet being effective for
 # the app's identity (its AcrPull grant is created in the same deployment, before the app). Anything else stops with Azure's message.
-deploy_web() { local i ok=0 rules names want
+deploy_web() { local i ok=0 rules names want  # plus latest/ready/n below
   for i in 1 2 3 4 5 6; do
     if DEPLOY_ERR="$(az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=true -o none 2>&1 >/dev/null)"; then ok=1; break; fi
     if [[ "$DEPLOY_ERR" == *"unable to pull image using Managed identity"* && "$i" -lt 6 ]]; then
@@ -162,7 +162,21 @@ deploy_web() { local i ok=0 rules names want
   if [[ "${CERT_VALIDATION:-}" == yes ]]; then
     echo "certificate-validation mode: owner + $(( rules - 1 )) DigiCert validation ranges; NOT public. Bind www.mawica.com now, then re-run web without CERT_VALIDATION."
   fi
-  az containerapp show -g "$RG" -n "$APP" --query "{state:properties.provisioningState, running:properties.runningStatus, revision:properties.latestReadyRevisionName, url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)}" -o json; }
+  # ARM returns before a NEW revision (e.g. after an environment variable change) is ready; reporting latestReadyRevisionName right
+  # away showed the previous revision (step 6, 7 December 2026). Wait (bounded) until the newest revision is the ready one.
+  local latest="" ready="" n revs
+  for n in $(seq 1 30); do
+    revs="$(az containerapp show -g "$RG" -n "$APP" --query "[properties.latestRevisionName, properties.latestReadyRevisionName]" -o tsv | tr -d '\r' | tr '\n\t' '  ')"
+    read -r latest ready _ <<< "$revs"   # one line or two, tab- or newline-separated: both forms read the same
+    [[ -n "$latest" && "$latest" == "$ready" ]] && break
+    echo "waiting for revision ${latest:-?} to become ready (ready: ${ready:-none}) ($n/30)"; sleep 10
+  done
+  if [[ -z "$latest" || "$latest" != "$ready" ]]; then
+    echo "STOP: the newest revision ${latest:-?} is not ready after 5 minutes; the previous ready revision (${ready:-none}) may still be serving." >&2
+    echo "Check: az containerapp revision list -g $RG -n $APP --all -o table (and its system logs). Nothing was rolled back." >&2
+    exit 1
+  fi
+  az containerapp show -g "$RG" -n "$APP" --query "{state:properties.provisioningState, running:properties.runningStatus, revision:properties.latestRevisionName, readyRevision:properties.latestReadyRevisionName, siteUrl:properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], url:properties.configuration.ingress.fqdn, domain:properties.configuration.ingress.customDomains[0].name, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)}" -o json; }
 mirror_postgres() { local a; a="$(acr)"; az acr repository show -n "$a" --image mirror/postgres:17 -o none 2>/dev/null || az acr import -n "$a" --source docker.io/library/postgres:17 --image mirror/postgres:17 -o none; }
 # After the passwords are in Key Vault: re-deploy the jobs WITHOUT new passwords until the new secret grants are effective (up to ~10
 # minutes), then run the role job, which sets the PostgreSQL passwords from Key Vault. Safe to repeat.

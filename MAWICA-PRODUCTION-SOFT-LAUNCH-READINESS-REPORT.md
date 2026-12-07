@@ -665,6 +665,8 @@ Staging stays as it is (about AUD 60/month budget). Free-only production needs n
 
 ## 8. Free-only soft-launch GO / NO-GO
 
+**Custom domain, 7 December 2026 (private).** www.mawica.com is bound with an Azure managed certificate (DigiCert/GeoTrust, valid to 7 June 2027). The runtime URL is www (revision `ca-mawica-prd--0000001`, same image). Ingress is back to the single owner rule after the temporary DigiCert validation rules. Details and evidence: `MAWICA-CUSTOM-DOMAIN-RUNBOOK.md`. Apex forwarding and public access are still pending.
+
 **Owner acceptance 15/15 PASS (7 December 2026).** The plan to close B2, B3, B4 and B7 and go public is in `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md`.
 
 **Update, 7 December 2026:** B0, B1, B5, B6, B8 and B9 are done. The app is deployed privately and **GO for owner acceptance testing** (see the milestone above). Public launch is still **NO-GO** until B2 (domain), B3/B4 (legal, contact mailbox) and B7 (artwork decision) are closed and acceptance passes.
