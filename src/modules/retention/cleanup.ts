@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
+import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { expireResolutionContacts } from "@/modules/account/resolutions";
 import { cutoffFor, FINANCIAL_PURGE_ENABLED, RETENTION_POLICY, type RetentionCategory } from "./policy";
@@ -55,9 +56,45 @@ async function candidates(category: RetentionCategory, cutoff: Date): Promise<{ 
           FROM "BillingPayment" p WHERE COALESCE(p."paidAt", p."createdAt") < $1 ORDER BY p.id`, cutoff);
       return { ids: rows.filter((r) => !r.excluded).map((r) => r.id), excluded: rows.filter((r) => r.excluded).length };
     }
+    case "EXPIRED_VERIFICATION": {
+      const rows = await db.$queryRaw<{ id: string }[]>`SELECT id::text FROM "verification" WHERE "expiresAt" < ${cutoff} ORDER BY id`;
+      return { ids: rows.map((r) => r.id), excluded: 0 };
+    }
+    case "UNCLAIMED_MEDIA": {
+      const rows = await db.$queryRaw<{ id: string }[]>`SELECT id::text FROM "CardMedia" WHERE "cardId" IS NULL AND "createdAt" < ${cutoff} ORDER BY id`;
+      return { ids: rows.map((r) => r.id), excluded: 0 };
+    }
+    case "RETIRED_CARD_MEDIA": {
+      const rows = await db.$queryRaw<{ id: string }[]>`SELECT m.id::text FROM "CardMedia" m WHERE ${RETIRED_MEDIA(cutoff)} ORDER BY m.id`;
+      return { ids: rows.map((r) => r.id), excluded: 0 };
+    }
+    case "CONTENT_REPORT": {
+      const rows = await db.$queryRaw<{ id: string }[]>`SELECT id::text FROM "Report" WHERE "resolvedAt" IS NOT NULL AND "resolvedAt" < ${cutoff} ORDER BY id`;
+      return { ids: rows.map((r) => r.id), excluded: 0 };
+    }
+    case "RATE_LIMIT": {
+      const rows = await db.$queryRaw<{ id: string }[]>`SELECT key AS id FROM "RateLimit" WHERE "expiresAt" < ${cutoff} ORDER BY key`;
+      return { ids: rows.map((r) => r.id), excluded: 0 };
+    }
     default:
       return { ids: [], excluded: 0 }; // planned per record type in a later, reviewed phase; never executed automatically
   }
+}
+
+/** Photos of a card that is REMOVED (moderation or account deletion) or CANCELLED (its schedule was cancelled), past the cutoff. */
+const RETIRED_MEDIA = (cutoff: Date) => Prisma.sql`EXISTS (SELECT 1 FROM "Card" c LEFT JOIN "ScheduledDelivery" s ON s."cardId" = c.id WHERE c.id = m."cardId"
+  AND ((c.status = 'REMOVED' AND c."removedAt" < ${cutoff}) OR (c.status = 'CANCELLED' AND s."cancelledAt" < ${cutoff})))`;
+
+/**
+ * B12 operator CLI: the plan of a stored DRY_RUN, re-derived from the database at the run's own cutoff (a separate job execution has no
+ * in-memory plan). If the candidates changed since the dry run, the hash no longer matches and executeRetentionCleanup refuses.
+ */
+export async function storedPlan(runId: string): Promise<CleanupPlan | null> {
+  const [run] = await db.$queryRaw<{ mode: string; category: RetentionCategory; cutoff: Date; planHash: string }[]>`
+    SELECT mode, category, cutoff, "planHash" FROM "RetentionRun" WHERE id = ${runId}::uuid`;
+  if (!run || run.mode !== "DRY_RUN" || !(run.category in RETENTION_POLICY)) return null;
+  const { ids, excluded } = await candidates(run.category, run.cutoff);
+  return { runId, category: run.category, cutoff: run.cutoff, candidateIds: ids, excluded, planHash: run.planHash };
 }
 
 export async function planRetentionCleanup(category: RetentionCategory, now: Date, actor: CleanupActor): Promise<CleanupPlan> {
@@ -109,6 +146,17 @@ export async function executeRetentionCleanup(input: { plan: CleanupPlan; confir
         return tx.$executeRaw`DELETE FROM "session" WHERE id::text = ANY(${ids}::text[]) AND "expiresAt" < ${plan.cutoff}`;
       case "RESOLUTION_CONTACT":
         return expireResolutionContacts(tx, plan.cutoff);
+      // B12: each delete re-checks its own condition, so a row that changed since planning (e.g. a photo claimed by a card) stays.
+      case "EXPIRED_VERIFICATION":
+        return tx.$executeRaw`DELETE FROM "verification" WHERE id::text = ANY(${ids}::text[]) AND "expiresAt" < ${plan.cutoff}`;
+      case "UNCLAIMED_MEDIA": // CardMediaBlob rows (the bytes) go with their CardMedia row (ON DELETE CASCADE)
+        return tx.$executeRaw`DELETE FROM "CardMedia" WHERE id::text = ANY(${ids}::text[]) AND "cardId" IS NULL AND "createdAt" < ${plan.cutoff}`;
+      case "RETIRED_CARD_MEDIA":
+        return tx.$executeRaw`DELETE FROM "CardMedia" m WHERE m.id::text = ANY(${ids}::text[]) AND ${RETIRED_MEDIA(plan.cutoff)}`;
+      case "CONTENT_REPORT":
+        return tx.$executeRaw`DELETE FROM "Report" WHERE id::text = ANY(${ids}::text[]) AND "resolvedAt" IS NOT NULL AND "resolvedAt" < ${plan.cutoff}`;
+      case "RATE_LIMIT":
+        return tx.$executeRaw`DELETE FROM "RateLimit" WHERE key = ANY(${ids}::text[]) AND "expiresAt" < ${plan.cutoff}`;
       default:
         return 0;
     }

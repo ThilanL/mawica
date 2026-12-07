@@ -1,0 +1,228 @@
+/**
+ * B12 operator CLI (scripts/ops.mts; production: the caj-mawica-prd-ops job, started by `infra/production/prod.sh ops`).
+ * Every command is a DRY RUN unless `--execute --confirm <token>` is given, where the token is printed by the dry run. One target per
+ * invocation. Guards run before anything connects (guard.ts). Output never contains a full email, an IP address or card text (unless
+ * `--show-content`, for review only). Exit codes: 0 ok, 1 unexpected error, 2 refused / usage, 3 confirmation mismatch, 4 blocked or
+ * not finished (see output).
+ */
+import { assertOpsEnvironment, OpsRefusal, operatorId, redact } from "./guard";
+
+export type OpsIo = { out: (line: string) => void; err: (line: string) => void; now?: () => Date };
+
+export const USAGE = `Mawica operator CLI (dry run unless --execute --confirm <token>)
+  ops --env production|staging|test [--operator <handle>] <command>
+  account lookup --email-sha256 <hex>            (test only: --email <address>)   read-only
+  account delete --user <id> --verified-by email-reply|signed-in-request [--acknowledge-forfeiture] [--execute --confirm <token>]
+  account status --reference <MWC-XXXX-XXXX>                                         read-only
+  account resume --reference <MWC-XXXX-XXXX> [--execute --confirm <reference>]
+  account suspend --user <id> --reason <text> [--execute --confirm <token>]
+  account unsuspend --user <id> [--execute --confirm <token>]
+  reports list [--status open|resolved|all] [--limit <n>]                            read-only
+  reports show --card <slug> [--show-content]                                        read-only (content: review only)
+  reports resolve --card <slug> --decision REMOVED|NO_ACTION|ACCOUNT_SUSPENDED|ESCALATED [--execute --confirm <slug>]
+  card remove --card <slug> --reason <text> [--execute --confirm <slug>]
+  retention plan --category EXPIRED_SESSION|EXPIRED_VERIFICATION|UNCLAIMED_MEDIA|RETIRED_CARD_MEDIA|CONTENT_REPORT|RATE_LIMIT
+  retention execute --run <runId> [--execute --confirm <planHash>]
+  retention report                                                                   read-only`;
+
+const BOOLEAN = new Set(["execute", "show-content", "acknowledge-forfeiture", "help"]);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const SLUG = /^[A-Za-z0-9_-]{4,16}$/;
+const REFERENCE = /^MWC-[0-9A-Z]{4}-[0-9A-Z]{4}$/;
+
+/** `@b64:<base64url of a JSON string array>` is how prod.sh passes arguments through `az containerapp job start --args` intact. */
+export function decodeArgv(argv: string[]): string[] {
+  if (argv.length === 1 && argv[0].startsWith("@b64:")) {
+    let v: unknown;
+    try { v = JSON.parse(Buffer.from(argv[0].slice(5), "base64url").toString("utf8")); } catch { throw new OpsRefusal("Refusing: unreadable @b64 arguments"); }
+    if (!Array.isArray(v) || !v.every((x) => typeof x === "string") || v.length > 40) throw new OpsRefusal("Refusing: unreadable @b64 arguments");
+    return v;
+  }
+  return argv;
+}
+
+export function parseArgs(argv: string[]): { words: string[]; flags: Record<string, string | true> } {
+  const words: string[] = [], flags: Record<string, string | true> = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const k = a.slice(2);
+      if (BOOLEAN.has(k)) { flags[k] = true; continue; }
+      const v = argv[i + 1];
+      if (v === undefined || v.startsWith("--")) throw new OpsRefusal(`Refusing: --${k} needs a value`);
+      if (k in flags) throw new OpsRefusal(`Refusing: --${k} given twice (one target per invocation)`);
+      flags[k] = v; i++;
+    } else words.push(a);
+  }
+  return { words, flags };
+}
+
+export async function runOps(rawArgv: string[], env: Record<string, string | undefined>, io: OpsIo): Promise<number> {
+  const out = (x: unknown) => io.out(redact(typeof x === "string" ? x : JSON.stringify(x, null, 2)));
+  const now = io.now ?? (() => new Date());
+  let code = 0;
+  try {
+    const { words, flags } = parseArgs(decodeArgv(rawArgv));
+    if (flags.help || words.length === 0 || words[0] === "help") { out(USAGE); return 0; }
+    const opsEnv = assertOpsEnvironment(typeof flags.env === "string" ? flags.env : undefined, env);
+    const str = (k: string, re?: RegExp, what?: string): string => {
+      const v = flags[k];
+      if (typeof v !== "string" || (re && !re.test(v))) throw new OpsRefusal(`Refusing: --${k} ${what ?? "<value>"} is required`);
+      return v;
+    };
+    const execute = flags.execute === true;
+    const operator = () => operatorId(typeof flags.operator === "string" ? flags.operator : env.MAWICA_OPERATOR);
+    const confirm = () => { if (!execute) throw new Error("unreachable"); return str("confirm", /^.{1,80}$/, "<token from the dry run>"); };
+    const cmd = words.slice(0, 2).join(" ");
+    out(`OPS env=${opsEnv} command="${cmd}" mode=${execute ? "EXECUTE" : "DRY-RUN"}`);
+    if (execute && typeof flags.confirm !== "string") throw new OpsRefusal("Refusing: --execute needs --confirm <token from the dry run>");
+    const S = await import("./service");
+    const reason = () => { const r = str("reason", /^[^\n]{3,120}$/, "<3-120 characters, no personal data>"); return r; };
+
+    switch (cmd) {
+      case "account lookup": {
+        if (execute) throw new OpsRefusal("Refusing: lookup is read-only");
+        let userId: string | null;
+        if (typeof flags.email === "string") {
+          if (opsEnv !== "test") throw new OpsRefusal("Refusing: a raw --email is not accepted here (it would be stored in the job execution); use --email-sha256 (prod.sh ops asks for the address at a hidden prompt)");
+          userId = await S.findUserId({ email: flags.email });
+        } else userId = await S.findUserId({ emailSha256: str("email-sha256", /^[0-9a-f]{64}$/, "<sha256 hex of the lower-cased email>") });
+        const look = userId ? await S.lookupAccount(userId) : null;
+        if (!look) { out("No account with that email."); code = 4; break; }
+        out(look);
+        break;
+      }
+      case "account delete": {
+        const userId = str("user", UUID, "<user id from account lookup>");
+        const verifiedBy = str("verified-by", /^(email-reply|signed-in-request)$/, "email-reply|signed-in-request") as "email-reply" | "signed-in-request";
+        if (!execute) {
+          const p = await S.previewDeletion(userId, now());
+          if (!p) { out("No such account (already deleted? use: account status / account resume --reference <MWC-...>)."); code = 4; break; }
+          out(p);
+          if (p.blockers.length) { out(`BLOCKED: ${p.blockers.join("; ")}`); code = 4; break; }
+          out(`To execute: account delete --user ${userId} --verified-by ${verifiedBy}${p.forfeitablePasses ? " --acknowledge-forfeiture" : ""} --execute --confirm ${p.confirmToken}`);
+          break;
+        }
+        const r = await S.executeDeletion({ userId, confirm: confirm(), operator: operator(), verifiedBy, acknowledgeForfeiture: flags["acknowledge-forfeiture"] === true, now: now() });
+        out(r);
+        if (r.status !== "COMPLETED") { out(`NOT FINISHED: deletion ${r.reference} is ${r.status}. Check: account status --reference ${r.reference}; re-run: account resume --reference ${r.reference}`); code = 4; }
+        break;
+      }
+      case "account status": {
+        const s = await S.deletionStatus(str("reference", REFERENCE, "<MWC-XXXX-XXXX>"));
+        if (!s) { out("No such deletion reference."); code = 4; break; }
+        out(s);
+        break;
+      }
+      case "account resume": {
+        const reference = str("reference", REFERENCE, "<MWC-XXXX-XXXX>");
+        if (!execute) {
+          const s = await S.deletionStatus(reference);
+          if (!s) { out("No such deletion reference."); code = 4; break; }
+          out(s);
+          if (s.status !== "COMPLETED") out(`To resume: account resume --reference ${reference} --execute --confirm ${reference}`);
+          break;
+        }
+        if (confirm() !== reference) { out("Confirmation mismatch: confirm with the reference."); code = 3; break; }
+        const r = await S.resumeDeletion({ reference, operator: operator(), now: now() });
+        out(r);
+        if (r.status !== "COMPLETED") code = 4;
+        break;
+      }
+      case "account suspend":
+      case "account unsuspend": {
+        const userId = str("user", UUID, "<user id from account lookup>");
+        const suspend = cmd === "account suspend";
+        const why = suspend ? reason() : "";
+        if (!execute) {
+          const look = await S.lookupAccount(userId);
+          if (!look) { out("No such account."); code = 4; break; }
+          out({ userId, maskedEmail: look.maskedEmail, suspended: look.suspended, activeSessions: look.activeSessions, effect: suspend ? "revoke every session; block sign-in, publishing and scheduling; hold scheduled deliveries" : "allow sign-in, publishing and scheduled deliveries again" });
+          out(`To execute: ${cmd} --user ${userId}${suspend ? ` --reason "${why}"` : ""} --execute --confirm ${suspend ? S.suspendToken(userId) : S.unsuspendToken(userId)}`);
+          break;
+        }
+        const r = suspend ? await S.suspend({ userId, reason: why, confirm: confirm(), operator: operator(), now: now() }) : await S.unsuspend({ userId, confirm: confirm(), operator: operator(), now: now() });
+        out(r);
+        break;
+      }
+      case "reports list": {
+        if (execute) throw new OpsRefusal("Refusing: reports list is read-only");
+        const status = (typeof flags.status === "string" ? flags.status : "open") as "open" | "resolved" | "all";
+        if (!["open", "resolved", "all"].includes(status)) throw new OpsRefusal("Refusing: --status open|resolved|all");
+        const rows = await S.listReports(status, Number(typeof flags.limit === "string" ? flags.limit : 50) || 50);
+        out(rows.length ? rows : "No reports.");
+        break;
+      }
+      case "reports show": {
+        if (execute) throw new OpsRefusal("Refusing: reports show is read-only");
+        const d = await S.showReports(str("card", SLUG, "<slug>"), { showContent: flags["show-content"] === true });
+        if (!d) { out("No such card."); code = 4; break; }
+        if (d.content) out("NOTE: --show-content prints the card text for moderation review only. Do not copy it anywhere.");
+        out(d);
+        break;
+      }
+      case "reports resolve": {
+        const slug = str("card", SLUG, "<slug>");
+        const decision = str("decision", /^(REMOVED|NO_ACTION|ACCOUNT_SUSPENDED|ESCALATED)$/, "REMOVED|NO_ACTION|ACCOUNT_SUSPENDED|ESCALATED") as (typeof S.REPORT_DECISIONS)[number];
+        if (!execute) {
+          const d = await S.showReports(slug, { showContent: false });
+          if (!d) { out("No such card."); code = 4; break; }
+          out({ card: slug, openReports: d.reports.filter((r) => !r.resolvedAt).length, decision });
+          out(`To execute: reports resolve --card ${slug} --decision ${decision} --execute --confirm ${slug}`);
+          break;
+        }
+        out(await S.resolveReports({ slug, decision, confirm: confirm(), operator: operator(), now: now() }));
+        break;
+      }
+      case "card remove": {
+        const slug = str("card", SLUG, "<slug>");
+        const why = reason();
+        if (!execute) {
+          const d = await S.showReports(slug, { showContent: false });
+          if (!d) { out("No such card."); code = 4; break; }
+          out({ card: d.card, effect: d.card.status === "PUBLISHED" ? "the share link stops working (status REMOVED); text and photo are kept until retention / account deletion" : `nothing: the card is ${d.card.status}` });
+          if (d.card.status === "PUBLISHED") out(`To execute: card remove --card ${slug} --reason "${why}" --execute --confirm ${slug}`);
+          break;
+        }
+        const r = await S.removeCard({ slug, reason: why, confirm: confirm(), operator: operator(), now: now() });
+        out(r);
+        if (!r.removed) code = 4;
+        break;
+      }
+      case "retention plan": {
+        if (execute) throw new OpsRefusal("Refusing: retention plan is the dry run; use retention execute --run <runId>");
+        const category = str("category", new RegExp(`^(${S.OPS_RETENTION_CATEGORIES.join("|")})$`), S.OPS_RETENTION_CATEGORIES.join("|")) as (typeof S.OPS_RETENTION_CATEGORIES)[number];
+        const p = await S.planRetention(category, now(), operator());
+        out(p);
+        if (p.candidates === 0) out("Nothing to delete.");
+        else if (p.overCap) { out(`BLOCKED: ${p.candidates} rows exceed the per-run cap of ${S.CAPS.retentionRows}; engineering review required.`); code = 4; }
+        else out(`To execute (within 24 h): retention execute --run ${p.runId} --execute --confirm ${p.planHash}`);
+        break;
+      }
+      case "retention execute": {
+        const runId = str("run", UUID, "<runId from retention plan>");
+        if (!execute) { out("Dry run: retention execute only runs with --execute --confirm <planHash> printed by retention plan."); break; }
+        const r = await S.executeRetention({ runId, confirm: confirm(), operator: operator(), now: now() });
+        out(r);
+        if (r.outcome !== "DELETED") code = r.outcome === "REFUSED_PLAN_MISMATCH" ? 3 : 4;
+        break;
+      }
+      case "retention report": {
+        if (execute) throw new OpsRefusal("Refusing: retention report is read-only");
+        out(await S.retentionReport(now()));
+        break;
+      }
+      default:
+        out(USAGE);
+        throw new OpsRefusal(`Refusing: unknown command "${cmd.replace(/[^\w -]/g, "")}"`);
+    }
+  } catch (e) {
+    const coded = e instanceof Error && "code" in e && typeof (e as { code: unknown }).code === "string" ? (e as Error & { code: string }) : null;
+    if (e instanceof OpsRefusal) { io.err(redact(e.message)); code = e.exitCode; }
+    else if (coded?.code === "CONFIRM_MISMATCH") { io.err(redact(coded.message)); code = 3; }
+    else if (coded && ["NOT_FOUND", "BLOCKED", "CAP_EXCEEDED", "FORFEITURE_NOT_ACKNOWLEDGED", "MALFORMED"].includes(coded.code)) { io.err(redact(`${coded.code}: ${coded.message}`)); code = 4; }
+    else { io.err(`ERROR: ${redact(e instanceof Error ? `${e.name}: ${e.message}` : "unexpected").slice(0, 300)}`); code = 1; }
+  }
+  io.out(`OPS_DONE exit=${code}`);
+  return code;
+}

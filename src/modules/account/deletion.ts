@@ -125,12 +125,25 @@ export type DeletionView = { id: string; status: DeletionStatus; reference: stri
  * (Phase 3G, F7/F8): the wallet is closed, every session revoked, schedules cancelled and passes forfeited atomically with the
  * confirmation, and the forfeiture acknowledgement is checked against the pass rows locked in that transaction.
  */
+export type DeletionOperator = { id: string; verifiedBy: OwnershipVerification };
+/** How a staff operator verified that the requester owns the account (B12; recorded in the audit log, never the evidence itself). */
+export const OWNERSHIP_VERIFICATIONS = ["email-reply", "signed-in-request"] as const;
+export type OwnershipVerification = (typeof OWNERSHIP_VERIFICATIONS)[number];
+
+/**
+ * B12: `operator` marks a deletion requested by the verified owner through support and carried out by staff with the operator CLI
+ * (self-service deletion is off). The recent-sign-in check is replaced by the operator's ownership verification attestation, which is
+ * recorded in the audit entry together with the operator reference. Everything else is the same workflow.
+ */
 export async function requestAccountDeletion(input: {
   user: { id: string; email: string }; authenticatedAt: Date; requestKey: string; confirmation: string; acknowledgeForfeiture: boolean; now: Date;
+  operator?: DeletionOperator;
 }, deps: DeletionDeps = {}): Promise<DeletionView> {
   if (!/^[A-Za-z0-9_-]{8,80}$/.test(input.requestKey)) throw new DeletionRejectedError("MALFORMED", "Invalid request key");
   if (input.confirmation !== DELETION_CONFIRMATION) throw new DeletionRejectedError("CONFIRMATION_REQUIRED", `Type ${DELETION_CONFIRMATION} to confirm`);
-  if (input.now.getTime() - input.authenticatedAt.getTime() > RECENT_AUTH_MS || input.authenticatedAt > input.now) {
+  if (input.operator) {
+    if (!/^[A-Za-z0-9._-]{2,80}$/.test(input.operator.id) || !OWNERSHIP_VERIFICATIONS.includes(input.operator.verifiedBy)) throw new DeletionRejectedError("MALFORMED", "Invalid operator attestation");
+  } else if (input.now.getTime() - input.authenticatedAt.getTime() > RECENT_AUTH_MS || input.authenticatedAt > input.now) {
     throw new DeletionRejectedError("RECENT_AUTH_REQUIRED", "For your security, please sign in again before deleting your account.");
   }
   const summary = await deletionSummary(input.user.id, input.now);
@@ -161,7 +174,7 @@ export async function requestAccountDeletion(input: {
       RETURNING id::text`;
     await tx.$executeRaw`UPDATE "AccountDeletion" SET status = 'IDENTITY_CONFIRMED', "identityConfirmedAt" = ${input.now}, "updatedAt" = ${input.now} WHERE id = ${row.id}::uuid`;
     await restrict(tx, { id: row.id, accountId: acc.id, userId: input.user.id, status: "IDENTITY_CONFIRMED", resumeAt: null, reference }, input.now);
-    await tx.auditLog.create({ data: { action: "account.deletion_confirmed", actorId: input.user.id, meta: { forfeitable } } });
+    await tx.auditLog.create({ data: { action: "account.deletion_confirmed", actorId: input.user.id, meta: input.operator ? { forfeitable, via: "operator", operator: input.operator.id, verifiedBy: input.operator.verifiedBy } : { forfeitable } } });
     return { id: row.id, fresh: true };
   }, { timeout: 15_000, maxWait: 15_000 });
   await advanceDeletion(created.id, input.now, deps);
