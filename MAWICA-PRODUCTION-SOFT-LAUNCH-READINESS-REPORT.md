@@ -295,6 +295,29 @@ The owner ran plain `prod.sh roles ce9f4ca7c0bd` (no `ROTATE`). Output: written,
 12. **Mobile:** real-device checks on iOS Safari and Android Chrome for the home page, sign-in, the card editor and a card view.
 13. **Rollback rehearsal:** note the image digest shown by `prod.sh status`. A re-run of `web` with the same tag is a no-op.
 
+### Permissions fix, 7 December 2026: verified; ready for the private web deployment (main `5578ad980fd2`, PR #37)
+
+The owner ran `prod.sh roles-resume ce9f4ca7c0bd`, which redeployed the jobs with the PR #37 role SQL and created no new passwords. Execution `caj-mawica-prd-dbroles-lllpemy` **Succeeded** (01:20:24–01:20:58 UTC), exit 0.
+
+**In-database evidence (job log; the job stops at the first error):**
+- `ROLES_OK`, `APP_CHECK_OK`, `MIGRATOR_CHECK_OK` and `CHECKS_OK`.
+- **`_prisma_migrations`:** `mawica_app` can now only read it. The role SQL raises if the app has INSERT, UPDATE, DELETE or TRUNCATE on it, or anything other than SELECT, INSERT, UPDATE and DELETE on the application tables.
+- **Migrations:** 22 applied, 0 failed or rolled back; latest `20261208090000_billing_job_runs`.
+- **Schema:** 45 tables (44 application tables plus `_prisma_migrations`), 138 indexes, 209 constraints, 25 enabled triggers, 4 truncate guards (append-only ledger and event tables).
+- **Rows:** only `Plan` (2), `PlanEntitlement` (6) and `_prisma_migrations` (22). `free` and `plus` are active and **not purchasable**, with 3 entitlements each.
+- **Roles:** `mawica_app` and `mawica_migrator` can log in with no superuser, create-database or create-role rights; connection limits 15 and 5.
+
+**No rotation:**
+- The four database secrets still have their single write at 00:36:43 UTC (created equals updated), and there were no Key Vault writes after 00:40.
+- The job's sign-ins as both roles used the existing Key Vault passwords.
+
+**Unchanged:**
+- The migration job has 1 execution and no web app exists.
+- Images `ce9f4ca7c0bd`: web `sha256:48acd714f10d…`, migrate `sha256:33b992ed6769…`. No rebuild.
+- Staging: `ca-mawica-stg--0000020` running, 16 IP rules, no writes since 23:00 UTC.
+
+**Decision: GO for the private web deployment** on owner approval, with sender `no-reply@mail.mawica.com`, owner-IP ingress, and alerts on.
+
 ## 2. Outstanding launch blockers (free-only)
 
 | # | Blocker | Owner | Effort |
