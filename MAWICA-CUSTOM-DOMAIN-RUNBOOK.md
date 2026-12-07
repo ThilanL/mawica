@@ -13,7 +13,9 @@ Companions: `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md` (whole launch plan)
 | 12:09 | Invariants after step 3 | `EMAIL_DELIVERY_ENABLED=0`, no Stripe variables, `MAWICA_DEPLOY_ENV=production`. Checkout and subscription → 404. Runtime URL still the Azure host. Only the 2 scheduled-query alerts; **no** web test and no health-down alert. |
 | before 12:17 | **Step 4a/4b done (owner, GoDaddy):** `www` TTL 3600 → 600 (value still `mawica.com.`); added TXT `asuid.www` (TTL 600). | Both `ns07` and `ns08` serve `asuid.www` TXT = the verification ID and `www CNAME mawica.com.` TTL 600. Apex A records, `staging`, `send.mail`, `resend._domainkey.mail` (identical on both servers), `_dmarc`, `_domainconnect` and NS are unchanged from the snapshot. No CAA, no apex MX. Cloudflare (1.1.1.1) and Google (8.8.8.8) already return TTL 600 and the TXT. SOA serial `2026120701`. |
 | before 12:21 | **Step 4c done (owner, GoDaddy):** `www` CNAME → `ca-mawica-prd.orangeforest-78f987e0.australiaeast.azurecontainerapps.io` (TTL 600). | At 12:21, `ns07`, `ns08`, 8.8.8.8 and 1.1.1.1 all return the new CNAME, which resolves to `4.195.38.209` (the environment IP), plus the `asuid.www` TXT (equal to the app's `customDomainVerificationId`). Apex, `staging`, `send.mail`, Resend DKIM (same hash everywhere), `_dmarc`, `_domainconnect` and NS are unchanged; no CAA. App: Succeeded/Running, `ulfh7cy` Healthy at 100%, image unchanged, 17 rules (owner + `certval-01…16` = the approved list), no custom domain yet. `https://www.mawica.com` fails TLS and `http://` returns 404 from Azure ingress, both expected until it is bound. |
-| next | Step 5: `hostname add` + `hostname bind --validation-method CNAME` (owner). `SITE_URL` and the rules stay unchanged until the certificate is Succeeded. | — |
+| ~12:30 | **Step 5 done (owner):** `hostname add` + `hostname bind --validation-method CNAME`. Managed certificate **`mc-cae-mawica-prd-www-mawica-com-4297`** issued. | At 12:35, read-only: <br>• Certificate `Succeeded`, subject `www.mawica.com`, validation CNAME. <br>• Binding `www.mawica.com` → `SniEnabled` with that certificate. <br>• TLS: leaf `CN=www.mawica.com`, SAN `DNS:www.mawica.com`, issuer **GeoTrust TLS RSA CA G1** (DigiCert) → **DigiCert Global Root G2**, valid **7 Dec 2026 → 7 Jun 2027**, `Verify return code: 0 (ok)`, SHA-256 `B3:DA:82:34:…:9A:4C:34`. <br>• `https://www.mawica.com/api/health` → **200** `{"status":"ok"}` over HTTP/2 with normal certificate verification. `http://www.mawica.com/about` → **301** `https://www.mawica.com/about`. HSTS, CSP and `X-Frame-Options` are present. <br>• Still 17 rules (owner = current IP; `certval-01…16` = the approved list). Image `48acd714f10d…`, `ulfh7cy` Healthy at 100%, same replica, 0 restarts. <br>• `EMAIL_DELIVERY_ENABLED=0`, no Stripe variables, billing → 404. No web test or metric alert. <br>• DNS on `ns07`/`ns08` matches the expected state. Staging app unchanged (`--0000020`). The only staging activity-log writes today (00:38–00:48) are Azure's own load-balancer maintenance in the platform-managed `ME_cae-mawica-stg…` group. |
+| 12:40 | Step 6 prepared: ARM validation **passed**. What-If (`SITE_URL=https://www.mawica.com`, `OWNER_CIDR` = current IP, no `CERT_VALIDATION`): no create or delete. **Custom domain and certificate carried forward unchanged**: no delta on `customDomains`; after-state = `www.mawica.com` / `SniEnabled` / `mc-…-4297`. The managed certificate (an environment child, not in the template) is `Ignore`, so it is never removed. Real changes only: <br>• `certval-01…16` **deleted** (after-state rules = `owner` only); <br>• `NEXT_PUBLIC_SITE_URL` and `BETTER_AUTH_URL` → `https://www.mawica.com`; <br>• everything else is the known What-If artefacts. Image `48acd714f10d…` unchanged; `EMAIL_PROVIDER=resend`, `EMAIL_FROM_AUTH=no-reply@mail.mawica.com`, `EMAIL_DELIVERY_ENABLED=0`, `MAWICA_DEPLOY_ENV=production`. No web test (the rule list is not empty). | — |
+| next | Step 6 (owner approval): `SITE_URL` switch and back to owner-only. | — |
 
 ## 1. Why a validation mode is needed (verified 7 December 2026)
 
@@ -143,11 +145,31 @@ az containerapp hostname bind --hostname www.mawica.com -g rg-mawica-prod-aue -n
 - Wait for the certificate to show `Succeeded` (`az containerapp env certificate list … --managed-certificates-only`).
 - If it stays Pending for more than about 30 minutes, re-check the DigiCert lists (step 1). Re-running `bind` resubmits.
 
-**6. Back to owner-only and switch the runtime URL in one run.** The custom domain and certificate are carried forward from the live app:
+**6. Back to owner-only and switch the runtime URL in one run.** The custom domain and certificate are carried forward from the live app (`prod.sh` reads `customDomains[0]` and refuses `SITE_URL=www` unless they are present):
 ```bash
+cd ~/Projects/mawica-web && git rev-parse --short HEAD && git diff --quiet origin/main -- infra/ && echo "infra == main"
+export AZURE_CONFIG_DIR=$HOME/.azure-mawica
 APPROVED=yes PROD_SUBSCRIPTION=1b2de81e-beec-4c37-8d3e-8accaa5def36 SITE_URL=https://www.mawica.com OWNER_CIDR="$(curl -s https://api.ipify.org)/32" infra/production/prod.sh web ce9f4ca7c0bd
 ```
-Expect "removing the temporary certificate-validation rules" (or 1 rule), `ipRules: 1`, and the domain `www.mawica.com`.
+Do **not** set `CERT_VALIDATION`, `LAUNCH`, `ALERTS` or `EMAIL_DELIVERY`. The sender is carried forward and email delivery defaults to 0.
+
+Expect:
+- "note: removing the temporary certificate-validation rules (certval-*)…";
+- `"state": "Succeeded"`, `"ipRules": 1`;
+- `NEXT_PUBLIC_SITE_URL` and `BETTER_AUTH_URL` changed, which creates **a new revision** (environment variables are revision-scoped).
+
+Then Claude verifies read-only: 1 rule (owner), domain and certificate still bound, new revision Healthy at 100%, the same image digest, env as above, and no web test.
+
+**6a. GitHub variable (owner, after step 6 is verified).** `PROD_SMOKE_TEST_URL` is the Azure host today. Set it to `https://www.mawica.com`, or delete it so the workflow falls back to `PROD_URL=https://www.mawica.com`:
+```bash
+gh variable set PROD_SMOKE_TEST_URL --body "https://www.mawica.com" -R ThilanL/mawica
+```
+Keep `PROD_IP_RESTRICTED=1`: the workflow's smoke test then expects **403** from the GitHub runner, which is correct while private. Nothing triggers the workflow; this only affects the next manual run.
+
+**After step 6, the Azure default host:**
+- still serves the app (owner-only);
+- sign-in and publishing from it are refused (its Origin is no longer trusted, so those requests get 403);
+- sessions created there do not carry over. Test accounts simply sign in again on www.
 
 **7. Private www testing** (§6). Then the apex forwarding (D3) and its checks.
 
@@ -209,7 +231,7 @@ Expect "removing the temporary certificate-validation rules" (or 1 rule), `ipRul
 |---|---|---|
 | Validation mode must end now (any reason) | `APPROVED=yes … OWNER_CIDR=<ip>/32 prod.sh web ce9f4ca7c0bd` (no `CERT_VALIDATION`) | Back to the single owner rule in about 5 minutes. The certificate stays if already issued. |
 | Certificate stuck Pending | Re-check the DigiCert lists; re-run `hostname bind`. To abandon: `az containerapp hostname delete --hostname www.mawica.com …`, then the line above. | No user impact (private). |
-| www misbehaves after the URL switch | `SITE_URL= … OWNER_CIDR=<ip>/32 prod.sh web ce9f4ca7c0bd`, i.e. an empty SITE_URL (back to the Azure host). | Auth, links and QR codes back on the Azure host. |
+| www misbehaves after the URL switch | **Note:** `prod.sh` carries `SITE_URL` forward, so passing an empty value keeps www and does **not** revert. Revert the two runtime URLs directly (same image, new revision; ingress rules and the www binding untouched): `az containerapp update -g rg-mawica-prod-aue -n ca-mawica-prd --subscription 1b2de81e-beec-4c37-8d3e-8accaa5def36 --set-env-vars NEXT_PUBLIC_SITE_URL=https://ca-mawica-prd.orangeforest-78f987e0.australiaeast.azurecontainerapps.io BETTER_AUTH_URL=https://ca-mawica-prd.orangeforest-78f987e0.australiaeast.azurecontainerapps.io`. Later `prod.sh` runs then carry the Azure host forward, because a live Azure-host URL maps back to an empty `SITE_URL`. | Auth, links and QR codes back on the Azure host in about 2 minutes. |
 | Undo the DNS | GoDaddy: `www` CNAME back to `mawica.com`. Delete `asuid.www` (optional). Remove the apex forwarding (GoDaddy restores its A records). | Propagation ≤ TTL (600 s once lowered). |
 | Remove the binding completely | `az containerapp hostname delete --hostname www.mawica.com -g rg-mawica-prod-aue -n ca-mawica-prd`, then `prod.sh web` with `CUSTOM_DOMAIN=` and `SITE_URL=` empty. Optionally delete the managed certificate from the environment. | Back to today's state. |
 | Image | Not changed by this plan (`ce9f4ca7c0bd`). | — |

@@ -236,7 +236,7 @@ Prices are from provider pages, gathered 7 December 2026. Confirm at sign-up. Mi
 | Change | Rollback | Time |
 |---|---|---|
 | New image (content fixes) | `prod.sh web <previous tag>` (digest-pinned; `ce9f4ca7c0bd` is the known-good one). No migration in the content release. | ~5 min |
-| Runtime URL switch to www | `SITE_URL=` (empty) `… prod.sh web <tag>`: back to the Azure host. | ~5 min |
+| Runtime URL switch to www | `az containerapp update … --set-env-vars NEXT_PUBLIC_SITE_URL=<azure host> BETTER_AUTH_URL=<azure host>` (`prod.sh` carries `SITE_URL` forward, so an empty value does not revert; see the runbook §7). | ~2 min |
 | `www` CNAME | Restore `www CNAME mawica.com` at GoDaddy (TTL 600 s set beforehand). | 10–60 min |
 | Apex forwarding | Remove the forwarding in GoDaddy; GoDaddy restores its parked A records. | 10–60 min |
 | Going public | `OWNER_CIDR=<ip>/32 … prod.sh web <tag>` without `LAUNCH`: back to private (the restriction is re-applied). | ~5 min |
