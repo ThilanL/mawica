@@ -18,6 +18,7 @@ const ALLOWED = {
   POST: new Set(["/email-otp/send-verification-otp", "/sign-in/email-otp", "/sign-out"]),
 } as const;
 const MAX_BODY = 2048;
+const ELIGIBILITY_REQUIRED = "Please confirm you're 13 or older (with a parent's or guardian's agreement if you're under 18) and that you agree to the Terms and Privacy Policy.";
 
 const json = (body: unknown, status: number, extra: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store", ...extra } });
@@ -62,6 +63,9 @@ async function handle(req: Request, method: "GET" | "POST") {
     if (!email) return json({ error: "Enter a valid email address." }, 400);
     if (path === "/email-otp/send-verification-otp") {
       if (body.type !== "sign-in") return json({ error: "Not found" }, 404);
+      // Eligibility (Terms): 13 or older, with a parent's or guardian's agreement if under 18, and agreement to the Terms and Privacy
+      // Policy. The sign-in form requires the tick before it asks for a code; refused here too, before any rate-limit hit or email.
+      if (body.eligibilityConfirmed !== true) return json({ error: ELIGIBILITY_REQUIRED, code: "ELIGIBILITY_REQUIRED" }, 400);
       const [byEmail, byIp, global] = await Promise.all([
         hit(hashFor("otp-send-email", email), LIMITS.sendPerEmail.limit, LIMITS.sendPerEmail.window),
         hit(hashFor("otp-send-ip", ip), LIMITS.sendPerIp.limit, LIMITS.sendPerIp.window),

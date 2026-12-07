@@ -42,7 +42,7 @@ async function call(path, { method = "GET", body, raw, cookie, origin = ORIGIN, 
   return { status: res.status, json, text, setCookie: res.headers.getSetCookie?.() ?? [], headers: res.headers };
 }
 const cookieOf = (sc) => sc.map((c) => c.split(";")[0]).join("; ");
-const sendOtp = (email, ip) => call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email, type: "sign-in" }, ip });
+const sendOtp = (email, ip) => call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email, type: "sign-in", eligibilityConfirmed: true }, ip });
 const signIn = (email, otp, ip) => call("/api/auth/sign-in/email-otp", { method: "POST", body: { email, otp }, ip });
 async function login(email) {
   const ip = newIp();
@@ -67,7 +67,7 @@ const usedOtps = new Set();
   check("1b every endpoint outside the allowlist is 404", codes.every((c) => c === 404), codes.join(","));
   const other = await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email: A, type: "forget-password" }, ip: newIp() });
   check("1c OTP request of any type other than sign-in is refused", other.status === 404, `status ${other.status}`);
-  const bad = await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email: "not-an-email", type: "sign-in" }, ip: newIp() });
+  const bad = await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email: "not-an-email", type: "sign-in", eligibilityConfirmed: true }, ip: newIp() });
   check("1d malformed email is a 400, nothing sent", bad.status === 400 && !outbox().some((m) => m.to === "not-an-email"));
   const nonJson = await call("/api/auth/sign-out", { method: "POST", raw: "x=1", headers: { "content-type": "text/plain" } });
   check("1e non-JSON POST is 415", nonJson.status === 415, `status ${nonJson.status}`);
@@ -163,7 +163,7 @@ let alice;
   const evil = await call("/api/auth/sign-out", { method: "POST", cookie: c.cookie, body: {}, origin: "https://evil.example" });
   const still = await call("/api/account/profile", { cookie: c.cookie });
   check("8a cross-origin sign-out blocked (403), session survives", evil.status === 403 && still.status === 200, `status ${evil.status}`);
-  const evilSend = await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email: A, type: "sign-in" }, origin: "https://evil.example", ip: newIp() });
+  const evilSend = await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email: A, type: "sign-in", eligibilityConfirmed: true }, origin: "https://evil.example", ip: newIp() });
   check("8b cross-origin OTP request blocked", evilSend.status === 403, `status ${evilSend.status}`);
   const noOrigin = await call("/api/auth/sign-out", { method: "POST", cookie: c.cookie, body: {}, origin: null });
   check("8c cookie-bearing POST without Origin blocked", noOrigin.status === 403, `status ${noOrigin.status}`);
@@ -191,7 +191,7 @@ let alice;
   check("10a OTP send limited per client IP (3/min, then 429)", st.slice(0, 3).every((s) => s === 200) && st.slice(3).every((s) => s === 429), st.join(","));
   check("10b a different client IP is unaffected", (await sendOtp(mail("rl9"), newIp())).status === 200);
   const ip2 = newIp(); const st2 = [];
-  for (let i = 0; i < 5; i++) st2.push((await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email: mail(`sp${i}`), type: "sign-in" }, ip: ip2, headers: { "x-mawica-client-ip": `198.51.100.${i}` } })).status);
+  for (let i = 0; i < 5; i++) st2.push((await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email: mail(`sp${i}`), type: "sign-in", eligibilityConfirmed: true }, ip: ip2, headers: { "x-mawica-client-ip": `198.51.100.${i}` } })).status);
   check("10c a client-supplied x-mawica-client-ip header cannot dodge the limit", st2.slice(3).every((s) => s === 429), st2.join(","));
   const victim = mail("victim"); const vs = [];
   for (let i = 0; i < 7; i++) vs.push((await sendOtp(victim, newIp())).status);

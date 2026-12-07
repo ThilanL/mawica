@@ -8,9 +8,9 @@ import { db } from "@/lib/db";
 const stamp = Date.now();
 let n = 0;
 const fresh = () => ({ email: `ae${++n}+${stamp}@auth-email.example.test`, ip: `10.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${n}` });
-const post = async (email: string, ip: string) => {
+const post = async (email: string, ip: string, extra: Record<string, unknown> = { eligibilityConfirmed: true }) => {
   const { POST } = await import("@/app/api/auth/[...all]/route");
-  return POST(new Request("http://localhost:3000/api/auth/email-otp/send-verification-otp", { method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000", "x-forwarded-for": ip }, body: JSON.stringify({ email, type: "sign-in" }) }));
+  return POST(new Request("http://localhost:3000/api/auth/email-otp/send-verification-otp", { method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000", "x-forwarded-for": ip }, body: JSON.stringify({ email, type: "sign-in", ...extra }) }));
 };
 const stored = (email: string) => db.verification.count({ where: { identifier: `sign-in-otp-${email}` } });
 
@@ -35,6 +35,20 @@ describe("sign-in code email (route -> Better Auth -> email service)", () => {
     expect(line.otp).toMatch(/^\d{6}$/);
     expect(line.subject).not.toContain(line.otp);
     expect(await stored(email)).toBe(1);
+  });
+
+  it("refuses to send a code unless age eligibility and agreement are confirmed: 400, nothing sent or stored", async () => {
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "ae-")), "o.jsonl");
+    vi.stubEnv("MAIL_LOCAL_OUTBOX", file);
+    for (const extra of [{}, { eligibilityConfirmed: false }, { eligibilityConfirmed: "true" }, { eligibilityConfirmed: 1 }]) {
+      const { email, ip } = fresh();
+      const res = await post(email, ip, extra);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ code: "ELIGIBILITY_REQUIRED" });
+      expect(await stored(email)).toBe(0);
+      expect(await db.user.count({ where: { email } })).toBe(0);
+    }
+    expect(existsSync(file)).toBe(false);
   });
 
   it("production without a provider: generic 503, nothing readable written, no stored code, no user", async () => {
