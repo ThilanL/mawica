@@ -123,7 +123,7 @@
       "type": "array",
       "defaultValue": [],
       "metadata": {
-        "description": "Pre-launch owner-only access. Empty = public (launch)."
+        "description": "Pre-launch access: [{name, cidr, description?}]. 'owner' (the owner's /32) and, only while the www managed certificate is issued (prod.sh CERT_VALIDATION=yes), temporary 'certval-NN' DigiCert validation ranges. Empty = public (launch)."
       }
     },
     "existingSecrets": {
@@ -252,7 +252,7 @@
           "name": "[parameters('ingressAllowCidrs')[copyIndex('ipRules')].name]",
           "ipAddressRange": "[parameters('ingressAllowCidrs')[copyIndex('ipRules')].cidr]",
           "action": "Allow",
-          "description": "production pre-launch access (removed at launch)"
+          "description": "[if(contains(parameters('ingressAllowCidrs')[copyIndex('ipRules')], 'description'), parameters('ingressAllowCidrs')[copyIndex('ipRules')].description, 'production pre-launch access (removed at launch)')]"
         }
       }
     ],

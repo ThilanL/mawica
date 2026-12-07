@@ -1,0 +1,25 @@
+{
+  "purpose": "TEMPORARY Allow rules (prod.sh web CERT_VALIDATION=yes) so DigiCert can validate the www.mawica.com Container Apps managed certificate while production stays owner-only. Union of DigiCert's two published lists (the HTTP validation page that Microsoft Learn links, and the MPIC remote-perspective agents). Re-check both pages and update 'retrieved' before every use (prod.sh refuses a list older than 30 days).",
+  "source": "https://knowledge.digicert.com/alerts/ip-address-domain-validation",
+  "also": "https://knowledge.digicert.com/solution/using-mpic-to-verify-domain-control#allowlist",
+  "retrieved": "2026-12-07",
+  "pages_last_modified": { "ip-address-domain-validation": "05/06/2026", "using-mpic-to-verify-domain-control": "09/23/2026" },
+  "cidrs": [
+    "216.168.249.9/32",
+    "216.168.240.4/32",
+    "216.168.247.9/32",
+    "202.65.16.4/32",
+    "54.185.245.130/32",
+    "13.58.90.0/32",
+    "52.17.48.104/32",
+    "18.193.239.14/32",
+    "54.227.165.213/32",
+    "54.241.89.140/32",
+    "52.78.185.62/32",
+    "52.197.215.146/32",
+    "13.232.96.181/32",
+    "54.169.250.231/32",
+    "18.166.173.162/32",
+    "56.228.59.9/32"
+  ]
+}

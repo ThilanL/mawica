@@ -56,8 +56,16 @@ elif has("deployment", "group", "create"):
             print("'where' operator: Failed to resolve column or scalar expression named 'ContainerAppName_s'", file=sys.stderr)
             rc = 1
         else:
+            prev = st.get("app") or {}
             st["app"] = {"rules": len(cidrs) if not st.get("drop_ip_rules") else 0, "state": "Succeeded",
-                          "from": next((x.split("=", 1)[1] for x in a if x.startswith("emailFromAuth=")), "")}
+                          "cidrs": cidrs if not st.get("drop_ip_rules") else [],
+                          "from": next((x.split("=", 1)[1] for x in a if x.startswith("emailFromAuth=")), ""),
+                          "site": next((x.split("=", 1)[1] for x in a if x.startswith("siteUrl=")), "") or None,
+                          "domain": next((x.split("=", 1)[1] for x in a if x.startswith("customDomainName=")), "") or prev.get("domain"),
+                          "cert": next((x.split("=", 1)[1] for x in a if x.startswith("customDomainCertificateId=")), "") or prev.get("cert")}
+        if st.get("inject_rule") and "app" in st:  # something outside prod.sh added a rule (must be caught)
+            st["app"]["cidrs"] = st["app"]["cidrs"] + [{"name": "rogue", "cidr": "0.0.0.0/0"}]
+            st["app"]["rules"] += 1
         st["last_web_cidrs"] = cidrs
         with open(state_path, "w") as f:
             json.dump(st, f)
@@ -82,8 +90,11 @@ elif has("containerapp", "show"):
         rc = 1  # no web app yet (first-time setup)
     elif "customDomains[0].name" in arg("--query"):  # prod.sh app_params: the live settings it carries forward
         live = st["app"]
-        out = json.dumps({"d": None, "c": None, "s": live.get("site"), "f": live.get("from"),
-                          "r": [{"name": "owner", "ipAddressRange": "20.53.1.7/32", "action": "Allow"}] * live["rules"]})
+        rules = [{"name": c["name"], "ipAddressRange": c["cidr"], "action": "Allow"} for c in live["cidrs"]] if "cidrs" in live \
+            else [{"name": "owner", "ipAddressRange": "20.53.1.7/32", "action": "Allow"}] * live["rules"]
+        out = json.dumps({"d": live.get("domain"), "c": live.get("cert"), "s": live.get("site"), "f": live.get("from"), "r": rules})
+    elif "ipSecurityRestrictions[].name" in arg("--query"):  # prod.sh deploy_web: names of the live rules
+        out = "\n".join(c["name"] for c in st["app"].get("cidrs", [{"name": "owner"}] * st["app"]["rules"]))
     elif "length(" in arg("--query") and "{" not in arg("--query"):
         out = str(st["app"]["rules"])
     else:

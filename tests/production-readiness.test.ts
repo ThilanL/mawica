@@ -189,7 +189,7 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
   const sh = read("infra/production/prod.sh");
   const STUB = resolve(ROOT, "tests/fixtures/prod-az-stub");
   const DB = ["pg-app-password", "pg-migrate-password", "database-app-url", "database-migrate-url"];
-  type State = { secrets: string[]; last_web_cidrs?: unknown; app?: unknown; grant_delay?: number; pull_failures?: number; kql_error?: boolean; drop_ip_rules?: boolean; deployments?: { passwords: boolean; unreadable: boolean }[]; role_job_runs?: number; drop_secret_writes?: boolean; job_starts?: string[]; job_updates?: string[] };
+  type State = { secrets: string[]; last_web_cidrs?: unknown; app?: unknown; inject_rule?: boolean; grant_delay?: number; pull_failures?: number; kql_error?: boolean; drop_ip_rules?: boolean; deployments?: { passwords: boolean; unreadable: boolean }[]; role_job_runs?: number; drop_secret_writes?: boolean; job_starts?: string[]; job_updates?: string[] };
   const run = (mode: string, initial: State, extra: Record<string, string> = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "prod-roles-"));
     const state = join(dir, "state.json");
@@ -404,5 +404,96 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
     expect(sh).not.toMatch(/=\([^)\n]*<\(/); // e.g. rot=(--parameters "@"<(...)) is closed before az runs
     expect(sh).not.toContain("2>/dev/null && ok=1 || ok=0");
     expect(sh).not.toMatch(/with ROTATE=yes only after investigating/);
+  });
+
+  describe("CERT_VALIDATION=yes: temporary DigiCert rules for the www managed certificate (Option A, 7 December 2026)", () => {
+    const list = JSON.parse(read("infra/production/cert-validation-cidrs.json")) as { source: string; retrieved: string; cidrs: string[] };
+    const env = { APPROVED: "yes", EMAIL_FROM_AUTH: "no-reply@mail.mawica.com", CERT_VALIDATION_TODAY: list.retrieved };
+    const ready = (extra: Partial<State> = {}): State => ({ secrets: [...base().secrets, ...DB], grant_delay: -5, ...extra } as State);
+    type Rule = { name: string; cidr: string; description?: string };
+    const py = (args: string[]) => spawnSync("python3", ["-I", resolve(ROOT, "infra/production/cert_validation.py"), ...args], { encoding: "utf8" });
+    const listFile = (body: unknown) => { const f = join(mkdtempSync(join(tmpdir(), "certval-")), "l.json"); writeFileSync(f, JSON.stringify(body)); return f; };
+
+    it("the committed list is DigiCert's published ranges: public IPv4, /24 or narrower, dated", () => {
+      expect(list.source).toMatch(/^https:\/\/(knowledge|docs|www)\.digicert\.com\//);
+      expect(list.retrieved).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(list.cidrs.length).toBeGreaterThan(0);
+      const r = py([resolve(ROOT, "infra/production/cert-validation-cidrs.json"), "20.53.1.7/32", list.retrieved]);
+      expect(r.status, r.stderr).toBe(0);
+      const rules = JSON.parse(r.stdout) as Rule[];
+      expect(rules[0]).toEqual({ name: "owner", cidr: "20.53.1.7/32" });
+      expect(rules.slice(1).map((x) => x.name)).toEqual(list.cidrs.map((_, i) => `certval-${String(i + 1).padStart(2, "0")}`));
+      expect(rules.slice(1).every((x) => x.description?.startsWith("TEMPORARY"))).toBe(true);
+    });
+
+    it("refuses anything that could open the app to everyone, and a stale or unsourced list", () => {
+      const good = { source: list.source, retrieved: "2026-12-07", cidrs: ["216.168.247.9/32"] };
+      expect(py([listFile(good), "20.53.1.7/32", "2026-12-07"]).status).toBe(0);
+      const bad: [string, unknown, string?][] = [
+        ["everyone", { ...good, cidrs: ["0.0.0.0/0"] }],
+        ["wide", { ...good, cidrs: ["216.168.0.0/16"] }],
+        ["private", { ...good, cidrs: ["10.0.0.0/24"] }],
+        ["host bits", { ...good, cidrs: ["216.168.247.9/24"] }],
+        ["ipv6", { ...good, cidrs: ["2001:db8::/48"] }],
+        ["empty", { ...good, cidrs: [] }],
+        ["duplicate", { ...good, cidrs: ["216.168.247.9/32", "216.168.247.9/32"] }],
+        ["too many", { ...good, cidrs: Array.from({ length: 41 }, (_, i) => `216.168.247.${i}/32`) }],
+        ["not digicert", { ...good, source: "https://example.com/ips" }],
+        ["stale", good, "2027-01-20"],
+        ["future", { ...good, retrieved: "2026-12-30" }, "2026-12-07"],
+      ];
+      for (const [why, body, today] of bad) expect(py([listFile(body), "20.53.1.7/32", today ?? "2026-12-07"]).status, why).toBe(1);
+      expect(py([listFile(good), "0.0.0.0/0", "2026-12-07"]).status).toBe(1); // the owner rule is checked here too
+    });
+
+    it("adds the DigiCert ranges next to the owner rule; never public, never without the owner, never with LAUNCH", () => {
+      const r = run("web", ready(), { ...env, CERT_VALIDATION: "yes" });
+      expect(r.status, r.out).toBe(0);
+      const rules = r.st.last_web_cidrs as Rule[];
+      expect(rules[0]).toEqual({ name: "owner", cidr: "20.53.1.7/32" });
+      expect(rules.slice(1).map((x) => x.cidr)).toEqual(list.cidrs);
+      expect(r.out).toContain("certificate-validation mode");
+      expect(r.out).toContain("NOT public");
+      for (const extra of [{ LAUNCH: "yes" }, { OWNER_CIDR: "" }, { OWNER_CIDR: "0.0.0.0/0" }] as Record<string, string>[]) {
+        const x = run("web", ready(), { ...env, CERT_VALIDATION: "yes", ...extra });
+        expect(x.status, JSON.stringify(extra)).toBe(1);
+        expect(x.st.deployments, JSON.stringify(extra)).toBeUndefined();
+      }
+    });
+
+    it("the next run without CERT_VALIDATION removes the temporary rules (back to owner-only)", () => {
+      const first = run("web", ready(), { ...env, CERT_VALIDATION: "yes" });
+      const again = run("web", { ...first.st, deployments: [] } as State, { ...env, OWNER_CIDR: "" });
+      expect(again.status, again.out).toBe(0);
+      expect(again.st.last_web_cidrs).toEqual([{ name: "owner", cidr: "20.53.1.7/32" }]);
+      expect(again.out).toContain("removing the temporary certificate-validation rules");
+    });
+
+    it("stops when the live rules differ from those deployed (a rule added outside prod.sh)", () => {
+      const r = run("web", ready({ inject_rule: true }), { ...env, CERT_VALIDATION: "yes" });
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("STOP: the live ingress rules");
+    });
+
+    it("SITE_URL=https://www.mawica.com only once www is bound with its certificate", () => {
+      const early = run("web", ready(), { ...env, SITE_URL: "https://www.mawica.com" });
+      expect(early.status).toBe(1);
+      expect(early.out).toContain("needs www.mawica.com bound");
+      expect(early.st.deployments).toBeUndefined();
+      const bound = { app: { rules: 1, state: "Succeeded", from: "no-reply@mail.mawica.com", cidrs: [{ name: "owner", cidr: "20.53.1.7/32" }], domain: "www.mawica.com", cert: "/subscriptions/x/managedCertificates/mc-www" } };
+      const ok = run("web", ready(bound as Partial<State>), { ...env, OWNER_CIDR: "", SITE_URL: "https://www.mawica.com" });
+      expect(ok.status, ok.out).toBe(0);
+      expect((ok.st.app as { site: string; domain: string; cert: string })).toMatchObject({ site: "https://www.mawica.com", domain: "www.mawica.com", cert: "/subscriptions/x/managedCertificates/mc-www" });
+    });
+
+    it("app.json: rules carry their description; validation mode never creates the public availability test", () => {
+      const copy = (app as unknown as { variables: { copy: { name: string; input: Record<string, string> }[] } }).variables.copy.find((c) => c.name === "ipRules")!;
+      expect(copy.input.action).toBe("Allow");
+      expect(copy.input.description).toContain("'description'");
+      for (const t of ["Microsoft.Insights/webtests", "Microsoft.Insights/metricAlerts"]) {
+        expect(JSON.stringify(byType(app, t)[0].condition)).toContain("empty(parameters('ingressAllowCidrs'))");
+      }
+      expect(read("infra/production/app.json")).toContain("'allowInsecure', false()");
+    });
   });
 });
