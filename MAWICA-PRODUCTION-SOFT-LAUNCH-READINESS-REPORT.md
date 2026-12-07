@@ -295,6 +295,71 @@ The owner ran plain `prod.sh roles ce9f4ca7c0bd` (no `ROTATE`). Output: written,
 12. **Mobile:** real-device checks on iOS Safari and Android Chrome for the home page, sign-in, the card editor and a card view.
 13. **Rollback rehearsal:** note the image digest shown by `prod.sh status`. A re-run of `web` with the same tag is a no-op.
 
+### Permissions fix, 7 December 2026: verified; ready for the private web deployment (main `5578ad980fd2`, PR #37)
+
+The owner ran `prod.sh roles-resume ce9f4ca7c0bd`, which redeployed the jobs with the PR #37 role SQL and created no new passwords. Execution `caj-mawica-prd-dbroles-lllpemy` **Succeeded** (01:20:24–01:20:58 UTC), exit 0.
+
+**In-database evidence (job log; the job stops at the first error):**
+- `ROLES_OK`, `APP_CHECK_OK`, `MIGRATOR_CHECK_OK` and `CHECKS_OK`.
+- **`_prisma_migrations`:** `mawica_app` can now only read it. The role SQL raises if the app has INSERT, UPDATE, DELETE or TRUNCATE on it, or anything other than SELECT, INSERT, UPDATE and DELETE on the application tables.
+- **Migrations:** 22 applied, 0 failed or rolled back; latest `20261208090000_billing_job_runs`.
+- **Schema:** 45 tables (44 application tables plus `_prisma_migrations`), 138 indexes, 209 constraints, 25 enabled triggers, 4 truncate guards (append-only ledger and event tables).
+- **Rows:** only `Plan` (2), `PlanEntitlement` (6) and `_prisma_migrations` (22). `free` and `plus` are active and **not purchasable**, with 3 entitlements each.
+- **Roles:** `mawica_app` and `mawica_migrator` can log in with no superuser, create-database or create-role rights; connection limits 15 and 5.
+
+**No rotation:**
+- The four database secrets still have their single write at 00:36:43 UTC (created equals updated), and there were no Key Vault writes after 00:40.
+- The job's sign-ins as both roles used the existing Key Vault passwords.
+
+**Unchanged:**
+- The migration job has 1 execution and no web app exists.
+- Images `ce9f4ca7c0bd`: web `sha256:48acd714f10d…`, migrate `sha256:33b992ed6769…`. No rebuild.
+- Staging: `ca-mawica-stg--0000020` running, 16 IP rules, no writes since 23:00 UTC.
+
+**Decision: GO for the private web deployment** on owner approval, with sender `no-reply@mail.mawica.com`, owner-IP ingress, and alerts on.
+
+### Incident, 7 December 2026: private web deployment failed (correlation `8b20440b-0522-49b2-b7f5-8849fd45b075`)
+
+The owner ran `prod.sh web ce9f4ca7c0bd` (01:27:54–01:28:18 UTC). The deployment failed with two independent template defects. **Neither was RBAC propagation or the image.**
+
+**1. The web app's identity could never pull its image.**
+- `id-mawica-prd-app` (principal `62c645d6…`) has **no role on the production registry**. Its only grants are the five Key Vault secret grants.
+- `app.json` granted AcrPull to the role and migration identities only. Staging grants the app in its own `registry.json`; that grant was never carried into the production templates. So the jobs pull fine with their identities, but the app could not.
+- The registry itself is correct: Basic SKU, admin user off, anonymous pull off, ARM-audience tokens enabled, no network rules, same as staging.
+- The image `mawica/web@sha256:48acd714f10d…` still exists.
+
+**2. The server-error alert query referenced a column that did not exist yet.**
+- `ContainerAppConsoleLogs_CL` gains columns on first ingestion. Before the web app ever logged, it had only job columns (`ContainerJobName_s`) and no `ContainerAppName_s`. Re-running the query against the workspace reproduces the exact error.
+- The restart alert succeeded because `ContainerAppSystemLogs_CL` already had the column.
+
+**Partial state (read-only inventory):**
+- `ca-mawica-prd` exists in the **Failed** state, with **no revision and no replicas**, so it has no compute charge. It carries the `owner` IP rule.
+- Created: `ag-mawica-prd`, `alert-mawica-prd-restarts`, and both jobs (unchanged).
+- Not created: `alert-mawica-prd-server-errors`, and GitHub's role on the app.
+- Unchanged: Key Vault, database and registry (no writes after 01:21), DNS (GoDaddy), staging (`--0000020`, 16 rules, no writes).
+- Cost so far: AUD 0 (budget data lags about a day). Ongoing: the restart alert rule, about AUD 1 a month.
+
+**Fixes (local, tested; not pushed):**
+- `app.json`:
+  - new `appAcrPull`: AcrPull on the production registry for `id-mawica-prd-app`, unconditional, so `roles`/`jobs` deployments also create it;
+  - the web app `dependsOn` it, and the registry stays identity-based and digest-pinned;
+  - both log alerts query `union isfuzzy=true <table>, (datatable(...)[])` with `column_ifexists('ContainerAppName_s', '')`, so a missing table or not-yet-created column cannot fail a deployment. Both were validated against the production workspace (0 rows, no error, also with a non-existent table).
+- `prod.sh web`:
+  - retries **only** "unable to pull image using Managed identity" (up to 6 attempts, 60 s apart) while the new grant propagates;
+  - stops on any other error with Azure's message and an accurate partial-state note (re-running is safe; `web` never generates passwords);
+  - after deploying, refuses to continue if the app has no IP restriction and `LAUNCH` is not `yes`;
+  - `OWNER_CIDR` must be a public IPv4 /28–/32. Empty, private, reserved and malformed values stop before any deployment.
+- Tests (34 in this file): both failures, bounded retry, a non-retryable error, recovery from a Failed app that carries forward its owner rule and sender, missing-table and missing-column queries against the real fresh schema, and the CIDR guard.
+
+**Template validation (read-only what-if against production):**
+- Creates: the app's AcrPull, `alert-mawica-prd-server-errors`, and GitHub's role on the app.
+- Modifies: the app in place and the restart alert query.
+- No deletions, no ingress change and no secret writes.
+
+**Image:** `ce9f4ca7c0bd` is reused. The failures are infrastructure-only, so no rebuild.
+
+**Recovery (after the PR is merged and the owner approves):** the same `web` command again. The IP rule and sender are carried forward or re-validated.
+
 ## 2. Outstanding launch blockers (free-only)
 
 | # | Blocker | Owner | Effort |

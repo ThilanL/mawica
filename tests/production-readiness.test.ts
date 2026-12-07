@@ -189,7 +189,7 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
   const sh = read("infra/production/prod.sh");
   const STUB = resolve(ROOT, "tests/fixtures/prod-az-stub");
   const DB = ["pg-app-password", "pg-migrate-password", "database-app-url", "database-migrate-url"];
-  type State = { secrets: string[]; grant_delay?: number; deployments?: { passwords: boolean; unreadable: boolean }[]; role_job_runs?: number; drop_secret_writes?: boolean; job_starts?: string[]; job_updates?: string[] };
+  type State = { secrets: string[]; last_web_cidrs?: unknown; app?: unknown; grant_delay?: number; pull_failures?: number; kql_error?: boolean; drop_ip_rules?: boolean; deployments?: { passwords: boolean; unreadable: boolean }[]; role_job_runs?: number; drop_secret_writes?: boolean; job_starts?: string[]; job_updates?: string[] };
   const run = (mode: string, initial: State, extra: Record<string, string> = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "prod-roles-"));
     const state = join(dir, "state.json");
@@ -197,7 +197,7 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
     const r = spawnSync("bash", [resolve(ROOT, "infra/production/prod.sh"), mode, "ce9f4ca7c0bd"], {
       encoding: "utf8",
       env: { ...process.env, PATH: `${STUB}:${process.env.PATH}`, HOME: dir, STUB_STATE: state, AZURE_CONFIG_DIR: join(dir, "az"),
-        PROD_SUBSCRIPTION: "11111111-2222-3333-4444-555555555555", OWNER_CIDR: "203.0.113.7/32", ...extra },
+        PROD_SUBSCRIPTION: "11111111-2222-3333-4444-555555555555", OWNER_CIDR: "20.53.1.7/32", ...extra },
     });
     return { status: r.status, out: `${r.stdout}${r.stderr}`, st: JSON.parse(readFileSync(state, "utf8")) as State };
   };
@@ -276,6 +276,87 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
     expect(ok.status).toBe(0);
     expect(ok.st.deployments).toHaveLength(1);
     expect(ok.st.deployments?.[0].passwords).toBe(false);
+  });
+
+  it("web retries only while the app identity's registry pull permission propagates, then confirms the IP restriction", () => {
+    const ready = (extra: Partial<State> = {}): State => ({ secrets: [...base().secrets, ...DB], grant_delay: -5, ...extra } as State);
+    const env = { APPROVED: "yes", EMAIL_FROM_AUTH: "no-reply@mail.mawica.com" };
+    const ok = run("web", ready({ pull_failures: 2 }), env);
+    expect(ok.status).toBe(0);
+    expect(ok.out).toContain("retrying in 60 s (1/5)");
+    expect(ok.out).toContain("retrying in 60 s (2/5)");
+    expect(ok.st.deployments).toHaveLength(3);
+    expect(ok.st.deployments?.every((d) => !d.passwords)).toBe(true); // a web re-run never generates passwords
+    expect(ok.out).toContain('"ipRules": 1');
+    // bounded: gives up after 6 attempts with Azure's message
+    const stuck = run("web", ready({ pull_failures: 99 }), env);
+    expect(stuck.status).toBe(1);
+    expect(stuck.st.deployments).toHaveLength(6);
+    expect(stuck.out).toContain("STOP: the web deployment failed");
+    expect(stuck.out).toContain("unable to pull image using Managed identity");
+    expect(stuck.out).toContain("re-running this same command is safe");
+  });
+
+  it("recovery from a partially provisioned (Failed) app re-uses its owner IP rule and sender; never public, never new passwords", () => {
+    const partial = { secrets: [...base().secrets, ...DB], grant_delay: -5, app: { rules: 1, state: "Failed", from: "no-reply@mail.mawica.com" } } as State;
+    const r = run("web", partial, { APPROVED: "yes", OWNER_CIDR: "" });
+    expect(r.status).toBe(0);
+    expect(r.st.last_web_cidrs).toEqual([{ name: "owner", cidr: "20.53.1.7/32" }]);
+    expect(r.st.deployments?.every((d) => !d.passwords)).toBe(true);
+    // a Failed app that somehow has no rule: refused before any deployment unless LAUNCH=yes
+    const none = run("web", { ...partial, app: { rules: 0, state: "Failed", from: "no-reply@mail.mawica.com" } } as State, { APPROVED: "yes", OWNER_CIDR: "" });
+    expect(none.status).toBe(1);
+    expect(none.out).toContain("STOP: no ingress restriction would apply");
+    expect(none.st.deployments).toBeUndefined();
+  });
+
+  it("web does not retry other errors (e.g. an alert query) and reports them with the partial state", () => {
+    const r = run("web", { secrets: [...base().secrets, ...DB], grant_delay: -5, kql_error: true } as State, { APPROVED: "yes", EMAIL_FROM_AUTH: "no-reply@mail.mawica.com" });
+    expect(r.status).toBe(1);
+    expect(r.st.deployments).toHaveLength(1);
+    expect(r.out).toContain("Failed to resolve column or scalar expression named 'ContainerAppName_s'");
+    expect(r.out).toContain("Partial state");
+  });
+
+  it("web stops if the app came out without an IP restriction before launch; OWNER_CIDR must be a public address", () => {
+    const env = { APPROVED: "yes", EMAIL_FROM_AUTH: "no-reply@mail.mawica.com" };
+    const open = run("web", { secrets: [...base().secrets, ...DB], grant_delay: -5, drop_ip_rules: true } as State, env);
+    expect(open.status).toBe(1);
+    expect(open.out).toContain("STOP: the app has NO ingress restriction");
+    for (const cidr of ["/32", "0.0.0.0/32", "10.1.2.3/32", "192.168.1.5/32", "203.0.113.7/32", "300.1.1.1/32", "20.53.1.7/24"]) {
+      const r = run("web", { secrets: [...base().secrets, ...DB], grant_delay: -5 } as State, { ...env, OWNER_CIDR: cidr });
+      expect(r.status, cidr).toBe(1);
+      expect(r.st.deployments, cidr).toBeUndefined();
+    }
+  });
+
+  it("the web app identity can pull from the production registry, granted before the app is created", () => {
+    const pull = app.resources.find((r) => (r as { copy?: { name: string } }).copy?.name === "appAcrPull") as Res & { dependsOn: string[]; scope: string };
+    expect(pull.type).toBe("Microsoft.Authorization/roleAssignments");
+    expect(pull.condition).toBeUndefined(); // also created by roles/jobs deployments, so it is effective long before the app
+    expect(pull.scope).toBe("[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]");
+    expect(JSON.stringify(pull.properties)).toContain("variables('acrPull')");
+    expect(JSON.stringify(pull.properties)).toContain("reference(variables('appId')");
+    const web = app.resources.find((r) => r.type === "Microsoft.App/containerApps") as Res & { dependsOn: string[]; properties: { configuration: { registries: { identity: string }[] } } };
+    expect(web.dependsOn).toContain("appAcrPull");
+    expect(web.properties.configuration.registries).toEqual([{ server: "[variables('acrServer')]", identity: "[variables('appId')]" }]);
+    for (const n of ["rolesAcrPull", "migrateAcrPull", "appAcrPull"]) expect(app.resources.some((r) => (r as { copy?: { name: string } }).copy?.name === n)).toBe(true);
+    // never registry passwords: no admin user, no stored credentials
+    expect(read("infra/production/app.json")).not.toMatch(/passwordSecretRef|adminUserEnabled": true|anonymousPullEnabled": true/);
+  });
+
+  it("alert queries survive a new workspace: missing table or a column that only appears after the app logs", () => {
+    // The actual schema of ContainerAppConsoleLogs_CL in production before the web app ever logged (7 December 2026): no ContainerAppName_s.
+    const freshConsole = new Set("TenantId SourceSystem MG ManagementGroupName TimeGenerated Computer RawData _timestamp_d Category time_t ContainerName_s ContainerImage_s EnvironmentName_s ContainerJobName_s Stream_s ContainerGroupName_s ContainerGroupId_g ContainerId_g Log_s Type _ResourceId".split(" "));
+    const rules = app.resources.filter((r) => r.type === "Microsoft.Insights/scheduledQueryRules") as (Res & { properties: { criteria: { allOf: { query: string }[] } } })[];
+    expect(rules.map((r) => r.name).sort()).toEqual(["alert-mawica-prd-restarts", "alert-mawica-prd-server-errors"]);
+    for (const r of rules) for (const { query } of r.properties.criteria.allOf) {
+      expect(query).toMatch(/^union isfuzzy=true ContainerApp(Console|System)Logs_CL, \(datatable\(/); // a missing table is not an error
+      const bare = query.replace(/column_ifexists\('[A-Za-z_]+', ''\)/g, "").replace(/datatable\([^)]*\)/g, "");
+      for (const col of bare.match(/\b[A-Za-z]+_[sdg]\b/g) ?? []) expect(freshConsole.has(col) || col === "Reason_s", `${r.name}: ${col}`).toBe(true);
+      expect(query).toContain("column_ifexists('ContainerAppName_s', '') == 'ca-mawica-prd'");
+    }
+    expect(JSON.stringify(rules)).toContain('\\"scope\\":\\"server_error\\"'); // server-error requirement kept
   });
 
   it("the availability test and its alert exist only once ingress is public (403 from Azure probes while private)", () => {
