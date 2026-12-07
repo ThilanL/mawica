@@ -189,7 +189,7 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
   const sh = read("infra/production/prod.sh");
   const STUB = resolve(ROOT, "tests/fixtures/prod-az-stub");
   const DB = ["pg-app-password", "pg-migrate-password", "database-app-url", "database-migrate-url"];
-  type State = { secrets: string[]; last_web_cidrs?: unknown; app?: unknown; inject_rule?: boolean; grant_delay?: number; pull_failures?: number; kql_error?: boolean; drop_ip_rules?: boolean; deployments?: { passwords: boolean; unreadable: boolean }[]; role_job_runs?: number; drop_secret_writes?: boolean; job_starts?: string[]; job_updates?: string[] };
+  type State = { secrets: string[]; last_web_cidrs?: unknown; app?: unknown; inject_rule?: boolean; ready_lag?: number; grant_delay?: number; pull_failures?: number; kql_error?: boolean; drop_ip_rules?: boolean; deployments?: { passwords: boolean; unreadable: boolean }[]; role_job_runs?: number; drop_secret_writes?: boolean; job_starts?: string[]; job_updates?: string[] };
   const run = (mode: string, initial: State, extra: Record<string, string> = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "prod-roles-"));
     const state = join(dir, "state.json");
@@ -404,6 +404,24 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
     expect(sh).not.toMatch(/=\([^)\n]*<\(/); // e.g. rot=(--parameters "@"<(...)) is closed before az runs
     expect(sh).not.toContain("2>/dev/null && ok=1 || ok=0");
     expect(sh).not.toMatch(/with ROTATE=yes only after investigating/);
+  });
+
+  it("web waits for the NEW revision to be ready and reports it (step 6 printed the previous one, 7 December 2026)", () => {
+    const env = { APPROVED: "yes", EMAIL_FROM_AUTH: "no-reply@mail.mawica.com" };
+    const ready = (extra: Partial<State> = {}): State => ({ secrets: [...base().secrets, ...DB], grant_delay: -5, ...extra } as State);
+    const ok = run("web", ready({ ready_lag: 2 }), env);
+    expect(ok.status, ok.out).toBe(0);
+    expect(ok.out).toContain("waiting for revision ca-mawica-prd--0000001 to become ready (ready: ca-mawica-prd--0000000) (1/30)");
+    expect(ok.out).toContain('"revision": "ca-mawica-prd--0000001"');
+    expect(ok.out).toContain('"readyRevision": "ca-mawica-prd--0000001"');
+    expect(sh).toContain("revision:properties.latestRevisionName");
+    expect(sh).not.toContain("revision:properties.latestReadyRevisionName");
+    // bounded: never ready -> STOP after 30 checks, nothing rolled back, non-zero exit
+    const stuck = run("web", ready({ ready_lag: 99 }), env);
+    expect(stuck.status).toBe(1);
+    expect(stuck.out).toContain("STOP: the newest revision ca-mawica-prd--0000001 is not ready after 5 minutes");
+    expect(stuck.out).toContain("(30/30)");
+    expect(stuck.st.deployments).toHaveLength(1);
   });
 
   describe("CERT_VALIDATION=yes: temporary DigiCert rules for the www managed certificate (Option A, 7 December 2026)", () => {
