@@ -1,6 +1,9 @@
 /**
- * Cinematic homepage hero — three celebration scenes (Christmas → Birthday → Wedding).
+ * Cinematic homepage hero — celebration scenes (Christmas → Birthday → Wedding).
  * Videos: see `public/art/hero/videos/ASSETS.md`.
+ *
+ * Public launch: only scenes with `launch: true` are shown (Christmas). Birthday and Wedding are kept for later but hidden, because
+ * no Birthday or Wedding cards exist yet. `allCelebrations` keeps every scene; `celebrations` is what the hero renders.
  */
 
 export type CelebrationId = "christmas" | "birthday" | "wedding";
@@ -24,13 +27,15 @@ export type Celebration = {
   poster: string;
   /** Seconds to hold the scene before crossfading. */
   durationSec: number;
+  /** Shown on the public site. Off for scenes whose cards do not exist yet. */
+  launch: boolean;
   theme: CelebrationTheme;
 };
 
 /** Crossfade length shared by video + copy transitions. */
 export const HERO_CROSSFADE_MS = 1200;
 
-export const celebrations: readonly Celebration[] = [
+export const allCelebrations: readonly Celebration[] = [
   {
     id: "christmas",
     label: "Christmas",
@@ -41,6 +46,7 @@ export const celebrations: readonly Celebration[] = [
     video: "/art/hero/videos/christmas.mp4",
     poster: "/art/hero/videos/christmas-poster.webp",
     durationSec: 6,
+    launch: true,
     theme: {
       accent: "#c9a227",
       veil: "linear-gradient(90deg, rgb(255 248 244 / 0.96) 0%, rgb(255 248 244 / 0.86) 38%, rgb(255 248 244 / 0.45) 58%, transparent 78%)",
@@ -57,6 +63,7 @@ export const celebrations: readonly Celebration[] = [
     video: "/art/hero/videos/birthday.mp4",
     poster: "/art/hero/videos/birthday-poster.webp",
     durationSec: 6,
+    launch: false, // no Birthday cards yet
     theme: {
       accent: "#e8a0bf",
       veil: "linear-gradient(90deg, rgb(255 246 250 / 0.96) 0%, rgb(255 246 250 / 0.86) 38%, rgb(255 246 250 / 0.45) 58%, transparent 78%)",
@@ -74,6 +81,7 @@ export const celebrations: readonly Celebration[] = [
     video: "/art/hero/videos/wedding.mp4",
     poster: "/art/hero/videos/wedding-poster.webp",
     durationSec: 6,
+    launch: false, // no Wedding cards yet
     theme: {
       accent: "#e8c9a0",
       veil: "linear-gradient(90deg, rgb(255 250 246 / 0.97) 0%, rgb(255 250 246 / 0.9) 40%, rgb(255 250 246 / 0.5) 60%, transparent 80%)",
@@ -82,7 +90,10 @@ export const celebrations: readonly Celebration[] = [
   },
 ] as const;
 
-export const celebrationById = Object.fromEntries(celebrations.map((c) => [c.id, c])) as Record<
+/** The scenes the hero shows (at least one). With a single scene the hero does not rotate and shows no selector. */
+export const celebrations: readonly Celebration[] = allCelebrations.filter((c) => c.launch);
+
+export const celebrationById = Object.fromEntries(allCelebrations.map((c) => [c.id, c])) as Record<
   CelebrationId,
   Celebration
 >;
