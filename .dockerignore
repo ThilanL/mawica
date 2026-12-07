@@ -20,3 +20,15 @@ public/music
 # poster-only with an own render: celebrations.ts HERO_VIDEO_ENABLED; CTA uses an own render: finalCta.ts). Source files are kept.
 public/art/hero/videos
 public/art/cta
+
+# Public files not used by the site, kept in the repo but out of the production image (Dockerfile copies public/ into the image).
+# Checked by tests/public-asset-inventory.test.ts: nothing the site uses may be excluded here.
+# Stale AR exports: the Christmas Tree and Special Gift AR is built on the phone, and the snow globe ships USDZ only (globe-usdz.ts).
+public/ar/christmas-tree*
+public/ar/special-gift*
+public/ar/snow-globe*.glb
+# Old hero stills (content/hero.ts heroArtwork/heroPlates: used only by the unmounted HeroArtwork/HeroBackdrop and the lab).
+public/art/hero/snow-globe-mawica*
+public/art/hero/christmas-bg-*
+public/art/hero/globe@2x.webp
+public/hero/*.svg
