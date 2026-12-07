@@ -117,3 +117,29 @@ Rules for these records:
   - put hello@/privacy@ on the privacy and terms pages and the delete page (L-4);
   - optionally set a `Reply-To: hello@mawica.com` on sign-in emails, which are sent from no-reply@.
 - **Not touched:** Azure, staging, Stripe and payments (disabled), card-delivery email (`EMAIL_DELIVERY_ENABLED=0`), the database and credentials.
+
+## 8. Results
+
+### 7 Dec 2026, 22:09 UTC: owner set up Zoho Mail Lite; Claude ran M1–M4 (read-only). **M1–M4 PASS. B4 stays OPEN until M5–M10 pass.**
+
+The owner reports:
+- domain verified in Zoho;
+- `hello@mawica.com` created;
+- the 5 MX, SPF and DKIM records verified by Zoho.
+
+All checks below were on `ns07`, `ns08`, 8.8.8.8 and 1.1.1.1, which all agree.
+
+| Test | Result |
+|---|---|
+| **M1** MX | ✅ `10 mx.zoho.com.au`, `20 mx2.zoho.com.au`, `50 mx3.zoho.com.au`, TTL 600. The hosts resolve (`101.97.36.141`, `103.138.128.141`, Zoho AU), and `mx.zoho.com.au:25` answers `220 … SMTP Server ready`. |
+| **M2** SPF | ✅ Exactly **one** `v=spf1` at `@`: `v=spf1 include:zohomail.com.au ~all` (TTL 600). The include resolves to `v=spf1 include:spf.zohomail.com.au -all`. `~all` (softfail) as planned; tighten to `-all` after a week of clean DMARC reports. |
+| **M3** DKIM and verification | ✅ `zmail._domainkey.mawica.com` TXT: `v=DKIM1; k=rsa; p=…`, a valid **1024-bit** RSA public key (same hash `8a5735e9fc27` on all four resolvers). The `zoho-verification=zb…zmverify.zoho.com.au` TXT is present. 1024-bit is acceptable. Optional hardening: generate a 2048-bit selector in Zoho later and switch the record. |
+| **M4** unchanged | ✅ All unchanged: <br>• **Apex forwarding:** A `15.197.225.128`, `3.33.251.168`; `http://` and `https://mawica.com/` → 301 `https://www.mawica.com/` (TLS verify 0). <br>• **Azure:** `www` CNAME → `ca-mawica-prd.orangeforest-78f987e0…`, `asuid.www` = the verification ID (hash matches). <br>• **Staging:** CNAME → `ca-mawica-stg.lemonmushroom-f91c9fdb…`. <br>• **Resend:** `send.mail` CNAME `send.forge.rmta.net.`, `resend._domainkey.mail` hash `c3dfd8af9eb5`. <br>• **DMARC:** `v=DMARC1; p=quarantine; adkim=r; aspf=r; rua=mailto:dmarc_rua@onsecureserver.net;`. <br>• `_domainconnect`, NS `ns07`/`ns08`. No AAAA and no CAA. <br>Production `ca-mawica-prd--0000001`: 1 ingress rule, www `SniEnabled`. Staging `--0000020` Running. No deployments. |
+
+**Still to do before B4 closes:**
+- **M5–M8 (owner sends; Claude reviews the pasted `Authentication-Results`, with addresses masked):**
+  - Gmail → hello@;
+  - Outlook → privacy@ (create the `privacy` alias first if not done);
+  - hello@ → Gmail and Outlook, with SPF, DKIM (`d=mawica.com`) and DMARC all passing.
+- **M9:** a production sign-in email still arrives. Blocked: www returns 403 to the owner's current IP until the owner rule is updated (`MAWICA-CUSTOM-DOMAIN-RUNBOOK.md` §8.7, needs approval).
+- **M10:** the site's `mailto:` link reaches the inbox. Checked together with M5.
