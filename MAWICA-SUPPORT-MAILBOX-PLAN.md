@@ -143,3 +143,16 @@ All checks below were on `ns07`, `ns08`, 8.8.8.8 and 1.1.1.1, which all agree.
   - hello@ → Gmail and Outlook, with SPF, DKIM (`d=mawica.com`) and DMARC all passing.
 - **M9:** a production sign-in email still arrives. Blocked: www returns 403 to the owner's current IP until the owner rule is updated (`MAWICA-CUSTOM-DOMAIN-RUNBOOK.md` §8.7, needs approval).
 - **M10:** the site's `mailto:` link reaches the inbox. Checked together with M5.
+
+### 8 Dec 2026: L2 (owner report) and remaining B4 requirements. **B4 stays OPEN.**
+
+| Test | Status | Evidence / remaining action |
+|---|---|---|
+| M5 inbound to hello@ | ✅ (owner) | The owner reports that incoming mail works. |
+| M7 hello@ → Gmail | ✅ (owner) | Arrives in Gmail **Primary**. Remaining: paste Gmail *Show original* lines `SPF:`, `DKIM:`, `DMARC:` (expected PASS, DKIM `d=mawica.com`, selector `zmail`). |
+| M6 alias `privacy@` | ⏳ | Create the `privacy` alias in Zoho, then send from an Outlook or Hotmail address and confirm it arrives in the hello@ inbox. Add `support@` only if wanted. |
+| M8 hello@ → Outlook | ⏳ | Paste `Authentication-Results` showing `dkim=pass` and `dmarc=pass`. |
+| M9 Resend sign-in code | ⏳ **blocked** | Needs owner access to www (L5 owner-IP update). Then request a code on www. It should arrive from `no-reply@mail.mawica.com` with DKIM `d=mail.mawica.com` passing and DMARC pass. |
+| M10 site contact links | ⏳ | The footer (`SiteFooter.tsx:73`) and About (`about/page.tsx:146`) `mailto:hello@mawica.com` must reach the inbox (checked during L6). The delete page and legal pages still have **no** contact address; that is fixed in the B3 content release. |
+
+**Separation is confirmed by DNS.** Zoho handles business correspondence for `@mawica.com` (apex MX, SPF and `zmail` DKIM). Resend handles transactional mail for `@mail.mawica.com` (`send.mail` and `resend._domainkey.mail`). The two record sets don't overlap, and no existing record was changed.

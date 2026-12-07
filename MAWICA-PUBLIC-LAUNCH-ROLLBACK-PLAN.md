@@ -1,0 +1,92 @@
+# Mawica: public launch rollback plan
+
+Prepared 8 December 2026. The OWNER runs every command (production change). Claude verifies read-only afterwards.
+
+Use the common prefix from the runbook (`AZURE_CONFIG_DIR=$HOME/.azure-mawica`, `PROD_SUBSCRIPTION=1b2de81e-beec-4c37-8d3e-8accaa5def36`).
+
+## References (write the content-release values in at launch)
+
+| | Previous (known good) | Launch |
+|---|---|---|
+| Image tag / digest | `ce9f4ca7c0bd` / `sha256:48acd714f10d…` | `<new-tag>` / `<digest>` |
+| Revision | `ca-mawica-prd--0000001` (www URL) | `<revision printed by prod.sh>` |
+| Ingress | 1 rule `owner` | none (public) |
+| Database | PITR 35 days; note the **launch time (UTC)** as the restore reference | — |
+
+## Decision guide
+
+| Trigger | Action | Time |
+|---|---|---|
+| Abuse, a security issue, legal or content problem, or unexpected cost: **must stop public access** | **R1:** back to owner-only | ~5 min |
+| Bug in the new image while public (errors, broken pages) | **R2:** previous image, still public | ~5 min |
+| Bug in the new image and public access must stop | **R1** with the previous tag | ~5 min |
+| Wrong data written / data corruption | **R4:** PITR to a new server, investigate; R1 first | 30–60 min plus investigation |
+| Alert noise after R1 | **R3:** disable the availability alert | 1 min |
+| The www URL itself misbehaves | **R5:** runtime URL rollback (domain runbook §7) | ~2 min |
+| Mail problem | **R6** | 10–60 min |
+
+## R1: restore owner-only access (removes public access)
+
+```bash
+APPROVED=yes SITE_URL=https://www.mawica.com OWNER_CIDR="$(curl -s https://api.ipify.org)/32" infra/production/prod.sh web <tag>
+```
+
+- `<tag>`: the launch tag, or `ce9f4ca7c0bd` to also roll back the image.
+- The www binding and certificate are carried forward. Environment variables are unchanged.
+- `prod.sh` refuses to finish if no ingress restriction would apply without `LAUNCH=yes`.
+- Then run R3, and set the GitHub variable back:
+
+  ```bash
+  gh variable set PROD_IP_RESTRICTED --body "1" -R ThilanL/mawica
+  ```
+
+- **Verify (Claude):** 1 rule = the owner IP. From mobile data, www → 403 (owner checks). The owner network gets 200.
+
+## R2: previous image, staying public
+
+```bash
+APPROVED=yes SITE_URL=https://www.mawica.com LAUNCH=yes infra/production/prod.sh web ce9f4ca7c0bd
+```
+
+- Omit `ALERTS=yes`; existing alerts are kept (incremental deployment).
+- Note: `ce9f4ca7c0bd` has the **draft legal pages and scheduling**. Only use R2 if the content release is worse than that; otherwise prefer R1.
+- No migration is involved, so there is no database rollback.
+
+## R3: silence the availability alert while private
+
+The web test gets 403 once the IP rule is back, so `alert-mawica-prd-health-down` would fire.
+
+```bash
+az monitor metrics alert update -g rg-mawica-prod-aue -n alert-mawica-prd-health-down --enabled false --subscription "$PROD_SUBSCRIPTION"
+```
+
+Re-enable it with `--enabled true` when public again (the next `LAUNCH=yes ALERTS=yes` run also re-applies it). Leave the web test resource in place (about AUD 10/month); deleting it needs separate approval.
+
+## R4: data (never down-migrate, never restore in place)
+
+1. Run R1 first to stop writes from the public.
+2. Point-in-time restore to a **new** server (time = just before the incident, within 35 days):
+
+   ```bash
+   az postgres flexible-server restore -g rg-mawica-prod-aue --name psql-mawica-prd-restore-<yyyymmddhhmm> --source-server psql-mawica-prd-kg2gr --restore-time <UTC ISO time> --subscription "$PROD_SUBSCRIPTION"
+   ```
+
+   This is **chargeable** (a second B1ms) and needs owner approval. It inherits the private network.
+3. Compare the data, then decide on a targeted repair or a cut-over. A cut-over means a Key Vault `database-*-url` change and a new revision, a separate, approved plan. Delete the restore server afterwards (approval).
+
+## R5: runtime URL (unlikely after launch)
+
+As in `MAWICA-CUSTOM-DOMAIN-RUNBOOK.md` §7: `az containerapp update … --set-env-vars NEXT_PUBLIC_SITE_URL=<azure host> BETTER_AUTH_URL=<azure host>`. An empty `SITE_URL` does **not** revert.
+
+## R6: mail
+
+- **Support mailbox:** remove the Zoho MX, SPF and `zmail` DKIM records at GoDaddy. Resend is unaffected.
+- **Sign-in codes** failing at Resend: check the Resend dashboard (domain `mail.mawica.com` status, sending limits). No Azure change is needed unless the `resend-api-key` secret is at fault. Rotating it requires approval (`prod.sh email-secret`).
+
+## Never part of a rollback
+
+- Deleting production resources, data or the www binding;
+- changing staging;
+- enabling Stripe or `EMAIL_DELIVERY_ENABLED`;
+- running migrations or `migrate` down;
+- DNS changes other than R6.
