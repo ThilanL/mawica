@@ -33,6 +33,12 @@ ABN Lookup (abr.business.gov.au, record extracted 8 Dec 2026) for **ABN 50 916 6
 - (2) Whether "Mawica" is registered as a business name with ASIC. If not, register it before trading publicly under it.
 - (3) Whether the postal address may be published. Australian Privacy Principle 1 privacy policies normally give a way to contact the entity; an email is acceptable if the Privacy Act applies. See §4.
 
+### Update, 8 Dec 2026 (owner-verified identity applied, `b5f8978`)
+- The owner confirmed the operator: **T.L HETTIGE DON & S.U LIYANAARACHCHI**, an Australian family partnership, ABN 50 916 688 357, not registered for GST; brand Mawica; www.mawica.com; Victoria, Australia; hello@mawica.com; minimum age 13.
+- The Terms, Privacy Policy and deletion page now say: "Mawica is operated by T.L HETTIGE DON & S.U LIYANAARACHCHI, an Australian family partnership (ABN 50 916 688 357), based in Victoria, Australia. Mawica is not registered for GST."
+- **ASIC business name: not verified.** ABN Lookup lists no business name for this ABN, and a name search on ABN Lookup found no "Mawica" entry. The ASIC Connect search returned "search unavailable" to automated access. The site therefore calls Mawica a brand and never a registered business name. **Owner action:** search "Mawica" on ASIC Connect (Business Names Register). If it isn't registered to the partnership, register it before trading publicly under it (check the current fee on asic.gov.au).
+- The postal address stays unpublished. The draft banners stay until the owner (and ideally a lawyer) approves the text.
+
 ## 2. Legal documents drafted (Phase 2): release branch commit `67e95f7`
 
 All three pages were rewritten from the actual code. The draft banner is **kept** until you and your lawyer approve. Its wording no longer refers to "[square brackets]", and no visible placeholders remain.
