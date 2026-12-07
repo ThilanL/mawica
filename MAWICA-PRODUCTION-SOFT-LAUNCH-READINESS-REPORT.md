@@ -167,6 +167,44 @@ RBAC propagation was not the cause: the five grants on existing secrets were in 
 
 **Recovery:** run plain `roles` again. No secret exists, so this is a first write, not a rotation.
 
+### Recovery, 7 December 2026: database roles created (fixed `prod.sh`, PR #36, main `9e0be737072b`)
+
+Before the run (verified): the four database secrets were absent, no job existed, and the role job had never run. Image `ce9f4ca7c0bd` resolved, and nothing it depends on changed in the fix.
+
+The owner ran plain `prod.sh roles ce9f4ca7c0bd` (no `ROTATE`). Output: written, jobs deployed (retry 1), role job `caj-mawica-prd-dbroles-w2qck00` **Succeeded** (00:39:25–00:39:57 UTC). It was the only execution.
+
+**Job logs (Log Analytics `log-mawica-prd`):**
+- Both jobs synced their Key Vault secrets.
+- Container `roles` exited 0, and the console printed `ROLES_OK`, `APP_CHECK_OK`, `MIGRATOR_CHECK_OK` and `CHECKS_OK`.
+- Role table:
+
+  | Role | login | super | createdb | createrole | connection limit |
+  |---|---|---|---|---|---|
+  | `mawica_app` | t | f | f | f | 15 |
+  | `mawica_migrator` | t | f | f | f | 5 |
+
+- The logs contain no secret values.
+
+**Verified read-only afterwards:**
+- **Key Vault:** all four database secrets exist, written at 00:36:43 UTC (names only; `kv_secrets.py require`).
+- **Grants:** 9 grants, each scoped to one secret, and no vault-wide grant:
+  - app: `database-app-url`, `better-auth-secret`, `welcome-pepper`, `rate-limit-salt`, `resend-api-key`;
+  - dbroles: `database-url`, `pg-app-password`, `pg-migrate-password`;
+  - migrate: `database-migrate-url`.
+- **Database roles:** least privilege, enforced inside the job, because the job stops at the first error:
+  - `roles.sql` raises if either role has SUPERUSER, CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS, if the app can CREATE in `public`, or if the migrator cannot;
+  - the job then signs in **as** `mawica_app` and **as** `mawica_migrator` with the new Key Vault passwords, over TLS verify-full, and re-checks: TLS on, no database CREATE, app without schema CREATE, migrator with it.
+  - "Succeeded" therefore also proves the Key Vault passwords match the database.
+- **Migration job `caj-mawica-prd-migrate`:** provisioned; manual trigger; its own identity; `mawica/migrate@sha256:33b992ed6769…` (`ce9f4ca7c0bd`); `DATABASE_URL` from `database-migrate-url`; 600 s timeout; no retries. **0 executions.**
+- **Database:** no application schema and no staging data.
+  - No migration has ever run.
+  - The only control-plane writes are the server (21:36:31) and the empty `mawica` database (21:36:45).
+  - The server has no public access and the VNet has no peering, so staging has no path to it.
+- **Images:** web `sha256:48acd714f10d…`, migrate `sha256:33b992ed6769…`, `mirror/postgres:17` `sha256:97fb53376be3…`.
+- **Staging unaffected:** `ca-mawica-stg--0000020` running, 16 IP rules, last deployment 3 December, no writes since 23:00 UTC.
+
+**Next gate (owner approval):** `prod.sh migrate ce9f4ca7c0bd`.
+
 ## 2. Outstanding launch blockers (free-only)
 
 | # | Blocker | Owner | Effort |
