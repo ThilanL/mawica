@@ -667,6 +667,29 @@ Staging stays as it is (about AUD 60/month budget). Free-only production needs n
 
 **Custom domain, 7 December 2026 (private).** www.mawica.com is bound with an Azure managed certificate (DigiCert/GeoTrust, valid to 7 June 2027). The runtime URL is www (revision `ca-mawica-prd--0000001`, same image). Ingress is back to the single owner rule after the temporary DigiCert validation rules. Details and evidence: `MAWICA-CUSTOM-DOMAIN-RUNBOOK.md`. Apex forwarding and public access are still pending.
 
+**Update, 8 December 2026 (read-only verification).** PR #43 was merged as `135a551`: `prod.sh web` now waits for the newest revision to be ready and reports it. No deployment followed.
+- **Production is unchanged:**
+  - `ca-mawica-prd--0000001` holds 100% traffic: Healthy, 0 restarts.
+  - Image `48acd714f10d…`.
+  - 1 owner-only rule.
+  - The www managed certificate is Succeeded; the leaf fingerprint is now `08:A0:AA…`, same validity and issuer (see the runbook log).
+  - Site URL is www.
+  - `EMAIL_DELIVERY_ENABLED=0`; no Stripe variables.
+- **Staging is unchanged.**
+- **GitHub variables:** `PROD_IP_RESTRICTED=1` and `PROD_URL` are correct, but **`PROD_SMOKE_TEST_URL` is still the Azure host** (step 6a, owner).
+
+**PR #43 regression review:** no regression found.
+- **Ingress-only and repeat runs:** no new revision is created, so `latestRevisionName` equals `latestReadyRevisionName` on the first poll and the wait exits at once. Repeat runs behave the same way.
+- **Traffic allocation:** the app is in single-revision mode, and Azure moves 100% of traffic to the latest ready revision (verified: `latestRevision: true, weight 100`). The script doesn't assert traffic weights. That is acceptable while single-revision mode is fixed in `app.json`.
+- **Timeout:** 30 polls × 10 s, about 5 minutes plus the time of the `az` calls, then STOP with a non-zero exit.
+- **Two minor, non-blocking notes:**
+  - A failed `az show` inside the poll exits through `set -euo pipefail` without the friendly STOP text. The exit is still non-zero.
+  - A revision that fails to provision waits the full 5 minutes instead of stopping early.
+
+  Both are candidates for a later improvement, not a fix now.
+
+**Apex forwarding (D3)** is prepared in runbook §8: GoDaddy steps, requirement check, acceptance tests A1–A11 and exact rollback. Nothing is applied; it waits for the owner's GO.
+
 **Owner acceptance 15/15 PASS (7 December 2026).** The plan to close B2, B3, B4 and B7 and go public is in `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md`.
 
 **Update, 7 December 2026:** B0, B1, B5, B6, B8 and B9 are done. The app is deployed privately and **GO for owner acceptance testing** (see the milestone above). Public launch is still **NO-GO** until B2 (domain), B3/B4 (legal, contact mailbox) and B7 (artwork decision) are closed and acceptance passes.
