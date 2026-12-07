@@ -11,8 +11,12 @@ export const company: {
   email: string;
   /** Privacy enquiries and account deletion requests. */
   privacyEmail: string;
-  /** Legal entity that operates Mawica, shown only when non-empty. */
+  /** Legal entity that operates Mawica (exactly as on ABN Lookup), shown only when non-empty. */
   legalEntity: string;
+  /** Plain description of the entity type. */
+  entityType: string;
+  /** State and country shown publicly (never the postal address). */
+  location: string;
   abn: string;
   city: string;
   phone: string;
@@ -23,8 +27,11 @@ export const company: {
   email: "hello@mawica.com",
   // OWNER-PENDING: confirm the privacy@ alias delivers to the support mailbox before launch.
   privacyEmail: "privacy@mawica.com",
-  // OWNER-PENDING: how to present the legal entity (ABN Lookup lists a family partnership; no "Mawica" business name is listed). Leave empty until confirmed.
-  legalEntity: "",
+  // Owner-confirmed 8 Dec 2026: the operator as registered on ABN Lookup (record extracted 8 Dec 2026). "Mawica" is the brand; ABN Lookup
+  // lists no "Mawica" business name, so never describe it as a registered business name until the owner has evidence of registration.
+  legalEntity: "T.L HETTIGE DON & S.U LIYANAARACHCHI",
+  entityType: "an Australian family partnership",
+  location: "Victoria, Australia",
   abn: "50 916 688 357",
   city: "", // OWNER-PENDING: optional public city
   phone: "", // OWNER-PENDING: optional public phone, international format
