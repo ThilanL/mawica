@@ -510,7 +510,49 @@ Tick each box, and note anything that fails along with the time (UTC is best). D
   - [ ] `/account/delete` removes the account and signs you out.
   - [ ] Re-registering the same email does **not** grant a second welcome credit.
 
-**After testing:** report pass or fail per item. On a fail, Claude reads the logs by the timestamp (read-only). The remaining steps toward public launch are B2 (domain), B3/B4 (legal, contact mailbox) and B7 (artwork decision), then removing the IP rule. Each needs separate owner approval.
+**After testing:** report pass or fail per item.
+
+#### Owner acceptance result, 7 December 2026: 15/15 PASS (revision `ca-mawica-prd--ulfh7cy`, image `ce9f4ca7c0bd`)
+
+| Owner test | Result | Checklist item |
+|---|---|---|
+| 1 Access restriction | PASS | C0 |
+| 2 Homepage | PASS | C1 |
+| 3 Registration | PASS | C2 |
+| 4 Real email verification through Resend | PASS | C2 (the code email) |
+| 5 Authentication and session persistence | PASS | C3 |
+| 6 User profile | PASS | C4 |
+| 7 Card catalogue | PASS | C5 |
+| 8 Card editor and personalisation | PASS | C6 |
+| 9 Free-plan allowance | PASS | C8 |
+| 10 Welcome premium entitlement | PASS | C7 |
+| 11 Card publishing and allowance deduction | PASS | C9 (and the per-send deduction in C8) |
+| 12 Sharing and QR codes | PASS | C10 |
+| 13 3D scenes and AR | PASS | C11 |
+| 14 Desktop and mobile responsive design | PASS | C12 |
+| 15 Payment restrictions | PASS | C13 |
+
+**Unmatched or optional checks:**
+- **C14 account deletion: not run, and not runnable.** Self-service deletion is turned off in code (`ACCOUNT_GATES.selfServiceDeletion = false`, `src/modules/account/flags.ts`). `/account/delete` tells users to "contact us", with no address. C14 was written in error; the welcome-credit tombstone is covered by unit and e2e tests (docs/wallet.md). This is now a launch item: give the delete page a working contact (B3/B4).
+- **C8 optional exhaustion test** (the 11th send refused): the owner's result doesn't say whether it was run. It is covered by automated tests (402, no card created).
+- **AR per device:** the result doesn't say which platforms (iOS Quick Look, Android WebXR) were tried. A real-device pass of both is N9.
+
+**Production logs after owner testing** (read-only, 02:43–03:15 UTC; Log Analytics lags a few minutes):
+- **Restarts:** none. One replica, started 02:41:42, 0 restarts, Healthy, 100% traffic. No `ContainerTerminated`, `ProbeFailed` or crash event. The only system event since startup is a routine Key Vault secret refresh (03:11, Succeeded).
+- **Application errors:** none. The 11 console lines are:
+  - 4 `[Better Auth] Invalid origin` lines, from Claude's own CSRF probe at 02:49;
+  - 1 `stripe_webhook webhook_not_configured` line, from Claude's 503 probe at 02:48;
+  - 1 `email.send purpose=auth-code provider=resend outcome=accepted` line at 03:09:17;
+  - startup lines.
+
+  There is no `server_error` scope, no exception, no Prisma or database error, and no `profile bootstrap failed` or `wallet bootstrap failed`. That last pair means account creation, profile and wallet set-up raised no errors.
+- **Alerts:** none fired. The activity log has no alert events.
+- **Limit of this evidence:**
+  - The app logs only errors and email sends. Successful sign-ins, publishes and credit spends are written to the database (audit and ledger), not to logs.
+  - Exactly **one** sign-in code was sent in this window, so the sign-out → new-code sign-in in C3 is not visible in the logs. This doesn't contradict the PASS; a persisted session needs no new code.
+  - Entitlement consistency (`remaining = SUM(ledger)`, no HELD reservations, one welcome grant) can only be checked inside the database. The database is private, and the only route in is a job run. That is a production action, so it is not done; it is offered as an optional owner-approved step in the final launch plan.
+- **Payments and card-delivery email:** still disabled. The environment is unchanged (`EMAIL_DELIVERY_ENABLED=0`), there is no Stripe configuration, and the gates are code constants. No new revision since `ulfh7cy`.
+- **Test data:** the owner's test accounts and cards are **kept**. Nothing will be cleaned up without separate approval. On a fail, Claude reads the logs by the timestamp (read-only). The remaining steps toward public launch are B2 (domain), B3/B4 (legal, contact mailbox) and B7 (artwork decision), then removing the IP rule. Each needs separate owner approval.
 
 ## 2. Outstanding launch blockers (free-only)
 
@@ -622,6 +664,8 @@ Staging stays as it is (about AUD 60/month budget). Free-only production needs n
 - [ ] Legal pages final, contact mailbox receives mail.
 
 ## 8. Free-only soft-launch GO / NO-GO
+
+**Owner acceptance 15/15 PASS (7 December 2026).** The plan to close B2, B3, B4 and B7 and go public is in `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md`.
 
 **Update, 7 December 2026:** B0, B1, B5, B6, B8 and B9 are done. The app is deployed privately and **GO for owner acceptance testing** (see the milestone above). Public launch is still **NO-GO** until B2 (domain), B3/B4 (legal, contact mailbox) and B7 (artwork decision) are closed and acceptance passes.
 
