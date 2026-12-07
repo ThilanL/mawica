@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   celebrations,
   HERO_CROSSFADE_MS,
+  HERO_VIDEO_ENABLED,
   nextCelebrationIndex,
   type Celebration,
   type CelebrationId,
@@ -259,7 +260,7 @@ export function CinematicHero() {
   }, [reduced]);
 
   const active = celebrations[index];
-  const showVideo = !reduced && !videoFailed && mediaEnabled;
+  const showVideo = HERO_VIDEO_ENABLED && !reduced && !videoFailed && mediaEnabled; // poster-only while video rights are pending
 
   return (
     <section

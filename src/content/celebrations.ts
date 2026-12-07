@@ -32,6 +32,12 @@ export type Celebration = {
   theme: CelebrationTheme;
 };
 
+/**
+ * Hero videos are off pending rights evidence for the generated clips (see videos/ASSETS.md): the hero is poster-only, and the
+ * Christmas poster is mawica.'s own catalogue render of the Snow Globe card. Turning video back on is a reviewed code change.
+ */
+export const HERO_VIDEO_ENABLED = false;
+
 /** Crossfade length shared by video + copy transitions. */
 export const HERO_CROSSFADE_MS = 1200;
 
@@ -44,7 +50,7 @@ export const allCelebrations: readonly Celebration[] = [
     body: "Create beautiful 3D Christmas greetings that feel as special as the people you care about.",
     cta: "Create Your Free Card",
     video: "/art/hero/videos/christmas.mp4",
-    poster: "/art/hero/videos/christmas-poster.webp",
+    poster: "/art/catalogue/snow-globe-16x10-1280.webp", // own render (was /art/hero/videos/christmas-poster.webp, pending rights)
     durationSec: 6,
     launch: true,
     theme: {

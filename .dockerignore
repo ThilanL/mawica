@@ -15,3 +15,8 @@ tests
 
 # Music is off for the public launch pending distribution-rights evidence (music/catalogue.ts: every track inactive).
 public/music
+
+# Hero video clips and their posters, and the family CTA illustration, are not used while their rights evidence is pending (hero is
+# poster-only with an own render: celebrations.ts HERO_VIDEO_ENABLED; CTA uses an own render: finalCta.ts). Source files are kept.
+public/art/hero/videos
+public/art/cta
