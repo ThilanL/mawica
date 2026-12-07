@@ -709,6 +709,11 @@ The support-mailbox phase (B4, `hello@mawica.com`) starts once D3 passes.
 - **Fails:** **any path → 404 at GoDaddy, and the query is dropped** (A4/A5). This is not DNS propagation; it is most likely GoDaddy's root-only forwarding. See the options in runbook §8.7. P1 is recommended: accept root-only, because the app never generates apex links.
 - **New issue:** the owner's public IP has changed and no longer matches the `owner` rule, so www returns 403 to the owner. The fix is the approved-pattern `prod.sh web` with the new `OWNER_CIDR` (runbook §8.7), which needs owner approval.
 
+**Owner decision, 7 Dec 20:48 UTC: P1 accepted. Domain configuration (B2) COMPLETE.**
+- www.mawica.com has an Azure managed certificate and the www runtime URL.
+- The apex gives a 301 to `https://www.mawica.com/` over http and https. Deep apex paths returning 404 is a documented, accepted deviation.
+- Next: the owner IP rule update (needs approval), then B4 `hello@mawica.com` per `MAWICA-SUPPORT-MAILBOX-PLAN.md`.
+
 **Owner acceptance 15/15 PASS (7 December 2026).** The plan to close B2, B3, B4 and B7 and go public is in `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md`.
 
 **Update, 7 December 2026:** B0, B1, B5, B6, B8 and B9 are done. The app is deployed privately and **GO for owner acceptance testing** (see the milestone above). Public launch is still **NO-GO** until B2 (domain), B3/B4 (legal, contact mailbox) and B7 (artwork decision) are closed and acceptance passes.

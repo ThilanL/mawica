@@ -12,8 +12,8 @@ Companion: `MAWICA-PRODUCTION-SOFT-LAUNCH-READINESS-REPORT.md` covers the deploy
 | Payments | Off: code-constant gates, billing routes 404, no Stripe configuration. |
 | Card-delivery email | Off: `EMAIL_DELIVERY_ENABLED=0`. |
 | Sign-in email | Live: Resend, `no-reply@mail.mawica.com`. |
-| Domain | **Not bound.** `www.mawica.com` is a CNAME to the apex. The apex A records point at GoDaddy (3.33.130.190 / 15.197.148.33). No MX at the apex. |
-| Open blockers | **B2** domain, **B3** legal pages, **B4** support mailbox, **B7** artwork and asset rights. |
+| Domain | **Done (7 Dec 2026).** `www.mawica.com` is bound to production with an Azure managed certificate (to 7 Jun 2027), and the runtime URL is www. The apex gives a GoDaddy 301 → `https://www.mawica.com/` (root only; deep apex paths 404, accepted as P1). Still no MX at the apex (B4). |
+| Open blockers | ~~B2 domain~~ (done), **B3** legal pages, **B4** support mailbox (plan: `MAWICA-SUPPORT-MAILBOX-PLAN.md`), **B7** artwork and asset rights. |
 | Cost so far | AUD 0 reported (billing lags); budget AUD 150/month with alerts. |
 
 The public launch is **NO-GO** until B2, B3, B4 and B7 are closed and the final checklist (§7) passes.
