@@ -7,6 +7,7 @@ import { attachMedia } from "@/modules/media/service";
 import { templateTier } from "@/modules/templates/registry";
 import { expireGrants, reserveCredits, settleReservation, balances } from "./engine";
 import { ensureWallet } from "./wallet";
+import { assertNotSuspended } from "@/modules/account/suspension";
 
 export type PublishOwnedResult = { slug: string; replay: boolean; remaining: number; premiumRemaining: number };
 
@@ -40,6 +41,7 @@ export async function publishOwnedCard(
   for (let attempt = 0; attempt < 5; attempt++) {
     try {
       return await db.$transaction(async (tx) => {
+        await assertNotSuspended(tx, user.id); // B12: a suspended account never publishes (operator moderation)
         const account = await ensureWallet(tx, user, now);
         await expireGrants(tx, account.id, now);
         const r = await reserveCredits(tx, account, { key: opts.idempotencyKey, request, premium: tier === "PREMIUM", now });

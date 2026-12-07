@@ -64,8 +64,16 @@ model Report {
   /// HMAC of the reporter IP, never the raw address.
   reporterHash String       @db.VarChar(64)
   createdAt    DateTime     @default(now())
+  /// B12 operator moderation (migration 20261209090000): set once a moderator decided on the report. Null = open. Reports are purged
+  /// 90 days after resolution (retention category CONTENT_REPORT); open reports are never purged automatically.
+  resolvedAt   DateTime?    @db.Timestamptz(3)
+  /// Decision code (e.g. REMOVED, NO_ACTION, ACCOUNT_SUSPENDED). Never free text about the reporter or the card content.
+  resolution   String?      @db.VarChar(40)
+  /// Operator reference (an opaque staff id, never an email).
+  resolvedBy   String?      @db.VarChar(80)
 
   @@index([cardId])
+  @@index([resolvedAt])
 }
 
 /// Fixed-window counters keyed by HMAC(ip + scope). Rows expire and are purged (see rate-limit.ts).
@@ -103,6 +111,7 @@ model User {
   reminderPreference ReminderPreference?
   cardMedia     CardMedia[]
   billingCustomers BillingCustomer[]
+  suspension    AccountSuspension?
 
   @@unique([email])
   @@map("user")
@@ -190,6 +199,19 @@ model AccountSettings {
   productNews    Boolean  @default(false)
   createdAt      DateTime @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+}
+
+/// B12 operator moderation (migration 20261209090000). A row means the account is SUSPENDED: no new session (sign-in), no publishing or
+/// scheduling, and its scheduled cards are not delivered. Lifting the suspension deletes the row (history: AuditLog moderation.*).
+/// A separate table (not columns on Better Auth's user table); deleted with the user.
+model AccountSuspension {
+  userId      String   @id @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  suspendedAt DateTime @db.Timestamptz(3)
+  /// Short reason code or note (no personal data, no card content).
+  reason      String   @db.VarChar(200)
+  /// Operator reference (an opaque staff id, never an email).
+  suspendedBy String   @db.VarChar(80)
 }
 
 /// Append-only in spirit: application code only inserts. Never store emails, codes, tokens or message text in meta.
