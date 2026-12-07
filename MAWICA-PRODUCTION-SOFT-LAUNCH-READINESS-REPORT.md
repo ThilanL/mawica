@@ -144,6 +144,29 @@ Built from a clean `git archive HEAD` (no `.env.local`, no untracked folders) wi
 - `prod.sh` digest lookup (`az acr repository show --image`) resolves both, so `roles`, `migrate` and `web` can deploy by digest.
 - Next gate: `prod.sh roles ce9f4ca7c0bd`, the first production database change. It also imports `postgres:17` into the production registry as `mirror/postgres:17`.
 
+### Incident, 7 December 2026: first `prod.sh roles` run stopped; no database change
+
+**Root cause (script defect):** `app_params` stored the new-password parameter file as a bash process substitution inside an array. The pipe closed when that assignment finished, so `az` received an unreadable `/dev/fd/63`. The deployment ran **without passwords**, so the template's rotation branch was off: none of the four database secrets were written, and nothing granted access to them. The role and migration jobs reference those secrets, so all 11 deployments (23:58–00:13 UTC) failed with "unable to fetch secret". The script then:
+- discarded the error;
+- printed "written" anyway;
+- advised `ROTATE=yes`, which was wrong.
+
+RBAC propagation was not the cause: the five grants on existing secrets were in place within seconds.
+
+**State after the run (verified read-only):**
+- Created: `id-mawica-prd-dbroles` and `id-mawica-prd-migrate`, AcrPull for both, the environment-join role, Secrets User grants on the five existing secrets, and `mirror/postgres:17` in the registry.
+- Not created: no database secrets, no jobs, no web app.
+- The role job never ran, so the database is unchanged.
+
+**Fix (local, tested):**
+- The passwords are piped in the same command as `az`.
+- After writing, the script checks that all four secrets exist before saying so, and stops with the Azure error if they don't.
+- A new `roles-resume` mode redeploys without new passwords, is repeatable, and refuses when there is nothing to resume.
+- Existing database secrets make `roles` stop and point to `roles-resume`.
+- The role job status is awaited and reported.
+
+**Recovery:** run plain `roles` again. No secret exists, so this is a first write, not a rotation.
+
 ## 2. Outstanding launch blockers (free-only)
 
 | # | Blocker | Owner | Effort |

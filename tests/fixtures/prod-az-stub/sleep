@@ -1,0 +1,3 @@
+#!/bin/sh
+# Test stand-in for sleep (prod.sh waits 60 s between job deployment retries).
+exit 0

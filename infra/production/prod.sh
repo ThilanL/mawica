@@ -9,6 +9,8 @@
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh email-secret          OWNER: Resend production API key (hidden prompt) -> Key Vault
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh app-what-if <tag>     preview of the workload (app.json) for images tagged <tag>
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh roles <tag>           ONCE: new database role passwords -> Key Vault; jobs; run the role job
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh roles-resume <tag>    after a failed `roles` whose passwords ARE in Key Vault: jobs + role job,
+#                                                                          NO new passwords (idempotent; Key Vault stays the source of truth)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh migrate <tag>         run `prisma migrate deploy` (migration job inside the VNet)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh web <tag>             create/update the web app (owner-only ingress until LAUNCH=yes)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh status                app revision, URL, ingress rule count, custom domain
@@ -63,8 +65,8 @@ print(json.dumps({"parameters":{"pgAdminPassword":{"value":pw},"betterAuthSecret
 secrets_json() { local v; v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG" >&2; exit 1; }
   python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$v/secrets?api-version=2023-07-01" \
     || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
-app_params() { # $1 = rotate (yes/no). Carries the live custom domain and ingress forward unless explicitly changed.
-  local live cidrs dom cert rot=() web mig pgi
+app_params() { # Carries the live custom domain and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
+  local live cidrs dom cert web mig pgi
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
   live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0]}" -o json 2>/dev/null || echo '{}')"
@@ -83,13 +85,42 @@ app_params() { # $1 = rotate (yes/no). Carries the live custom domain and ingres
     cidrs="$(printf '%s' "$live" | python3 -I -c 'import json,sys; r=json.load(sys.stdin).get("r") or []; print(json.dumps([{"name":x["name"],"cidr":x["ipAddressRange"]} for x in r]))')"
     [[ "$cidrs" != '[]' ]] || { echo "STOP: no ingress restriction would apply (set OWNER_CIDR before launch, or LAUNCH=yes to go public)" >&2; exit 1; }
   fi
-  [[ "$1" == yes ]] && rot=(--parameters "@"<(printf '{"parameters":{"appDbPassword":{"value":"Ma%sQ7x"},"migrateDbPassword":{"value":"Mm%sR4y"}}}' "$(openssl rand -hex 20)" "$(openssl rand -hex 20)"))
   APP_ARGS=(--template-file "$HERE/app.json" --parameters webImage="$web" migrateImage="$mig" rolesImage="$pgi"
     rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
     siteUrl="$site" emailFromAuth="${EMAIL_FROM_AUTH:-}" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$(secrets_json)" ingressAllowCidrs="$cidrs"
-    alertEmail="${ALERT_EMAIL:-}" ${rot[@]+"${rot[@]}"})
+    alertEmail="${ALERT_EMAIL:-}")
 }
+# The four database secrets written by `roles` (new passwords and the connection URLs built from them).
+DB_SECRETS=(pg-app-password pg-migrate-password database-app-url database-migrate-url)
+kv_url() { echo "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$(kv)/secrets?api-version=2023-07-01"; }
+pw_params() { # new random passwords (URL-safe; 3 character classes); only ever read by az through a pipe
+  printf '{"parameters":{"appDbPassword":{"value":"Ma%sQ7x"},"migrateDbPassword":{"value":"Mm%sR4y"}}}' "$(openssl rand -hex 20)" "$(openssl rand -hex 20)"; }
+# Deploys the jobs (deployWebApp=false). $1 = passwords: yes generates NEW passwords. The <(pw_params) pipe MUST be created in the same
+# command as az: a process substitution stored in an array (as app_params once did) is closed when that assignment ends, so az got an
+# unreadable /dev/fd path and deployed WITHOUT passwords (roles, 7 December 2026: no secrets written, every job deployment failed).
+# The ARM error is kept (it never contains secureString values) instead of being discarded.
+deploy_jobs() { local rc=0
+  if [[ "$1" == yes ]]; then
+    DEPLOY_ERR="$(az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=false --parameters "@"<(pw_params) -o none 2>&1 >/dev/null)" || rc=$?
+  else
+    DEPLOY_ERR="$(az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=false -o none 2>&1 >/dev/null)" || rc=$?
+  fi
+  return "$rc"; }
+mirror_postgres() { local a; a="$(acr)"; az acr repository show -n "$a" --image mirror/postgres:17 -o none 2>/dev/null || az acr import -n "$a" --source docker.io/library/postgres:17 --image mirror/postgres:17 -o none; }
+# After the passwords are in Key Vault: re-deploy the jobs WITHOUT new passwords until the new secret grants are effective (up to ~10
+# minutes), then run the role job, which sets the PostgreSQL passwords from Key Vault. Safe to repeat.
+jobs_then_role_job() { local ok=0 i ex st
+  deploy_jobs no && ok=1
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    [[ "$ok" == 1 ]] && break
+    sleep 60; deploy_jobs no && ok=1 && echo "jobs deployed (retry $i)"
+  done
+  [[ "$ok" == 1 ]] || { echo "STOP: jobs still not deployable after ~10 minutes. Last Azure error:" >&2; printf '%s\n' "$DEPLOY_ERR" | tail -c 2000 >&2
+    echo "The passwords are unchanged in Key Vault; after investigating, re-run: $0 roles-resume $TAG (never ROTATE=yes for this)" >&2; exit 1; }
+  ex="$(az containerapp job start -g "$RG" -n caj-mawica-prd-dbroles --query name -o tsv)"; echo "role job started: $ex"
+  for _ in $(seq 1 60); do st="$(az containerapp job execution show -g "$RG" -n caj-mawica-prd-dbroles --job-execution-name "$ex" --query properties.status -o tsv || true)"; [[ "$st" == Succeeded || "$st" == Failed ]] && break; sleep 10; done
+  echo "role job: ${st:-unknown} (logs: Log Analytics log-mawica-prd, ContainerAppConsoleLogs_CL, job caj-mawica-prd-dbroles)"; [[ "$st" == Succeeded ]]; }
 
 case "$MODE" in
   preflight)
@@ -124,24 +155,36 @@ print("PostgreSQL B1ms available in australiaeast:", "yes" if ok else "NO")'
       --query properties.provisioningState -o tsv
     unset k ;;
   app-what-if)
-    need_tag; [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params no
+    need_tag; [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params
     az deployment group what-if -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=true --no-pretty-print -o json | python3 -I "$STG/whatif-summary.py" ;;
   roles)
     need_tag
-    if secrets_json | grep -q '"pg-app-password"' && [[ "${ROTATE:-}" != yes ]]; then echo "STOP: database role secrets exist; re-running would rotate them" >&2; exit 1; fi
-    a="$(acr)"; az acr repository show -n "$a" --image mirror/postgres:17 -o none 2>/dev/null || az acr import -n "$a" --source docker.io/library/postgres:17 --image mirror/postgres:17 -o none
-    # 1) new passwords + grants (the jobs may fail to resolve Key Vault references until the new grants are effective);
-    # 2) retry WITHOUT new passwords until the jobs deploy (up to ~10 minutes), so Key Vault stays the single source of truth.
-    app_params yes
-    az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=false -o none 2>/dev/null && ok=1 || ok=0
-    echo "role passwords and grants written (values never shown)"
-    app_params no
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-      [[ "$ok" == 1 ]] && break
-      sleep 60; az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=false -o none 2>/dev/null && ok=1 && echo "jobs deployed (retry $i)"
-    done
-    [[ "$ok" == 1 ]] || { echo "STOP: jobs still not deployable; re-run '$0 roles $TAG' with ROTATE=yes only after investigating" >&2; exit 1; }
-    ex="$(az containerapp job start -g "$RG" -n caj-mawica-prd-dbroles --query name -o tsv)"; echo "role job started: $ex (check: az containerapp job execution show)" ;;
+    # Fail closed on the inventory: 0 = none of the four exist (first run), 4 = some exist (a rotation), anything else = unverifiable.
+    rc=0; python3 -I "$STG/kv_secrets.py" guard-absent "$(kv_url)" "${DB_SECRETS[@]}" >/dev/null || rc=$?
+    case "$rc" in
+      0) ;;
+      4) [[ "${ROTATE:-}" == yes ]] || { echo "STOP: database role secrets exist; re-running would rotate them. After a failed first run use: $0 roles-resume $TAG" >&2; exit 1; } ;;
+      *) echo "STOP: could not verify the Key Vault secret inventory; nothing was changed" >&2; exit 1 ;;
+    esac
+    mirror_postgres; app_params
+    # 1) new passwords, connection URLs and grants. The jobs may fail in this same deployment until the new grants are effective.
+    deploy_jobs yes || true
+    # Never announce (or continue) on the deployment's word: the four secrets must now exist.
+    python3 -I "$STG/kv_secrets.py" require "$(kv_url)" "${DB_SECRETS[@]}" >/dev/null || {
+      echo "STOP: the database secrets were NOT written; nothing was rotated and no database change was made. Azure said:" >&2
+      printf '%s\n' "$DEPLOY_ERR" | tail -c 2000 >&2; exit 1; }
+    echo "role passwords, connection URLs and grants written (values never shown)"
+    # 2) jobs without new passwords, then the role job.
+    jobs_then_role_job ;;
+  roles-resume)
+    need_tag
+    rc=0; python3 -I "$STG/kv_secrets.py" require "$(kv_url)" "${DB_SECRETS[@]}" >/dev/null || rc=$?
+    case "$rc" in
+      0) ;;
+      5) echo "STOP: the database secrets are not all in Key Vault, so there is nothing to resume; run: $0 roles $TAG" >&2; exit 1 ;;
+      *) echo "STOP: could not verify the Key Vault secret inventory; nothing was changed" >&2; exit 1 ;;
+    esac
+    mirror_postgres; app_params; jobs_then_role_job ;;
   migrate)
     need_tag; img="$(digest_ref mawica/migrate "$TAG")"
     az containerapp job update -g "$RG" -n caj-mawica-prd-migrate --image "$img" -o none
@@ -150,10 +193,10 @@ print("PostgreSQL B1ms available in australiaeast:", "yes" if ok else "NO")'
     echo "migration: ${st:-unknown}"; [[ "$st" == Succeeded ]] ;;
   web)
     need_tag; [[ "${APPROVED:-}" == yes ]] || { echo "STOP: re-run with APPROVED=yes once the owner has approved this production deployment" >&2; exit 1; }
-    [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params no
+    [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params
     az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=true --query "properties.{state:provisioningState, outputs:outputs}" -o json
     unset ALERT_EMAIL ;;
   status)
     az containerapp show -g "$RG" -n "$APP" --query "{revision:properties.latestRevisionName, url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`), domain:properties.configuration.ingress.customDomains[0].name}" -o table ;;
-  *) echo "usage: $0 preflight|what-if|create|email-secret|app-what-if|roles|migrate|web|status [tag]" >&2; exit 2 ;;
+  *) echo "usage: $0 preflight|what-if|create|email-secret|app-what-if|roles|roles-resume|migrate|web|status [tag]" >&2; exit 2 ;;
 esac

@@ -1,8 +1,9 @@
 // Production soft-launch readiness (MAWICA-PRODUCTION-SOFT-LAUNCH-READINESS-REPORT.md, B1/B5/B6/B8). Local checks only: nothing here
 // talks to Azure. The production templates, script and workflow are parsed and inspected for the free-only launch invariants.
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { describeServerError } from "@/instrumentation";
 
@@ -178,5 +179,72 @@ describe("permanent PROD_URL vs PROD_SMOKE_TEST_URL; one build kept through doma
     expect(sh).toContain("properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0]");
     expect(sh).toContain('[[ -z "$site" || "$site" == https://www.mawica.com ]] ||');
     expect(sh).toContain('siteUrl="$site" emailFromAuth');
+  });
+});
+
+describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (incident 7 December 2026)", () => {
+  // The first production `roles` run deployed WITHOUT the new passwords: the password file was a process substitution stored in an
+  // array inside app_params, closed before az read it. No secret was written, every job deployment then failed, and the script still
+  // printed "written". These tests run the real script against tests/fixtures/prod-az-stub (a stand-in az; no Azure, no values).
+  const sh = read("infra/production/prod.sh");
+  const STUB = resolve(ROOT, "tests/fixtures/prod-az-stub");
+  const DB = ["pg-app-password", "pg-migrate-password", "database-app-url", "database-migrate-url"];
+  type State = { secrets: string[]; deployments?: { passwords: boolean; unreadable: boolean }[]; role_job_runs?: number; drop_secret_writes?: boolean };
+  const run = (mode: string, initial: State, extra: Record<string, string> = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "prod-roles-"));
+    const state = join(dir, "state.json");
+    writeFileSync(state, JSON.stringify(initial));
+    const r = spawnSync("bash", [resolve(ROOT, "infra/production/prod.sh"), mode, "ce9f4ca7c0bd"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${STUB}:${process.env.PATH}`, HOME: dir, STUB_STATE: state, AZURE_CONFIG_DIR: join(dir, "az"),
+        PROD_SUBSCRIPTION: "11111111-2222-3333-4444-555555555555", OWNER_CIDR: "203.0.113.7/32", ...extra },
+    });
+    return { status: r.status, out: `${r.stdout}${r.stderr}`, st: JSON.parse(readFileSync(state, "utf8")) as State };
+  };
+  const base = (): State => ({ secrets: ["database-url", "better-auth-secret", "welcome-pepper", "rate-limit-salt", "resend-api-key"] });
+
+  it("first run writes the passwords exactly once, re-deploys the jobs without them, and runs the role job", () => {
+    const { status, out, st } = run("roles", base());
+    expect(status).toBe(0);
+    expect(st.deployments?.[0]).toEqual({ passwords: true, unreadable: false });
+    expect(st.deployments?.slice(1).every((d) => !d.passwords)).toBe(true);
+    for (const n of DB) expect(st.secrets).toContain(n);
+    expect(st.role_job_runs).toBe(1);
+    expect(out).toContain("role job: Succeeded");
+  });
+
+  it("stops, without announcing success or starting the role job, when the secrets were not written", () => {
+    const { status, out, st } = run("roles", { ...base(), drop_secret_writes: true });
+    expect(status).toBe(1);
+    expect(out).toContain("STOP: the database secrets were NOT written");
+    expect(out).not.toContain("grants written");
+    expect(st.role_job_runs).toBeUndefined();
+    expect(st.deployments).toHaveLength(1);
+  });
+
+  it("refuses to rotate existing database secrets and points to roles-resume", () => {
+    const { status, out, st } = run("roles", { secrets: [...base().secrets, ...DB] });
+    expect(status).toBe(1);
+    expect(out).toContain("roles-resume");
+    expect(st.deployments).toBeUndefined();
+  });
+
+  it("roles-resume never generates passwords and is repeatable; it refuses when there is nothing to resume", () => {
+    for (let i = 0; i < 2; i++) {
+      const { status, st } = run("roles-resume", { secrets: [...base().secrets, ...DB] });
+      expect(status).toBe(0);
+      expect(st.deployments?.every((d) => !d.passwords && !d.unreadable)).toBe(true);
+      expect(st.role_job_runs).toBe(1);
+    }
+    const none = run("roles-resume", base());
+    expect(none.status).toBe(1);
+    expect(none.out).toContain("nothing to resume");
+    expect(none.st.deployments).toBeUndefined();
+  });
+
+  it("never stores a process substitution for later, never discards the deployment error, never advises ROTATE=yes to resume", () => {
+    expect(sh).not.toMatch(/=\([^)\n]*<\(/); // e.g. rot=(--parameters "@"<(...)) is closed before az runs
+    expect(sh).not.toContain("2>/dev/null && ok=1 || ok=0");
+    expect(sh).not.toMatch(/with ROTATE=yes only after investigating/);
   });
 });

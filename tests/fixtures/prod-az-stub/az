@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+# Stand-in for the Azure CLI, used ONLY by tests/production-readiness.test.ts to run infra/production/prod.sh `roles` / `roles-resume`
+# end to end without Azure. State (secret names, deployments, job runs) lives in the JSON file named by $STUB_STATE. Never prints values.
+import json
+import os
+import sys
+
+SUB, TENANT = "11111111-2222-3333-4444-555555555555", "82fd894e-62c7-4fc9-9773-4dc2ae8b2ee8"
+DB = ("pg-app-password", "pg-migrate-password", "database-app-url", "database-migrate-url")
+state_path = os.environ["STUB_STATE"]
+with open(state_path) as f:
+    st = json.load(f)
+a = sys.argv[1:]
+
+
+def has(*w):
+    return all(x in a for x in w)
+
+
+def arg(flag):
+    return a[a.index(flag) + 1] if flag in a else ""
+
+
+out, rc = "", 0
+if has("account", "show"):
+    out = SUB + "\n" + TENANT if "[id, tenantId]" in a else SUB
+elif has("account", "set") or has("acr", "import"):
+    pass
+elif a[0] == "rest":
+    out = json.dumps({"value": [{"name": n} for n in st["secrets"]]}) if "/secrets?" in arg("--url") else "PayAsYouGo_2014-09-01"
+elif has("acr", "list"):
+    out = "acrmawicaprdtest0"
+elif has("keyvault", "list"):
+    out = "kv-mawica-prd-test0"
+elif has("acr", "repository", "show"):
+    out = "sha256:" + "a" * 64 if "--query" in a else ""
+elif has("deployment", "group", "create"):
+    pw, unreadable = False, False
+    for i, p in enumerate(a):
+        if i and a[i - 1] == "--parameters" and p.startswith("@"):
+            try:
+                with open(p[1:]) as f:
+                    pw = pw or "appDbPassword" in json.load(f).get("parameters", {})
+            except OSError:
+                unreadable = True  # the real CLI went ahead without the file (7 December 2026)
+    if pw and not st.get("drop_secret_writes"):
+        st["secrets"] += [n for n in DB if n not in st["secrets"]]
+    st.setdefault("deployments", []).append({"passwords": pw, "unreadable": unreadable})
+    if all(n in st["secrets"] for n in DB):
+        st["grant_delay"] = st.get("grant_delay", 1) - 1  # new secret grants take effect after a while
+    if not all(n in st["secrets"] for n in DB) or st.get("grant_delay", 1) >= 0:
+        print("Field 'configuration.secrets' is invalid: unable to fetch secret 'app-pw' using Managed identity", file=sys.stderr)
+        rc = 1
+elif has("containerapp", "job", "start"):
+    st["role_job_runs"] = st.get("role_job_runs", 0) + 1
+    out = "caj-mawica-prd-dbroles-exec1"
+elif has("containerapp", "job", "execution", "show"):
+    out = "Succeeded"
+elif has("containerapp", "show"):
+    rc = 1  # no web app yet (first-time setup)
+else:
+    print("stub az: unexpected call: " + " ".join(a[:4]), file=sys.stderr)
+    rc = 3
+with open(state_path, "w") as f:
+    json.dump(st, f)
+if out:
+    print(out)
+sys.exit(rc)
