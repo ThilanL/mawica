@@ -85,3 +85,42 @@ DO $$ BEGIN
   END IF;
 END $$;
 SELECT rolname, rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolconnlimit FROM pg_roles WHERE rolname IN ('mawica_app', 'mawica_migrator') ORDER BY 1;
+
+-- ---------------------------------------------------------------- post-migration inventory (READ-ONLY; names and counts only)
+-- Runs when the schema exists (the role job is re-run after every `migrate`). Printed in the job log as evidence; never row contents.
+SELECT to_regclass('public._prisma_migrations') IS NOT NULL AS migrated \gset
+\if :migrated
+SET ROLE mawica_migrator;   -- the owner of every application object (the admin has SET, not INHERIT)
+-- The runtime role needs data access to every application table and nothing more: no TRUNCATE/REFERENCES/TRIGGER, owns nothing,
+-- and only reads Prisma's migration history.
+DO $$ DECLARE bad text; BEGIN
+  SELECT string_agg(c.relname, ', ') INTO bad FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+     AND (pg_get_userbyid(c.relowner) = 'mawica_app'
+          OR has_table_privilege('mawica_app', c.oid, 'TRUNCATE,REFERENCES,TRIGGER')
+          OR NOT has_table_privilege('mawica_app', c.oid, 'SELECT')
+          OR (c.relname <> '_prisma_migrations' AND NOT has_table_privilege('mawica_app', c.oid, 'INSERT') )
+          OR (c.relname <> '_prisma_migrations' AND NOT has_table_privilege('mawica_app', c.oid, 'UPDATE'))
+          OR (c.relname <> '_prisma_migrations' AND NOT has_table_privilege('mawica_app', c.oid, 'DELETE')));
+  IF bad IS NOT NULL THEN RAISE EXCEPTION 'mawica_app privileges are not as intended on: %', bad; END IF;
+END $$;
+SELECT count(*) FILTER (WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL) AS migrations_applied,
+       count(*) FILTER (WHERE finished_at IS NULL OR rolled_back_at IS NOT NULL) AS migrations_failed_or_rolled_back,
+       max(migration_name) AS latest_migration
+  FROM public._prisma_migrations;
+SELECT (SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')) AS tables,
+       (SELECT count(*) FROM pg_indexes WHERE schemaname = 'public') AS indexes,
+       (SELECT count(*) FROM pg_constraint k JOIN pg_namespace n ON n.oid = k.connamespace WHERE n.nspname = 'public') AS constraints,
+       (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgenabled <> 'D') AS enabled_triggers,
+       (SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgname LIKE '%no_truncate') AS truncate_guards;
+-- Tables that hold rows (counts only). On a new database: only the migrations' reference data (Plan, PlanEntitlement).
+SELECT relname AS table_with_rows, n AS row_count FROM (
+  SELECT c.relname, (xpath('/row/n/text()', query_to_xml(format('SELECT count(*) AS n FROM public.%I', c.relname), false, true, '')))[1]::text::bigint AS n
+    FROM pg_class c JOIN pg_namespace s ON s.oid = c.relnamespace WHERE s.nspname = 'public' AND c.relkind IN ('r', 'p')) t
+ WHERE n > 0 ORDER BY 1;
+SELECT key AS plan, active, purchasable, (SELECT count(*) FROM public."PlanEntitlement" e WHERE e."planKey" = p.key) AS entitlements
+  FROM public."Plan" p ORDER BY "sortOrder";
+RESET ROLE;
+\endif

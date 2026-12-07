@@ -52,8 +52,13 @@ elif has("deployment", "group", "create"):
         print("Field 'configuration.secrets' is invalid: unable to fetch secret 'app-pw' using Managed identity", file=sys.stderr)
         rc = 1
 elif has("containerapp", "job", "start"):
-    st["role_job_runs"] = st.get("role_job_runs", 0) + 1
-    out = "caj-mawica-prd-dbroles-exec1"
+    job = arg("-n")
+    st.setdefault("job_starts", []).append(job)
+    if job == "caj-mawica-prd-dbroles":
+        st["role_job_runs"] = st.get("role_job_runs", 0) + 1
+    out = job + "-exec1"
+elif has("containerapp", "job", "update"):
+    st.setdefault("job_updates", []).append(arg("-n") + " " + arg("--image").split("@")[0])
 elif has("containerapp", "job", "execution", "show"):
     out = "Succeeded"
 elif has("containerapp", "show"):

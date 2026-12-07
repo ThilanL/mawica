@@ -722,7 +722,7 @@
       }
     },
     {
-      "condition": "[not(empty(parameters('alertEmail')))]",
+      "condition": "[and(not(empty(parameters('alertEmail'))), empty(parameters('ingressAllowCidrs')))]",
       "type": "Microsoft.Insights/webtests",
       "apiVersion": "2022-06-15",
       "name": "webtest-mawica-prd-health",
@@ -760,7 +760,7 @@
       }
     },
     {
-      "condition": "[not(empty(parameters('alertEmail')))]",
+      "condition": "[and(not(empty(parameters('alertEmail'))), empty(parameters('ingressAllowCidrs')))]",
       "type": "Microsoft.Insights/metricAlerts",
       "apiVersion": "2018-03-01",
       "name": "alert-mawica-prd-health-down",

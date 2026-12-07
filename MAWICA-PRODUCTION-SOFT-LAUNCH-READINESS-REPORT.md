@@ -167,6 +167,134 @@ RBAC propagation was not the cause: the five grants on existing secrets were in 
 
 **Recovery:** run plain `roles` again. No secret exists, so this is a first write, not a rotation.
 
+### Recovery, 7 December 2026: database roles created (fixed `prod.sh`, PR #36, main `9e0be737072b`)
+
+Before the run (verified): the four database secrets were absent, no job existed, and the role job had never run. Image `ce9f4ca7c0bd` resolved, and nothing it depends on changed in the fix.
+
+The owner ran plain `prod.sh roles ce9f4ca7c0bd` (no `ROTATE`). Output: written, jobs deployed (retry 1), role job `caj-mawica-prd-dbroles-w2qck00` **Succeeded** (00:39:25–00:39:57 UTC). It was the only execution.
+
+**Job logs (Log Analytics `log-mawica-prd`):**
+- Both jobs synced their Key Vault secrets.
+- Container `roles` exited 0, and the console printed `ROLES_OK`, `APP_CHECK_OK`, `MIGRATOR_CHECK_OK` and `CHECKS_OK`.
+- Role table:
+
+  | Role | login | super | createdb | createrole | connection limit |
+  |---|---|---|---|---|---|
+  | `mawica_app` | t | f | f | f | 15 |
+  | `mawica_migrator` | t | f | f | f | 5 |
+
+- The logs contain no secret values.
+
+**Verified read-only afterwards:**
+- **Key Vault:** all four database secrets exist, written at 00:36:43 UTC (names only; `kv_secrets.py require`).
+- **Grants:** 9 grants, each scoped to one secret, and no vault-wide grant:
+  - app: `database-app-url`, `better-auth-secret`, `welcome-pepper`, `rate-limit-salt`, `resend-api-key`;
+  - dbroles: `database-url`, `pg-app-password`, `pg-migrate-password`;
+  - migrate: `database-migrate-url`.
+- **Database roles:** least privilege, enforced inside the job, because the job stops at the first error:
+  - `roles.sql` raises if either role has SUPERUSER, CREATEDB, CREATEROLE, REPLICATION or BYPASSRLS, if the app can CREATE in `public`, or if the migrator cannot;
+  - the job then signs in **as** `mawica_app` and **as** `mawica_migrator` with the new Key Vault passwords, over TLS verify-full, and re-checks: TLS on, no database CREATE, app without schema CREATE, migrator with it.
+  - "Succeeded" therefore also proves the Key Vault passwords match the database.
+- **Migration job `caj-mawica-prd-migrate`:** provisioned; manual trigger; its own identity; `mawica/migrate@sha256:33b992ed6769…` (`ce9f4ca7c0bd`); `DATABASE_URL` from `database-migrate-url`; 600 s timeout; no retries. **0 executions.**
+- **Database:** no application schema and no staging data.
+  - No migration has ever run.
+  - The only control-plane writes are the server (21:36:31) and the empty `mawica` database (21:36:45).
+  - The server has no public access and the VNet has no peering, so staging has no path to it.
+- **Images:** web `sha256:48acd714f10d…`, migrate `sha256:33b992ed6769…`, `mirror/postgres:17` `sha256:97fb53376be3…`.
+- **Staging unaffected:** `ca-mawica-stg--0000020` running, 16 IP rules, last deployment 3 December, no writes since 23:00 UTC.
+
+**Next gate (owner approval):** `prod.sh migrate ce9f4ca7c0bd`.
+
+### Migrations, 7 December 2026: applied; post-migration verification and private web preparation
+
+**Migration (owner ran `prod.sh migrate ce9f4ca7c0bd`):**
+- Execution `caj-mawica-prd-migrate-5h448d6` **Succeeded** (00:49:49–00:50:28 UTC), exit 0. It was the only execution.
+- The log shows "22 migrations found" and "All migrations have been successfully applied".
+- The 22 applied names match `prisma/migrations` at `ce9f4ca` exactly. None failed or are pending.
+
+**What the migrations create (from the migration SQL in the image):**
+- 44 application tables plus `_prisma_migrations`, and 25 triggers.
+- The financial ledger and event tables are append-only, with 4 `*_no_truncate` guards.
+- Reference data only: `Plan` has free and plus, both `purchasable = false`; `PlanEntitlement` has 6 rows.
+- No migration inserts anything else, drops a table or touches user data.
+
+**Isolation:**
+- The database has no public access and the VNet has no peering.
+- No web app has ever run against it, so it holds no customer or staging data.
+- Staging is unchanged.
+
+**Finding (least privilege):** in production the roles were created *before* the first migration, so the migrator's default privileges gave `mawica_app` INSERT, UPDATE and DELETE on `_prisma_migrations` when Prisma created it. Staging re-runs the role job after each migration to revoke that; `prod.sh migrate` did not.
+- Reproduced on a throwaway PostgreSQL 17 with a non-superuser admin, in the same order: SELECT, INSERT, UPDATE, DELETE.
+- After re-running the role SQL: SELECT only.
+- The app still cannot change the schema: no CREATE on `public` or the database, owns nothing, no TRUNCATE.
+
+**Fixes (local, tested):**
+- `prod.sh migrate` now re-runs the role job afterwards, as staging does.
+- `roles.sql`, once the schema exists, asserts that the app has exactly SELECT, INSERT, UPDATE and DELETE on every application table, SELECT only on `_prisma_migrations`, no TRUNCATE, REFERENCES or TRIGGER, and owns nothing.
+- `roles.sql` also prints a **read-only** inventory (names and counts only): migrations applied and failed, tables, indexes, constraints, enabled triggers, truncate guards, tables holding rows, and the plans.
+- Local evidence: 22 applied and 0 failed; 45 tables, 138 indexes, 209 constraints, 25 triggers, 4 truncate guards; rows only in `Plan` (2), `PlanEntitlement` (6) and `_prisma_migrations` (22). The assertion rejects a stray `TRUNCATE` grant.
+- **One-time production remediation:** `prod.sh roles-resume ce9f4ca7c0bd`.
+  - It redeploys the jobs with the new SQL, without new passwords, then runs the role job.
+  - It sets the passwords to their existing Key Vault values, so nothing is rotated.
+  - The job log is then the in-database evidence for the items above.
+
+**Private web deployment, prepared (not deployed):**
+- **Image:** web `ce9f4ca7c0bd` = `sha256:48acd714f10d…`. The build's bundle guard passed. No rebuild is needed: app code, schema and Dockerfile are unchanged.
+- **Email:**
+  - `resend-api-key` is in Key Vault, readable only by `id-mawica-prd-app`.
+  - **Fix:** `web` now requires `EMAIL_FROM_AUTH` on the verified Resend domain `mail.mawica.com` and carries it forward from the live app. Before, an empty sender would have broken every sign-in email.
+  - Card-delivery email stays off (`EMAIL_DELIVERY_ENABLED=0`).
+- **Environment:**
+  - `NODE_ENV=production`, `MAWICA_DEPLOY_ENV=production`, `PORT=8080`, `TRUSTED_PROXY_HOPS=1`, `DATABASE_POOL_MAX=5`.
+  - `NEXT_PUBLIC_SITE_URL` and `BETTER_AUTH_URL` are the Azure default host until `SITE_URL` is set; the build stays on `https://www.mawica.com`.
+  - Secret references: `database-app-url`, `better-auth-secret`, `welcome-pepper`, `rate-limit-salt` and `resend-api-key`, each granted to the app identity only.
+  - No Stripe variable or secret exists in production.
+- **Payments:**
+  - Every `PAYMENT_GATES` value is a code constant set to `false`.
+  - `purchaseRuntimeAllowed` refuses when `NODE_ENV=production`; the staging sandbox needs `MAWICA_DEPLOY_ENV=staging`.
+  - So no checkout, subscription, premium purchase or sandbox banner or guide can appear.
+  - The bundle guard found none of the sandbox or test-payment strings in browser code.
+- **Access:** ingress is restricted to `OWNER_CIDR` (one /32). `prod.sh` refuses to deploy with no restriction unless `LAUNCH=yes`.
+- **Monitoring:**
+  - Startup, readiness and liveness probes on `/api/health`.
+  - With `ALERTS=yes`: an action group, a restart/probe-failure alert (3 in 15 minutes) and a server-error alert (more than 10 in 15 minutes).
+  - **Fix:** the Azure availability test and its "health down" alert now exist only once ingress is public. While private, its probes from Sydney and Singapore would always get 403 and raise a false severity-1 alert. They are created at `LAUNCH=yes` with `ALERTS=yes`.
+  - Budget AUD 150 (75% and 100% actual, 100% forecast) is live, with AUD 0 spent so far. Log Analytics keeps 30 days with a 1 GB daily cap; Application Insights is workspace-based.
+- **Expected cost once the web app runs:**
+  - About AUD 75–130 a month while private: database 30–40, web app with min 1 replica 25–55, logs 5–20, registry about 8, Key Vault, network and jobs about 5.
+  - About AUD 85–140 after launch, when the availability test (about 10) is added.
+  - Both are within the AUD 150 budget.
+
+**Private acceptance checklist (on `https://ca-mawica-prd.orangeforest-78f987e0.australiaeast.azurecontainerapps.io`, from the owner's IP):**
+1. **Access:** the site loads from the owner's IP. The same URL from another network (for example a phone on mobile data) returns 403.
+2. **Health and headers:**
+   - `/api/health` returns 200.
+   - `/` returns 200 with HSTS (`max-age=31536000`), a CSP starting `default-src 'self'`, and no `x-robots-tag: noindex`.
+   - `/robots.txt` allows `/`. The sitemap and canonical URLs point to `https://www.mawica.com` (expected).
+3. **Sign-up and sign-in:**
+   - The code email arrives from the `mail.mawica.com` sender, passing SPF and DKIM.
+   - The code works once, and expired or reused codes are refused.
+   - The session cookie is Secure, HttpOnly and host-only. Sign-out clears it.
+4. **CSRF:** a POST from another origin is refused, and the same action from the site works.
+5. **Cards:**
+   - Create, edit and preview a free card and publish it.
+   - The share link and the WhatsApp share use the Azure host; the QR code at `/c/<slug>/qr.png` resolves to the card.
+   - An unknown card returns 404.
+6. **Allowances:** the free plan limits apply (10 sends a month, 1 welcome premium, scheduling 1 month ahead). No paid plan or price is offered anywhere.
+7. **Payments closed:**
+   - `POST /api/billing/checkout/premium-pass` and `/api/billing/subscription` return 404.
+   - No upgrade, checkout, Stripe or sandbox banner, test-payment guide or `4242` text appears on any page, signed in or out.
+8. **Scheduling:** schedule a card; the delivery link uses the Azure host. Card-delivery email stays off unless decided otherwise.
+9. **Account:** the profile and wallet pages show the free plan only. Account deletion works on a throwaway test account.
+10. **Data:** after testing, only the owner's own test accounts and cards exist; there is no staging data.
+11. **Monitoring:**
+    - Container logs and server errors appear in `log-mawica-prd`.
+    - The restart and server-error alerts exist (with `ALERTS=yes`).
+    - No availability test exists yet (expected).
+    - The budget shows the expected spend.
+12. **Mobile:** real-device checks on iOS Safari and Android Chrome for the home page, sign-in, the card editor and a card view.
+13. **Rollback rehearsal:** note the image digest shown by `prod.sh status`. A re-run of `web` with the same tag is a no-op.
+
 ## 2. Outstanding launch blockers (free-only)
 
 | # | Blocker | Owner | Effort |

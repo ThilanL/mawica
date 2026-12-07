@@ -79,7 +79,7 @@ describe("production workload (infra/production/app.json): free-only", () => {
   it("alerts: health availability test, server-error spike and restarts, only when an alert address is given", () => {
     const alerts = app.resources.filter((r) => /actionGroups|webtests|metricAlerts|scheduledQueryRules/.test(r.type));
     expect(alerts.map((r) => r.name).sort()).toEqual(["ag-mawica-prd", "alert-mawica-prd-health-down", "alert-mawica-prd-restarts", "alert-mawica-prd-server-errors", "webtest-mawica-prd-health"]);
-    for (const r of alerts) expect(r.condition).toBe("[not(empty(parameters('alertEmail')))]");
+    for (const r of alerts) expect(r.condition).toMatch(/^\[(and\()?not\(empty\(parameters\('alertEmail'\)\)\)/); // availability: public ingress only (below)
     expect(JSON.stringify(alerts)).toContain('\\"scope\\":\\"server_error\\"');
   });
 });
@@ -189,7 +189,7 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
   const sh = read("infra/production/prod.sh");
   const STUB = resolve(ROOT, "tests/fixtures/prod-az-stub");
   const DB = ["pg-app-password", "pg-migrate-password", "database-app-url", "database-migrate-url"];
-  type State = { secrets: string[]; deployments?: { passwords: boolean; unreadable: boolean }[]; role_job_runs?: number; drop_secret_writes?: boolean };
+  type State = { secrets: string[]; grant_delay?: number; deployments?: { passwords: boolean; unreadable: boolean }[]; role_job_runs?: number; drop_secret_writes?: boolean; job_starts?: string[]; job_updates?: string[] };
   const run = (mode: string, initial: State, extra: Record<string, string> = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "prod-roles-"));
     const state = join(dir, "state.json");
@@ -240,6 +240,51 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
     expect(none.status).toBe(1);
     expect(none.out).toContain("nothing to resume");
     expect(none.st.deployments).toBeUndefined();
+  });
+
+  it("migrate runs the migration job, then the role job (re-applies grants after the schema changed), in that order", () => {
+    const { status, out, st } = run("migrate", { secrets: [...base().secrets, ...DB] });
+    expect(status).toBe(0);
+    expect(st.job_starts).toEqual(["caj-mawica-prd-migrate", "caj-mawica-prd-dbroles"]);
+    expect(st.job_updates).toEqual(["caj-mawica-prd-migrate acrmawicaprdtest0.azurecr.io/mawica/migrate"]);
+    expect(out).toMatch(/migration: Succeeded[\s\S]*role job: Succeeded/);
+    expect(st.deployments).toBeUndefined();
+  });
+
+  it("roles.sql asserts the app's table privileges and prints a read-only inventory once the schema exists", () => {
+    const sql = read("infra/staging/sql/roles.sql");
+    const inventory = sql.slice(sql.indexOf("\\if :migrated"));
+    expect(sql).toContain("SELECT to_regclass('public._prisma_migrations') IS NOT NULL AS migrated \\gset");
+    expect(inventory).toContain("RAISE EXCEPTION 'mawica_app privileges are not as intended on: %'");
+    expect(inventory).toContain("'TRUNCATE,REFERENCES,TRIGGER'");
+    for (const q of ["migrations_failed_or_rolled_back", "truncate_guards", "table_with_rows", "purchasable"]) expect(inventory).toContain(q);
+    // read-only: after the gate every statement is a SELECT, a check (DO ... RAISE) or a role switch; never a data/schema/role change
+    const statements = inventory.replace(/--[^\n]*/g, "").replace(/\$\$[\s\S]*?\$\$/g, "$$$$").replace(/\\(if|endif)[^\n]*/g, "").split(";").map((x) => x.trim()).filter(Boolean);
+    for (const q of statements) expect(q).toMatch(/^(SELECT|DO \$\$|SET ROLE mawica_migrator$|RESET ROLE$)/);
+    expect(inventory.match(/\$\$[\s\S]*?\$\$/g)?.every((b) => !/\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|GRANT|REVOKE|EXECUTE)\b/.test(b.replace(/'[^']*'/g, "")))).toBe(true);
+  });
+
+  it("web refuses to deploy without a sender on the verified Resend domain (sign-in codes would fail)", () => {
+    const ready = (): State => ({ secrets: [...base().secrets, ...DB], grant_delay: -5 } as State);
+    for (const from of ["", "hello@mawica.com", "no-reply@mail.mawica.com.evil.example"]) {
+      const r = run("web", ready(), { APPROVED: "yes", EMAIL_FROM_AUTH: from });
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("STOP: set EMAIL_FROM_AUTH");
+      expect(r.st.deployments).toBeUndefined();
+    }
+    const ok = run("web", ready(), { APPROVED: "yes", EMAIL_FROM_AUTH: "no-reply@mail.mawica.com" });
+    expect(ok.status).toBe(0);
+    expect(ok.st.deployments).toHaveLength(1);
+    expect(ok.st.deployments?.[0].passwords).toBe(false);
+  });
+
+  it("the availability test and its alert exist only once ingress is public (403 from Azure probes while private)", () => {
+    for (const n of ["webtest-mawica-prd-health", "alert-mawica-prd-health-down"]) {
+      expect(app.resources.find((r) => r.name === n)?.condition).toBe("[and(not(empty(parameters('alertEmail'))), empty(parameters('ingressAllowCidrs')))]");
+    }
+    for (const n of ["ag-mawica-prd", "alert-mawica-prd-restarts", "alert-mawica-prd-server-errors"]) {
+      expect(app.resources.find((r) => r.name === n)?.condition).toBe("[not(empty(parameters('alertEmail')))]");
+    }
   });
 
   it("never stores a process substitution for later, never discards the deployment error, never advises ROTATE=yes to resume", () => {
