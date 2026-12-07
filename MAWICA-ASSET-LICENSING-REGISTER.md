@@ -368,6 +368,8 @@ Tick each item and file the evidence in a committed, private location, for examp
 - [ ] An engineering change, not owner evidence: add the short credit (section 5.2) beside the snow-globe AR button. Optionally embed it in the USDZ.
 - [ ] Commit copies of `assets-src/sketchfab/log_cabin/license.txt` and `assets-src/sketchfab/elk/license.txt` (and Sketchfab download receipts or screenshots of each model page showing CC BY 4.0 on the download date). Today they exist only in the git-ignored `assets-src/`.
 
+**Status, 8 Dec 2026:** both items are done on the release branch (`6645ef8`, after `ed31c31`). `public/ar/snow-globe-CREDITS.md` is served beside the USDZ downloads, `/models/snow-globe/CREDITS.md` beside the GLBs, and the licence copies are in `docs/licenses/sketchfab/`. Still optional: Sketchfab page captures showing CC BY 4.0 on the download date, and embedding the credit inside the USDZ.
+
 ### 7.6 Old hero stills (excluded; only if you ever want them back)
 
 - [ ] `snow-globe-mawica*`, `christmas-bg-*`: the tool, plan and date (no provenance in the repo; added in d2d42ed).
@@ -433,3 +435,16 @@ None of these is referenced by a mounted production component. They are still se
 - the embedded C2PA manifests in `public/music/*.mp3` and `public/art/hero/videos/*.mp4`
 
 **External sources:** listed inline in sections 5 and 6.
+
+## 10. Restore path once evidence is confirmed (8 Dec 2026)
+
+Nothing has been deleted. The original files stay in the repository; the release only stops serving them (`.dockerignore`) and stops referencing them in code. Once you confirm the evidence for an asset, Claude restores it in a small PR:
+
+| Asset | Hidden by | Restore |
+|---|---|---|
+| Music (3 tracks) | `2b4b5d5` (catalogue `active: false`, `.dockerignore`, wizard field hidden) | `git revert 2b4b5d5`, or reactivate per track if only some are cleared |
+| Hero videos (Christmas, Birthday, Wedding) | `18f331e` (poster-only hero) and `4981237` (Christmas-only slides) | Partial revert of `18f331e` (hero files only: `CinematicHero.tsx`, `celebrations.ts`, the hero lines in `.dockerignore`, `tests/hero.test.tsx`); revert `4981237` to bring back the other slides |
+| Final CTA family image | `18f331e` (own-render image) | Partial revert of `18f331e` (`finalCta.ts`, the CTA lines in `.dockerignore`, `tests/final-cta.test.tsx`) |
+| Brand logo and icons | Not hidden (shipped) | Nothing to restore. If evidence fails, a replacement mark is needed before launch |
+
+Each restore runs the full test suite, rebuilds, and goes through the normal content-release deploy (runbook L7-1). Keep the C2PA metadata in the files: do not re-encode them.
