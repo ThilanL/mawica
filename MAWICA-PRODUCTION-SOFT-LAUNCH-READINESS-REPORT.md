@@ -690,6 +690,15 @@ Staging stays as it is (about AUD 60/month budget). Free-only production needs n
 
 **Apex forwarding (D3)** is prepared in runbook §8: GoDaddy steps, requirement check, acceptance tests A1–A11 and exact rollback. Nothing is applied; it waits for the owner's GO.
 
+**Final domain verification, 8 December 2026: domain configuration NOT complete.**
+- `PROD_SMOKE_TEST_URL` is now exactly `https://www.mawica.com`.
+- www passes everything: certificate, health, owner-only access, URLs.
+- Production, staging, payments (disabled) and card-delivery email (`EMAIL_DELIVERY_ENABLED=0`) are unchanged, and all unrelated DNS records are unchanged.
+- **However, `mawica.com` still serves GoDaddy's parking page (200), with no 301 to www**, from all resolvers and both GoDaddy edge IPs. So A2–A6 and A8 fail.
+- Next: the owner confirms the forward is saved in GoDaddy and re-tests with `curl -sI http://mawica.com/`. Claude then re-runs A1–A11.
+
+The support-mailbox phase (B4, `hello@mawica.com`) starts once D3 passes.
+
 **Owner acceptance 15/15 PASS (7 December 2026).** The plan to close B2, B3, B4 and B7 and go public is in `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md`.
 
 **Update, 7 December 2026:** B0, B1, B5, B6, B8 and B9 are done. The app is deployed privately and **GO for owner acceptance testing** (see the milestone above). Public launch is still **NO-GO** until B2 (domain), B3/B4 (legal, contact mailbox) and B7 (artwork decision) are closed and acceptance passes.
