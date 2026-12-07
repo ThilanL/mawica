@@ -49,11 +49,11 @@ Abbreviations: ToS = terms of service; DPIA = data protection impact assessment;
   Mawica appears to be exempt today. Exemption status should still be confirmed, because the partnership's *combined* business turnover counts, and any future data-sharing for a benefit would bring it in.
 - **2024 amendments.** The Privacy and Other Legislation Amendment Act 2024 created two things relevant here:
   - **Statutory tort for serious invasions of privacy.** It commenced 10 June 2025 and applies to everyone, including exempt small businesses.
-  - **Children's Online Privacy Code.** The exposure draft was released 31 Mar 2026, consultation closed 5 Jun 2026, and the Code must be registered by 10 Dec 2026. The commencement date had not been confirmed **[verify]**. The Code binds APP entities, so an exempt small business is likely outside it unless it opts in. Its design standards (best interests of the child, high-privacy defaults) are still a sensible benchmark.
+  - **Children's Online Privacy Code.** The exposure draft was released 31 Mar 2026, consultation closed 5 Jun 2026, and the Code must be registered by 10 Dec 2026. The registration deadline is confirmed by s26GC(10). As at 8 Dec 2026, neither registration nor the commencement date was confirmed **[verify]** (see the Australia verification section). The Code binds APP entities, so an exempt small business is likely outside it unless it opts in. Its design standards (best interests of the child, high-privacy defaults) are still a sensible benchmark.
 - **ACL.** ss18 and 29 prohibit misleading claims; see §6.
 - **Online Safety Act 2021.**
   - Mawica likely sits in the "designated internet service" or "relevant electronic service" categories.
-  - The Phase 2 industry codes on age-restricted material (pornography, self-harm and similar) use risk tiers. A greeting-card service with no adult content is plausibly low-risk. Even so, the tier self-assessment should be documented **[verify]**.
+  - The Phase 2 industry codes on age-restricted material (pornography, self-harm and similar) use risk tiers. A greeting-card service with no adult content is plausibly low-risk. Even so, the tier self-assessment should be documented. Confirmed for Phase 1: the DIS Standard requires a written risk assessment before launch (ss7–9). Phase 2 tier obligations are still **[verify]** (see the Australia verification section).
   - eSafety can issue removal notices, so the reporting button and a takedown SOP matter.
 
 **United States.**
@@ -96,7 +96,7 @@ Abbreviations: ToS = terms of service; DPIA = data protection impact assessment;
 
 | Country | Is 13 sufficient? | Parental consent required for 13–17? | Is a checkbox enough? |
 |---|---|---|---|
-| Australia | Yes, unless Mawica is an SMMA platform (then 16 for account holders). The draft COP Code, if it applied, would add parental-consent rules for younger children **[verify]**. | Not by statute for an exempt small business | Yes for a self-declaration. If SMMA applied, a checkbox would **not** count as "reasonable steps". |
+| Australia | Yes, unless Mawica is an SMMA platform (then 16 for account holders). The draft COP Code would bind only APP entities (s26GC(5)), so it is likely not binding on an exempt small business. Its parental-consent content was not verified **[verify]**. | Not by statute for an exempt small business | Yes for a self-declaration. If SMMA applied, a checkbox would **not** count as "reasonable steps". |
 | US | Yes | No (COPPA stops at 13) | Yes, with a neutral age screen |
 | UK | Yes (Art 8 = 13). The AADC still applies up to 18. | No | Yes for age declaration. The AADC expects risk-proportionate age assurance. |
 | Sweden / Finland | Yes (13) | No | Yes |
@@ -146,6 +146,157 @@ In addition, the Amendment Rules 2026 (s4A, from 26 Mar 2026) require a **recomm
 
 - **Basic Online Safety Expectations.** These apply if eSafety issues a notice. Keep the reporting button, a published contact, and a takedown SOP with response times.
 - **ACL unfair contract terms.** Penalties have applied since Nov 2023. Review the ToS for one-sided terms.
+
+## Australia: primary-source verification (8 Dec 2026)
+
+Research notes only, **not legal advice**. All URLs were retrieved on 2026-12-08. Federal Register of Legislation (FRL) texts were read directly. eSafety (time-outs) and OAIC (HTTP 403) blocked automated fetching, so points from those sites are marked **[search extract]**: they come from search-indexed extracts of the official page and were not read in full. **[secondary]** means a law-firm or tracker source.
+
+**Feature facts checked in the codebase (`prisma/schema.prisma`):** the `Card` model has no view, open or like counters and no expiry. Removal happens only through moderation (`removedAt`). Email delivery to recipients is reserved but "Refused by the service today" (`DeliveryChannel`). Recipient name and email can be stored in a sender's address book.
+
+### A. Social media minimum age (SMMA): Part 4A, Online Safety Act 2021
+
+**Confirmed text.**
+- **s63C(1)(a) conditions:**
+  - (i) the sole purpose, or a significant purpose, is "to enable online social interaction between 2 or more end-users";
+  - (ii) end-users can link to or interact with other end-users;
+  - (iii) end-users can post material;
+  - (iv) any further conditions set in the Rules.
+- **s63C(2):** "online social interaction includes online interaction that enables end-users to share material for social purposes".
+- **s63D:** the duty to take reasonable steps carries 30,000 penalty units.
+- **s27(1)(qa):** eSafety must write reasonable-steps guidelines, and these are not legislative instruments.
+- Source: https://www.legislation.gov.au/C2024A00127/asmade/2024-12-10/text/original/epub/OEBPS/document_1/document_1.html
+
+**Rules 2025, s5 exclusions.** Each class is defined by its "sole or primary purpose":
+- messaging, email, voice or video calling;
+- online games;
+- product or service reviews;
+- professional networking;
+- education;
+- health.
+
+It also excludes services with a "significant purpose" of education-provider or health-provider communication. Source: https://www.legislation.gov.au/F2025L00889/asmade/2025-07-30/text/original/epub/OEBPS/document_1/document_1.html
+
+**The March 2026 change is CONFIRMED.**
+- The Amendment Rules 2026 (F2026L00370) commenced the day after registration on 25 Mar 2026. They insert **s4A**: a service must also have "a recommender feature" and/or "a logged-in feature".
+- A **logged-in feature** is any of the following, where at least one of them is available only to account holders:
+  - an endless feed;
+  - a feedback feature (showing a user how others viewed or engaged with their material, or followed them);
+  - a time-limited feature (stories).
+- A **recommender feature** means the service can "select material by reference to any information that the service has associated with an end-user's account" and display it to that user.
+- The FRL shows only one compilation (C01, 26 Mar 2026). It lists no later amendment. The FRL marks the amending instrument "Repealed" (12 Aug 2026); this appears to be automatic repeal of a spent amending instrument, not a reversal, but that was not confirmed **[verify]**.
+- Sources:
+  - https://www.legislation.gov.au/F2026L00370/asmade/2026-03-25/text/original/epub/OEBPS/document_1/document_1.html
+  - https://www.legislation.gov.au/F2025L00889/latest/versions
+
+**Applied to Mawica.**
+
+| Element | Toward in scope | Away from scope |
+|---|---|---|
+| (i) purpose | s63C(2) is broad: sharing a card "for social purposes" is social interaction, and a significant purpose (not the sole one) is enough | The primary purpose is making a personalised artefact for one recipient. There are no profiles, follows or discovery. |
+| (ii) link/interact | Recipients are end-users who receive material from the sender | There is no in-service user-to-user linking or reply, and recipients need no account |
+| (iii) post | Cards are published to a public URL | Links are unguessable and not discoverable |
+| s4A recommender | Read literally, a "My cards" list is selected by account and shown to that user **[lawyer]** | No personalisation, ranking or suggestion of other people's material. The explanatory statement was not read (the PDF could not be extracted). |
+| s4A logged-in | — | No feed, no view counts, no likes, no expiring content (confirmed in the schema) |
+| s5(1)(a) messaging | An e-card is functionally a message | The fit is imperfect: it is one-way and uses a link, not a messaging product |
+
+The s4A test appears to be the strongest argument against Mawica being in scope. Adding view or open counts, a feed, or expiring cards would undermine it, and so could a broad reading of "recommender".
+
+**eSafety process [search extract].**
+- Self-assessment is "not required under the Act", but eSafety "recommends" it for services with Australian users and asks providers to keep the evidence they relied on.
+- eSafety says it has no formal role in declaring which services are covered.
+- eSafety publishes lists of services it considers in scope or out of scope.
+- Sources:
+  - https://esafety.gov.au/about-us/industry-regulation/social-media-age-restrictions/assessment
+  - https://www.esafety.gov.au/about-us/industry-regulation/social-media-age-restrictions/which-platforms-are-age-restricted
+
+**Penalty correction.**
+- A penalty unit has been $364 since 1 Jul 2026 (https://www.legislation.gov.au/F2026N00424). That makes 30,000 units ≈ A$10.9m.
+- The commonly quoted "A$49.5m" (in §4 above) used the old $330 unit with the ×5 body-corporate multiplier. At $364 that figure is ≈ A$54.6m.
+- Mawica is a partnership, not a body corporate. How the multiplier applies to partners needs a lawyer **[lawyer]**.
+
+### B. Basic Online Safety Expectations (BOSE), codes and standards
+
+- **Category.** Mawica is most plausibly a **designated internet service (DIS)**.
+  - It does not look like a "relevant electronic service" (email, messaging, chat, games, dating).
+  - It does not look like a "social media service", because that turns on *primary* purpose.
+  - **[lawyer]** should confirm.
+- **BOSE** (Determination 2022, amended 2024, F2024L00590) applies to DIS "of any kind" (s5). The expectations include:
+  - "clear and readily identifiable" reporting and complaint mechanisms (s13);
+  - terms of use and enforcement procedures (s14);
+  - answering eSafety requests within 30 days (s20);
+  - a contact point notified to eSafety on request (s21).
+  - The expectations are not directly enforceable. Reporting duties arise only on notice.
+  - Source: https://www.legislation.gov.au/F2022L00062/asmade/2022-01-23/text/original/epub/OEBPS/document_1/document_1.html
+- **Phase 1 DIS Standard** (class 1A/1B material, F2024L00710).
+  - A provider "must not start to provide" a DIS without a risk assessment done within the previous 6 months (s7(4)). The assessment must follow a written plan and methodology (s8) and be recorded in writing with reasons (s9).
+  - **Tier 3 (low risk):** only ss31 (give documents to eSafety on notice), 33 (notify eSafety of feature changes that could raise risk) and 37 apply (s12).
+  - Mawica does not look like a "general purpose DIS", which would be pre-assessed and exempt from s7, so the written assessment is likely required.
+  - Source: https://www.legislation.gov.au/F2024L00710/asmade/2024-06-21/text/original/epub/OEBPS/document_1/document_1.html
+- **Phase 2 codes** (class 1C/2 material).
+  - Six codes, including the DIS code, were registered on 9 Sep 2025 and in effect from 9 Mar 2026 **[search extract]**: https://www.esafety.gov.au/node/1467; https://digitalpolicyalert.org/event/33342-designated-internet-services-online-safety-code-class-1c-and-class-2-material-enters-into-force **[secondary]**.
+  - The obligations for low-risk services were **not confirmed** from the code text, which is published by eSafety and not on the FRL **[verify]**.
+  - A search extract says eSafety's codes guidance was updated in Sep 2026 after a Federal Court judgment. It was not read **[verify]**.
+
+### C. Privacy
+
+- **s6D small business exemption (Privacy Act compilation C104, 4 Jun 2026).**
+  - An operator is outside the exemption if it carries on *any* business with turnover above $3m (s6D(3)(b), (4)(a)). It is also outside if it:
+    - provides a health service and holds health information;
+    - discloses personal information "for a benefit, service or advantage";
+    - provides a benefit to collect personal information;
+    - is a Commonwealth contracted service provider;
+    - is a credit reporting body.
+  - Disclosure or collection with consent does not trigger the exceptions (s6D(7)–(8)). Opting in is possible under s6EA.
+  - Mawica (no revenue, no data sale or sharing) is **likely exempt**, subject to the partnership's other businesses.
+  - Source: https://www.legislation.gov.au/C2004A03712/2026-06-04/2026-06-04/text/original/word
+- **Statutory tort (POLA Act 2024, Sch 2).**
+  - It commenced on a day to be fixed by proclamation, or failing that 6 months after assent (10 Dec 2024), which gives 10 Jun 2025.
+  - It applies to any "person", so small businesses are not exempt.
+  - It requires intentional or reckless conduct.
+  - Damages for non-economic loss plus exemplary damages are capped at the greater of $478,550 or the defamation cap.
+- **Doxxing offences.** Criminal Code s474.17C (6 years' imprisonment) and s474.17D (7 years) have applied since 11 Dec 2024. They target the *person* who publishes personal data in a menacing or harassing way, which is relevant to moderating user-posted cards.
+  - Source: https://www.legislation.gov.au/C2024A00128/asmade/2024-12-10/text/original/epub/OEBPS/document_1/document_1.html
+- **Children's Online Privacy Code (s26GC).**
+  - The Code binds **APP entities** that provide a social media service, relevant electronic service or DIS likely to be accessed by under-18s, other than health services. It can also bind APP entities it specifies (s26GC(5)).
+  - It must be registered within 24 months of assent, that is by about 10 Dec 2026 (s26GC(10)).
+  - An exempt small business operator is not an "organisation", so it is not an APP entity and is **not bound** unless it opts in (inferred from s6C/s6D and s26GC; **[lawyer]**).
+  - Status on 8 Dec 2026: registration and commencement were **not confirmed**. The OAIC blog says registration is due "next week" **[search extract]**: https://www.oaic.gov.au/news/blog/counting-down-to-the-childrens-code-what-we-heard,-and-what-changed
+
+### D. Children and consent
+
+- No general Australian statute was found that requires parental consent for 13–17-year-olds to use an online service. This is an absence finding, not a confirmed negative **[lawyer]**.
+- OAIC guidance: capacity is decided case by case. Where that is impractical, an entity "may assume an individual over the age of 15 has capacity" **[search extract]**: https://www.oaic.gov.au/privacy/your-privacy-rights/more-privacy-rights/children-and-young-people
+- Under-18s' capacity to accept terms of service is a matter of state contract law (Victoria) **[lawyer]**.
+
+### E. Spam Act 2003 (brief)
+
+- A one-time sign-in code with no offer and no promotional links is a factual message, not a "commercial electronic message" (s6): https://www.legislation.gov.au/C2004A01214/2016-03-10/2016-03-10/text/original/epub/OEBPS/document_1/document_1.html
+- The ACMA warns that labelling a message "transactional" does not decide the question. Links, including a logo link to the homepage, or offers can make it commercial **[search extract]**: https://www.acma.gov.au/avoid-sending-spam
+- Keep code emails free of marketing.
+- Future email delivery of cards (reserved in the schema) needs a separate review.
+
+### F. Unresolved questions for professional advice
+
+1. Does Mawica satisfy s63C(1)(a)(i)–(iii), given how broad s63C(2) is?
+2. Could a "My cards" list be a "recommender feature" under s4A? What does the Amendment Rules explanatory statement say?
+3. Does the s5(1)(a) messaging exclusion apply to a link-shared e-card?
+4. Is Mawica a DIS (not a social media service or relevant electronic service), and which Phase 1 tier and Phase 2 code risk level applies? What should the written s7–9 assessment contain?
+5. How does the SMMA penalty apply to a partnership?
+6. Is the partnership exempt under s6D, considering all its businesses? Should it opt in under s6EA?
+7. Once the Children's Online Privacy Code is registered, does it reach an exempt small business by any route?
+8. What is the tort and doxxing exposure from user-uploaded photos of other people, especially minors?
+9. Are 13–17-year-olds bound by the terms under Victorian law, and does a parental-agreement checkbox add anything?
+
+### G. Proportionate Australia-only launch option (owner/lawyer decision, not a recommendation to act)
+
+This keeps the minimum age at 13, unchanged. Conditions for a 13+ launch could include:
+- a dated, written SMMA self-assessment against s63C and s4A, with a change-control rule: no view counts, feeds, likes, expiring cards or personalised suggestions without re-assessment;
+- a written DIS Standard risk assessment (ss7–9) completed before launch;
+- a published reporting route, terms, takedown SOP and eSafety contact point (matching BOSE ss13, 14, 21);
+- APP-aligned privacy practices adopted voluntarily, including high-privacy defaults for minors;
+- a lawyer review of items 1–4 and 9.
+
+**Alternative if counsel finds SMMA risk material:** a 16+ launch with age assurance. Because this changes the minimum age, it is for the owner to decide.
 
 ## 6. Claims: "Australian made & owned" and "7 countries"
 
