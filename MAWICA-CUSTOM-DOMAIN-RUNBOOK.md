@@ -76,6 +76,23 @@ Companions: `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md` (whole launch plan)
 
 **TLS certificate:** issued by Azure (DigiCert) after D1, D2 and `hostname bind`. No GoDaddy record beyond D1 and D2.
 
+**Pre-change snapshot for rollback** (authoritative, `@ns07.domaincontrol.com`, 7 December 2026, before any change):
+
+| Name | TTL | Type | Value |
+|---|---|---|---|
+| `@` | 600 | A | `3.33.130.190` |
+| `@` | 600 | A | `15.197.148.33` |
+| `@` | 3600 | NS | `ns07.domaincontrol.com.`, `ns08.domaincontrol.com.` |
+| `www` | 3600 | CNAME | `mawica.com.` |
+| `staging` | 3600 | CNAME | `ca-mawica-stg.lemonmushroom-f91c9fdb.australiaeast.azurecontainerapps.io.` |
+| `send.mail` | 3600 | CNAME | `send.forge.rmta.net.` (Resend) |
+| `resend._domainkey.mail` | 3600 | TXT | Resend DKIM public key (`p=MIGfMA0GCSqGSIb3DQEBAQUA…`) |
+| `_dmarc` | 3600 | TXT | `v=DMARC1; p=quarantine; adkim=r; aspf=r; rua=mailto:dmarc_rua@onsecureserver.net;` |
+| `_domainconnect` | 3600 | CNAME | `_domainconnect.gd.domaincontrol.com.` |
+| `asuid.www`, CAA, apex MX/TXT | — | — | none |
+
+The apex A records are already at 600 s, so D0 only lowers `www`, from 3600 to 600.
+
 **Do not touch:**
 - `staging` CNAME (staging).
 - `send.mail` MX and TXT (Resend SPF).
