@@ -24,7 +24,7 @@ const pillars = [
   },
   {
     title: "Ready for every market",
-    body: "Cards open instantly in any modern browser, on any phone, and scheduled cards handle time zones and daylight saving for you.",
+    body: "Cards open instantly in any modern browser, on any phone.",
     icon: (
       <>
         <circle cx="12" cy="12" r="9" />

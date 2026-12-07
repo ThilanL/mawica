@@ -4,6 +4,8 @@ import { db } from "@/lib/db";
 // Phase 3E routes, exercised as different signed-in users (session helper mocked, same approach as tests/scheduling-routes.test.ts).
 const session = vi.hoisted(() => ({ user: null as null | { id: string; email: string; emailVerified: boolean } }));
 vi.mock("@/modules/auth/session", () => ({ getRequestUser: async () => session.user, getSessionUser: async () => session.user }));
+// The scheduling launch gate is off in committed code (see tests/scheduling-routes.test.ts); these tests exercise the engine opened.
+vi.mock("@/modules/scheduling/flags", async (importActual) => ({ ...(await importActual<typeof import("@/modules/scheduling/flags")>()), schedulingOpen: () => true }));
 
 import { GET as listRoute } from "@/app/api/schedules/route";
 import { POST as confirmRoute } from "@/app/api/schedules/[id]/confirm/route";

@@ -1,6 +1,7 @@
 import Image from "next/image";
 import type { ReactNode } from "react";
 import { benefits, featureAr, featureSchedule } from "@/content/site";
+import { SCHEDULING_GATES } from "@/modules/scheduling/flags";
 import { Reveal } from "@/components/ui/Reveal";
 import { SectionHeading } from "./SectionHeading";
 import "./benefits.css";
@@ -164,8 +165,8 @@ export function Benefits() {
             </Reveal>
           ))}
 
-          {/* Feature: scheduling */}
-          <Reveal as="article" delay={120} className="bf-tile bf-tile-feature grid items-center gap-8 p-6 sm:col-span-2 sm:p-8 lg:col-span-4 lg:grid-cols-[1.2fr_1fr] lg:gap-12 lg:p-10">
+          {/* Feature: scheduling (hidden while the scheduling launch gate is off: no delivery worker in production) */}
+          {SCHEDULING_GATES.newSchedules && <Reveal as="article" delay={120} className="bf-tile bf-tile-feature grid items-center gap-8 p-6 sm:col-span-2 sm:p-8 lg:col-span-4 lg:grid-cols-[1.2fr_1fr] lg:gap-12 lg:p-10">
             <div>
               <Eyebrow icon={<><circle cx="12" cy="13" r="8" /><path d="M12 9v4l2.5 2.5M9 2.5h6" /></>}>{featureSchedule.eyebrow}</Eyebrow>
               <h3 className="mt-4 font-display text-3xl leading-tight sm:text-4xl">{featureSchedule.title}</h3>
@@ -173,7 +174,7 @@ export function Benefits() {
               <Points items={featureSchedule.points} />
             </div>
             <ScheduleTicket />
-          </Reveal>
+          </Reveal>}
         </div>
       </div>
     </section>

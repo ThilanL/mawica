@@ -7,6 +7,7 @@ import { describeInstant } from "@/modules/scheduling/time";
 import { LINK_DELIVERY_NOTICE, LINK_LIVE_NOTICE } from "@/modules/delivery/notices";
 import { WhenFields } from "./WhenFields";
 import { evaluateWhen, type When } from "./when";
+import { SCHEDULING_GATES } from "@/modules/scheduling/flags";
 
 const CardPlayer = dynamic(() => import("@/components/cards/CardPlayer").then((m) => m.CardPlayer), { ssr: false, loading: () => <div className="grid size-full place-items-center bg-midnight text-ivory/70">Loading preview…</div> });
 
@@ -92,7 +93,7 @@ export function ScheduledList() {
     return (
       <div className={`${card} text-center`}>
         <p className="font-display text-3xl">Nothing scheduled yet</p>
-        <p className="mx-auto mt-3 max-w-sm text-ink-soft">Write a card, preview it, then choose <strong>Schedule for later</strong> to have it delivered at exactly the right moment.</p>
+        <p className="mx-auto mt-3 max-w-sm text-ink-soft">{SCHEDULING_GATES.newSchedules ? <>Write a card, preview it, then choose <strong>Schedule for later</strong> to have it delivered at exactly the right moment.</> : <>Write a card, publish it and share its private link whenever you&rsquo;re ready.</>}</p>
         <Link href="/create" className={`${primary} mt-6 inline-flex px-7 py-3.5 text-base`}>Create a card</Link>
       </div>
     );
@@ -179,7 +180,8 @@ function Item({ s, monthsAhead, onChange, onPreview, onRefresh }: { s: Schedule;
         <div><dt className="font-semibold text-ink-soft">Credits</dt><dd className="mt-1 text-midnight">{credit}</dd></div>
       </dl>
 
-      {shown === "SCHEDULED" && mode === "view" && <p className="mt-4 text-sm text-ink-soft">{LINK_DELIVERY_NOTICE}</p>}
+      {shown === "SCHEDULED" && mode === "view" && SCHEDULING_GATES.newSchedules && <p className="mt-4 text-sm text-ink-soft">{LINK_DELIVERY_NOTICE}</p>}
+      {editable && mode === "view" && !SCHEDULING_GATES.newSchedules && <p role="status" className="mt-4 rounded-2xl bg-[#fff6e0] p-4 text-sm text-[#5c3f00]">Scheduled delivery isn&rsquo;t available right now. You can cancel this schedule to release its reserved credit.</p>}
       {reason && <p role="status" className={`mt-4 rounded-2xl p-4 text-sm ${shown === "PAUSED" ? "bg-[#fff6e0] text-[#5c3f00]" : "bg-[#fdecf1] text-[#6b1430]"}`}>{HOLD_TEXT[reason]}</p>}
       {awaiting && confirming && mode === "view" && (
         <div role="alertdialog" aria-labelledby={`s-${s.id}`} className="mt-5 rounded-2xl bg-white p-4 ring-2 ring-lavender">
@@ -227,9 +229,9 @@ function Item({ s, monthsAhead, onChange, onPreview, onRefresh }: { s: Schedule;
       {mode === "view" && !confirming && error && <p role="alert" className="mt-3 text-sm text-[#7a1738]">{error}</p>}
       {mode === "view" && !confirming && (
         <div className="mt-5 flex flex-wrap gap-3">
-          {awaiting && <button type="button" className={primary} onClick={() => { setError(null); setConfirming(true); }}>Send now</button>}
+          {awaiting && SCHEDULING_GATES.newSchedules && <button type="button" className={primary} onClick={() => { setError(null); setConfirming(true); }}>Send now</button>}
           <button type="button" className={btn} onClick={onPreview}>Preview card</button>
-          {editable && <button type="button" className={btn} onClick={() => { setError(null); setMode("edit"); }}>{awaiting ? "Choose a new time" : "Edit schedule"}</button>}
+          {editable && SCHEDULING_GATES.newSchedules && <button type="button" className={btn} onClick={() => { setError(null); setMode("edit"); }}>{awaiting ? "Choose a new time" : "Edit schedule"}</button>}
           {editable && <button type="button" className={btn} onClick={() => { setError(null); setMode("cancel"); }}>Cancel schedule</button>}
         </div>
       )}

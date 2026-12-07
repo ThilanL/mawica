@@ -73,7 +73,7 @@ export function AccountSettings({ initial }: { initial: Profile }) {
           <select id="timeZone" value={tz} onChange={(e) => setTz(e.target.value)} className={input} aria-describedby="tz-hint">
             {zones.map((z) => <option key={z} value={z}>{z.replace(/_/g, " ")}</option>)}
           </select>
-          <p id="tz-hint" className="mt-2 text-sm text-ink-soft">Used for dates and times when you schedule cards later.</p>
+          <p id="tz-hint" className="mt-2 text-sm text-ink-soft">Used for dates and times shown in your account.</p>
         </div>
         <div aria-live="polite" className="mt-4 min-h-6 text-sm">
           {msg && <p role={msg.kind === "err" ? "alert" : "status"} className={msg.kind === "ok" ? "font-medium text-[#1f7a52]" : "font-medium text-[#a1262d]"}>{msg.text}</p>}

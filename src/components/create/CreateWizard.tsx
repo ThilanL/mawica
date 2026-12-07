@@ -13,6 +13,7 @@ import { premiumPublishSource } from "@/components/billing/premium-source";
 import { readAttempt } from "@/components/billing/purchase";
 import { LIMITS } from "@/modules/cards/schema";
 import { hasTemporaryArtwork } from "@/content/artwork";
+import { SCHEDULING_GATES } from "@/modules/scheduling/flags";
 import { defaultMusicForTemplate, isMusicTrackId, type MusicTrackId } from "@/modules/music/catalogue";
 import { ALL_TEMPLATE_KEYS, getTemplate, isAnyTemplateKey, isPremiumTemplateKey, premiumTemplates, templateAllowsMedia, templates, type AnyTemplateKey, type PremiumTemplateKey, type TemplateKey } from "@/modules/templates/registry";
 
@@ -122,7 +123,7 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
         setTemplateKey(d.templateKey);
         setFields({ recipientName: f.recipientName!.slice(0, LIMITS.name), senderName: f.senderName!.slice(0, LIMITS.name), message: f.message!.slice(0, LIMITS.message) });
         setMusicTrackId(isMusicTrackId(d.musicTrackId) ? d.musicTrackId : defaultMusicForTemplate(d.templateKey));
-        if (d.mode === "later") setMode("later");
+        if (d.mode === "later" && SCHEDULING_GATES.newSchedules) setMode("later");
         if (typeof d.mediaId === "string" && templateAllowsMedia(d.templateKey)) photo.restore(d.mediaId);
         // After buying a pass for this card: publishing again with the same key uses the pass set aside for it (engine rule 1).
         if (typeof d.publishKey === "string" && /^[A-Za-z0-9_-]{16,64}$/.test(d.publishKey)) {
@@ -343,8 +344,9 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
           <div className="mx-auto mt-8 aspect-[9/16] max-h-[70dvh] w-auto overflow-hidden rounded-[2.2rem] bg-midnight shadow-lift ring-8 ring-midnight" style={{ maxWidth: "min(100%, 24rem)" }}>
             <CardPlayer compact card={{ templateKey, ...fields, media: mediaAllowed ? photo.preview : null }} />
           </div>
-          <DeliveryChoice mode={mode} onChange={(m) => { setConfirming(false); setMode(m); }} />
-          {mode === "later" ? (
+          {/* Launch gate: "Schedule for later" is hidden while there is no delivery worker in production (scheduling/flags.ts). */}
+          {SCHEDULING_GATES.newSchedules && <DeliveryChoice mode={mode} onChange={(m) => { setConfirming(false); setMode(m); }} />}
+          {mode === "later" && SCHEDULING_GATES.newSchedules ? (
             member.state === "member" ? (
               <SchedulePanel card={{ templateKey, ...fields, musicTrackId, ...(mediaAllowed && photo.mediaId ? { mediaId: photo.mediaId } : {}) }} premium={premium} cards={member.cards} premiumCredits={member.premium} passes={member.passes} reservedKey={reserved && unchangedSincePurchase() ? reserved.key : null} monthsAhead={member.monthsAhead} onEditCard={() => setStep("personalise")} />
             ) : (

@@ -35,7 +35,8 @@ export const benefits = [
   { icon: "heart", title: "Personal by design", body: "Your words, their name, wrapped in a moment that feels handmade." },
 ] as const;
 
-/** The two headline features in "Why mawica." Keep these claims in step with ArButton/arSupport and the scheduling module. */
+/** The two headline features in "Why mawica." Keep these claims in step with ArButton/arSupport and the scheduling module.
+ *  featureSchedule is only shown while SCHEDULING_GATES.newSchedules is on (Benefits.tsx). */
 export const featureAr = {
   eyebrow: "View in AR",
   title: "Bring the card into their room",
