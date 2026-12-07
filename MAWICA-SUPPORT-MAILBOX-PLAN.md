@@ -1,6 +1,8 @@
 # Mawica: `hello@mawica.com` support mailbox (B4): setup plan
 
-Prepared 8 December 2026. **Nothing here has been executed.** The owner signs up, pays and changes GoDaddy DNS. Claude only verifies read-only.
+Prepared 8 December 2026. **Owner GO given (7 Dec 21:15 UTC) for Zoho Mail Lite and the mail DNS records.**
+
+Baseline check at 21:15 UTC: no apex MX, TXT or Zoho DKIM records exist yet, on `ns07`/`ns08`, 8.8.8.8 and 1.1.1.1. All unrelated records match §2, and the apex still redirects with a 301 to www. The owner signs up, pays and changes GoDaddy DNS. Claude only verifies read-only.
 
 Companions:
 - `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md` §3 (provider comparison);
