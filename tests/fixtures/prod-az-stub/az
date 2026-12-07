@@ -46,6 +46,22 @@ elif has("deployment", "group", "create"):
     if pw and not st.get("drop_secret_writes"):
         st["secrets"] += [n for n in DB if n not in st["secrets"]]
     st.setdefault("deployments", []).append({"passwords": pw, "unreadable": unreadable})
+    if "deployWebApp=true" in a and all(n in st["secrets"] for n in DB):
+        cidrs = json.loads(next((x.split("=", 1)[1] for x in a if x.startswith("ingressAllowCidrs=")), "[]"))
+        if st.get("pull_failures", 0) > 0:  # the app identity's new AcrPull grant is not effective yet
+            st["pull_failures"] -= 1
+            print("Failed to provision revision for container app 'ca-mawica-prd': unable to pull image using Managed identity id-mawica-prd-app", file=sys.stderr)
+            rc = 1
+        elif st.get("kql_error"):
+            print("'where' operator: Failed to resolve column or scalar expression named 'ContainerAppName_s'", file=sys.stderr)
+            rc = 1
+        else:
+            st["app"] = {"rules": len(cidrs) if not st.get("drop_ip_rules") else 0, "state": "Succeeded",
+                          "from": next((x.split("=", 1)[1] for x in a if x.startswith("emailFromAuth=")), "")}
+        st["last_web_cidrs"] = cidrs
+        with open(state_path, "w") as f:
+            json.dump(st, f)
+        sys.exit(rc)
     if all(n in st["secrets"] for n in DB):
         st["grant_delay"] = st.get("grant_delay", 1) - 1  # new secret grants take effect after a while
     if not all(n in st["secrets"] for n in DB) or st.get("grant_delay", 1) >= 0:
@@ -62,7 +78,16 @@ elif has("containerapp", "job", "update"):
 elif has("containerapp", "job", "execution", "show"):
     out = "Succeeded"
 elif has("containerapp", "show"):
-    rc = 1  # no web app yet (first-time setup)
+    if "app" not in st:
+        rc = 1  # no web app yet (first-time setup)
+    elif "customDomains[0].name" in arg("--query"):  # prod.sh app_params: the live settings it carries forward
+        live = st["app"]
+        out = json.dumps({"d": None, "c": None, "s": live.get("site"), "f": live.get("from"),
+                          "r": [{"name": "owner", "ipAddressRange": "20.53.1.7/32", "action": "Allow"}] * live["rules"]})
+    elif "length(" in arg("--query") and "{" not in arg("--query"):
+        out = str(st["app"]["rules"])
+    else:
+        out = json.dumps({"state": "Succeeded", "ipRules": st["app"]["rules"]})
 else:
     print("stub az: unexpected call: " + " ".join(a[:4]), file=sys.stderr)
     rc = 3

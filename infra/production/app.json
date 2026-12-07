@@ -257,7 +257,8 @@
       }
     ],
     "aiName": "appi-mawica-prd",
-    "lawName": "log-mawica-prd"
+    "lawName": "log-mawica-prd",
+    "appIdName": "id-mawica-prd-app"
   },
   "resources": [
     {
@@ -310,6 +311,25 @@
         "principalId": "[reference(variables('migrateId'), '2023-01-31').principalId]",
         "principalType": "ServicePrincipal",
         "description": "Migration job: pull images from the Mawica registry only."
+      }
+    },
+    {
+      "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', variables('acrName')), variables('appIdName'), variables('acrPull'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "copy": {
+        "name": "appAcrPull",
+        "count": 1
+      },
+      "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
+      "dependsOn": [
+        "[variables('appId')]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('acrPull'))]",
+        "principalId": "[reference(variables('appId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "The Mawica web app may pull images from this registry only (created before the app; the app pulls by digest)."
       }
     },
     {
@@ -554,7 +574,8 @@
       },
       "dependsOn": [
         "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'database-app-url')]",
-        "secretGrants"
+        "secretGrants",
+        "appAcrPull"
       ],
       "properties": {
         "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
@@ -815,7 +836,7 @@
         "criteria": {
           "allOf": [
             {
-              "query": "ContainerAppConsoleLogs_CL | where ContainerAppName_s == 'ca-mawica-prd' and Log_s has '\"scope\":\"server_error\"'",
+              "query": "union isfuzzy=true ContainerAppConsoleLogs_CL, (datatable(TimeGenerated:datetime, Log_s:string, Reason_s:string)[]) | where column_ifexists('ContainerAppName_s', '') == 'ca-mawica-prd' and Log_s has '\"scope\":\"server_error\"'",
               "timeAggregation": "Count",
               "operator": "GreaterThan",
               "threshold": 10,
@@ -855,7 +876,7 @@
         "criteria": {
           "allOf": [
             {
-              "query": "ContainerAppSystemLogs_CL | where ContainerAppName_s == 'ca-mawica-prd' and (Reason_s in ('ContainerTerminated','ContainerCrashing','ProbeFailed') or Log_s has 'Probe of')",
+              "query": "union isfuzzy=true ContainerAppSystemLogs_CL, (datatable(TimeGenerated:datetime, Log_s:string, Reason_s:string)[]) | where column_ifexists('ContainerAppName_s', '') == 'ca-mawica-prd' and (Reason_s in ('ContainerTerminated','ContainerCrashing','ProbeFailed') or Log_s has 'Probe of')",
               "timeAggregation": "Count",
               "operator": "GreaterThanOrEqual",
               "threshold": 3,
