@@ -1,6 +1,9 @@
 /**
  * Curated greeting-card soundtracks. IDs are stable and stored on Card.musicTrackId.
  * Audio files live at public/music/<id>.mp3 (not committed until distribution rights are confirmed).
+ *
+ * Public launch: every track is inactive until distribution-rights evidence is on file. New cards default to no music and the wizard
+ * hides the picker; existing cards that stored a track id still render, silently (an inactive id resolves to no track).
  */
 import { getTemplate, isAnyTemplateKey, isTemplateKey } from "@/modules/templates/registry";
 
@@ -42,7 +45,7 @@ export const musicTracks: Record<Exclude<MusicTrackId, typeof MUSIC_NONE>, Music
     src: "/music/rise-and-shine.mp3",
     durationSeconds: 179,
     suggestedOccasions: ["Christmas", "New Year", "Any occasion"],
-    active: true,
+    active: false, // pending rights evidence
   },
   "snowflakes-and-lights": {
     id: "snowflakes-and-lights",
@@ -50,7 +53,7 @@ export const musicTracks: Record<Exclude<MusicTrackId, typeof MUSIC_NONE>, Music
     src: "/music/snowflakes-and-lights.mp3",
     durationSeconds: 155,
     suggestedOccasions: ["Christmas"],
-    active: true,
+    active: false, // pending rights evidence
   },
   "snowlight-on-the-sleigh-path": {
     id: "snowlight-on-the-sleigh-path",
@@ -58,7 +61,7 @@ export const musicTracks: Record<Exclude<MusicTrackId, typeof MUSIC_NONE>, Music
     src: "/music/snowlight-on-the-sleigh-path.mp3",
     durationSeconds: 200,
     suggestedOccasions: ["Christmas"],
-    active: true,
+    active: false, // pending rights evidence
   },
 };
 
@@ -76,10 +79,13 @@ export function getMusicTrack(id: string): MusicTrack | null {
   return t?.active ? t : null;
 }
 
-/** Wizard default when the user has not chosen yet (never null — new cards always persist an explicit id). */
+/**
+ * Wizard default when the user has not chosen yet (never null — new cards always persist an explicit id). Christmas cards default to
+ * Snowlight only while that track is active; with music off (public launch) every card defaults to none.
+ */
 export function defaultMusicForTemplate(templateKey: string): MusicTrackId {
   if (!isAnyTemplateKey(templateKey)) return MUSIC_NONE;
-  if (isTemplateKey(templateKey) && getTemplate(templateKey).occasion === "Christmas") {
+  if (isTemplateKey(templateKey) && getTemplate(templateKey).occasion === "Christmas" && getMusicTrack(HISTORICAL_CHRISTMAS_FALLBACK)) {
     return HISTORICAL_CHRISTMAS_FALLBACK;
   }
   return MUSIC_NONE;
@@ -108,7 +114,7 @@ export function resolveEffectiveMusic(
   // Legacy null / undefined
   if ((CHRISTMAS_MUSIC_FALLBACK_TEMPLATES as readonly string[]).includes(templateKey)) {
     const track = getMusicTrack(HISTORICAL_CHRISTMAS_FALLBACK);
-    return { trackId: HISTORICAL_CHRISTMAS_FALLBACK, track, source: "historical-christmas" };
+    if (track) return { trackId: HISTORICAL_CHRISTMAS_FALLBACK, track, source: "historical-christmas" };
   }
   return { trackId: null, track: null, source: "silent" };
 }

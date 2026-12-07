@@ -12,3 +12,6 @@ infra
 tests
 *.zip
 *.log
+
+# Music is off for the public launch pending distribution-rights evidence (music/catalogue.ts: every track inactive).
+public/music
