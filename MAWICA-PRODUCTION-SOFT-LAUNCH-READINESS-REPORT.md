@@ -742,3 +742,7 @@ Earlier status: **NO-GO now.** B0–B4 and B7–B9 are open: the subscription is
 | Owner items: legal text, mailbox, artwork decision, Resend key | Owner-dependent |
 | Soak and real-device checks | 1–2 days |
 | **Total** | **≈ 3–4 working days** after the subscription and approvals. A launch before Christmas is realistic if approvals and legal content arrive by about **12 December 2026**. |
+
+**Update, 8 December 2026.** The public-launch documents now supersede this report for launch decisions. See `MAWICA-FINAL-OWNER-APPROVAL-CHECKLIST.md`.
+- The owner IP rule was updated by the owner (7 Dec 22:27 UTC); production is otherwise unchanged.
+- The B4 mailbox is live (Zoho Mail Lite); header tests are pending.

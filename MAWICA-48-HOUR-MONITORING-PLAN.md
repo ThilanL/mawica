@@ -95,3 +95,7 @@ These all hold:
 - no unresolved abuse.
 
 Then: switch to the weekly checks in §Schedule and record the summary in `MAWICA-PUBLIC-LAUNCH-READINESS-REPORT.md`.
+
+## Update, 8 December 2026
+The daily report review and the weekly `purge` / `purge-media` depend on blocker **B12** (a production operator path). Until it exists, these checks cannot be run in production.
+- New sign-in failures: `400 ELIGIBILITY_REQUIRED` (age checkbox not ticked) is expected occasionally. A high rate means a client problem.

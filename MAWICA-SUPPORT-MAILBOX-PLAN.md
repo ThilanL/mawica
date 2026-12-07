@@ -156,3 +156,19 @@ All checks below were on `ns07`, `ns08`, 8.8.8.8 and 1.1.1.1, which all agree.
 | M10 site contact links | ⏳ | The footer (`SiteFooter.tsx:73`) and About (`about/page.tsx:146`) `mailto:hello@mawica.com` must reach the inbox (checked during L6). The delete page and legal pages still have **no** contact address; that is fixed in the B3 content release. |
 
 **Separation is confirmed by DNS.** Zoho handles business correspondence for `@mawica.com` (apex MX, SPF and `zmail` DKIM). Resend handles transactional mail for `@mail.mawica.com` (`send.mail` and `resend._domainkey.mail`). The two record sets don't overlap, and no existing record was changed.
+
+### 8 Dec 2026: owner update and remaining tests (B4 OPEN)
+- **Owner reports:**
+  - the Zoho Mail Lite subscription is AUD 19.80 a year including GST;
+  - MX ×3, SPF and DKIM verified by Zoho;
+  - inbound and outbound mail work;
+  - mail arrives in Gmail Primary.
+- **Not yet evidenced by headers:** SPF/DKIM/DMARC pass. Do not mark them passed until the `Authentication-Results` lines are seen.
+- **Aliases to create and test:**
+  - `privacy@` (used on the Privacy Policy and deletion page on the release branch);
+  - `support@`, `info@`;
+  - `billing@` (no billing at launch; optional).
+
+  Each needs one inbound test from an outside address.
+- **Outlook test** (M8) and the **Resend sign-in code on www** (M9): L5 is done, so M9 can run now.
+- **Website mailto links** (M10): checked on the content-release image during L6.

@@ -252,3 +252,49 @@ No deletes.
 - The critical path is the owner's legal and business inputs (§2.5) and the media evidence.
 
 **GO for step 1 (L5)** now. Its What-If is clean, and it preserves the image, domain, certificate, database, configuration, identities, Resend and the payment restrictions.
+
+---
+
+## Update, 8 December 2026: blocker resolution (local preparation; nothing deployed)
+
+**Status:** see `MAWICA-FINAL-OWNER-APPROVAL-CHECKLIST.md` for every blocker's status, evidence, resolution, decision, effort and whether it blocks launch. Still **NO-GO**.
+
+- **L5 done (owner, 7 Dec 22:27 UTC):**
+  - 1 rule `owner` = the current IP; `/api/health` 200 from it.
+  - The same revision `ca-mawica-prd--0000001` (Healthy, 0 restarts) and image `48acd714f10d…`.
+  - www `SniEnabled` with `mc-…-4297` (to 7 Jun 2027).
+  - The user-assigned identity and 5 secrets unchanged; the database Ready and private.
+  - Staging `--0000020` unchanged.
+  - Billing checkout and subscription 404 (portal 405 on GET), `EMAIL_DELIVERY_ENABLED=0`, no Stripe variables.
+  - Unauthorised access stays blocked (single /32 rule); the mobile-data check is the owner's.
+- **Release branch `release/public-launch-free-v1`** (local; 10 commits on `main` `135a551`):
+  - B9 scheduling gate;
+  - Christmas-only hero;
+  - Plus teaser hidden;
+  - claims replaced;
+  - CC BY credit;
+  - music off and poster-only hero/CTA (droppable, pending rights);
+  - public asset exclusions with an inventory test;
+  - the 13+ eligibility checkbox (server enforced);
+  - legal pages rewritten (draft banner kept).
+- **New mandatory blocker B12:** there is no production operator path for reports, card removal, purges or account deletion, and the deletion registry is not configured. See `MAWICA-LEGAL-COMPLIANCE-REPORT.md` §7.
+- **Business identity discrepancy** (ABN Lookup: partnership "T.L HETTIGE DON & S.U LIYANAARACHCHI"; no business name listed). See the compliance report §1.
+- **New documents:**
+  - `MAWICA-LEGAL-COMPLIANCE-REPORT.md`;
+  - `MAWICA-COUNTRY-LAUNCH-ELIGIBILITY.md`;
+  - `MAWICA-DATA-RETENTION-MATRIX.md`;
+  - `MAWICA-ASSET-LICENSING-REGISTER.md` plus the visual board `docs/asset-review/index.html`;
+  - `docs/launch/moderation-workflow.md`;
+  - `MAWICA-FINAL-OWNER-APPROVAL-CHECKLIST.md`.
+
+### B11 release checks (release branch, `67e95f7`, local, 8 Dec)
+| Check | Result |
+|---|---|
+| Type checking (`tsc --noEmit`) | ✅ clean |
+| Lint | ✅ 0 errors (2 existing warnings in `tests/email-resend.test.ts`) |
+| Full test suite (vitest, real test database) | ✅ **65 files, 1239 tests passed**. Includes authentication, authorisation, CSRF, rate limiting, wallet/free entitlement, disabled billing routes, the new scheduling-gate API and UI tests, the eligibility tests (UI and server), the deletion workflow, the public asset inventory, and schema/migration drift. |
+| Production build (`next build`, SITE_URL www) | ✅ compiled |
+| Dependency audit (production deps) | ⚠️ 4 findings, all in the **Prisma CLI tooling chain**, also present on `main`: <br>• `cross-spawn` 7.0.6, critical, Windows-only command and argument injection, via `@prisma/dev`; <br>• `effect` ≤3.22, ReDoS in Schema.TemplateLiteral, via `@prisma/config` → `prisma`. <br>The suggested fix "prisma@6.12.0" is a major **downgrade** and is not acceptable. The runtime server uses the generated client, and the containers run Linux. Classified **non-blocking**. Follow up with a Prisma patch release, or an `overrides` entry for `cross-spawn` (separate PR). |
+| Mobile/desktop layout, accessibility, performance | ⏳ Not run (no screenshots by owner rule). Covered by L6 on the content-release image (automated Lighthouse/axe plus owner checks). |
+
+All failures and unresolved issues are listed above. Nothing is pushed or merged.

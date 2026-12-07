@@ -90,3 +90,8 @@ As in `MAWICA-CUSTOM-DOMAIN-RUNBOOK.md` §7: `az containerapp update … --set-e
 - enabling Stripe or `EMAIL_DELIVERY_ENABLED`;
 - running migrations or `migrate` down;
 - DNS changes other than R6.
+
+## Update, 8 December 2026
+The content release (`release/public-launch-free-v1`) has no migrations, so R2 back to `ce9f4ca7c0bd` stays data-safe.
+- That image has the **old draft legal pages, scheduling enabled (no worker), music and hero videos**.
+- Prefer R1 (private) over R2 if the content release must be withdrawn after launch.

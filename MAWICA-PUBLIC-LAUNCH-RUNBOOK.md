@@ -116,3 +116,9 @@ export PROD_SUBSCRIPTION=1b2de81e-beec-4c37-8d3e-8accaa5def36
 - migrations;
 - staging changes;
 - credential rotation.
+
+## Update, 8 December 2026
+- **L7-0 was executed by the owner at 22:27 UTC on 7 Dec** and verified (readiness report update).
+- The content release is `release/public-launch-free-v1` (local). Before L7-1c can run:
+  - the owner's decisions in `MAWICA-FINAL-OWNER-APPROVAL-CHECKLIST.md`;
+  - **B12**: the production operator path. If option 1 is chosen, the build step must also build the `jobs` image, and the What-If will show one new **Manual** job.
