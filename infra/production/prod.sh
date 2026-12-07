@@ -11,7 +11,8 @@
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh roles <tag>           ONCE: new database role passwords -> Key Vault; jobs; run the role job
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh roles-resume <tag>    after a failed `roles` whose passwords ARE in Key Vault: jobs + role job,
 #                                                                          NO new passwords (idempotent; Key Vault stays the source of truth)
-#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh migrate <tag>         run `prisma migrate deploy` (migration job inside the VNet)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh migrate <tag>         run `prisma migrate deploy` (migration job inside the VNet), then the
+#                                                                          role job (re-applies grants; read-only schema inventory in its log)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh web <tag>             create/update the web app (owner-only ingress until LAUNCH=yes)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh status                app revision, URL, ingress rule count, custom domain
 #
@@ -65,16 +66,20 @@ print(json.dumps({"parameters":{"pgAdminPassword":{"value":pw},"betterAuthSecret
 secrets_json() { local v; v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG" >&2; exit 1; }
   python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$v/secrets?api-version=2023-07-01" \
     || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
-app_params() { # Carries the live custom domain and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
+app_params() { # Sets APP_ARGS and $from. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
   local live cidrs dom cert web mig pgi
+  from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
-  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0]}" -o json 2>/dev/null || echo '{}')"
   # Runtime site URL (auth base URL, cookies, CSRF origins, share links, QR codes). Carried forward from the live app unless SITE_URL is
   # set, so a later `web` run can never silently move a launched site back to the Azure default host. The Azure default host is
   # represented by an empty value (app.json derives it). SEO URLs are fixed at build time from PROD_URL (src/lib/site.ts).
   site="${SITE_URL:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; s=json.load(sys.stdin).get("s") or ""; print("" if s.endswith(".azurecontainerapps.io") else s)')}"
   [[ -z "$site" || "$site" == https://www.mawica.com ]] || { echo "STOP: SITE_URL must be empty (Azure default host) or https://www.mawica.com" >&2; exit 1; }
+  # Sign-in code sender: carried forward from the live app unless EMAIL_FROM_AUTH is set; checked by `web` (resend needs a sender on the
+  # verified Resend domain mail.mawica.com, or every sign-in email fails).
+  from="${EMAIL_FROM_AUTH:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("f") or "")')}"
   dom="${CUSTOM_DOMAIN:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("d") or "")')}"
   cert="${CUSTOM_DOMAIN_CERT_ID:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("c") or "")')}"
   if [[ "${LAUNCH:-}" == yes ]]; then cidrs='[]'
@@ -87,7 +92,7 @@ app_params() { # Carries the live custom domain and ingress forward unless expli
   fi
   APP_ARGS=(--template-file "$HERE/app.json" --parameters webImage="$web" migrateImage="$mig" rolesImage="$pgi"
     rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
-    siteUrl="$site" emailFromAuth="${EMAIL_FROM_AUTH:-}" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}"
+    siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$(secrets_json)" ingressAllowCidrs="$cidrs"
     alertEmail="${ALERT_EMAIL:-}")
 }
@@ -118,6 +123,11 @@ jobs_then_role_job() { local ok=0 i ex st
   done
   [[ "$ok" == 1 ]] || { echo "STOP: jobs still not deployable after ~10 minutes. Last Azure error:" >&2; printf '%s\n' "$DEPLOY_ERR" | tail -c 2000 >&2
     echo "The passwords are unchanged in Key Vault; after investigating, re-run: $0 roles-resume $TAG (never ROTATE=yes for this)" >&2; exit 1; }
+  run_role_job; }
+# The role job (roles.sql): idempotent; sets the passwords FROM Key Vault (no rotation), re-applies grants (after a migration this
+# revokes the app's writes on _prisma_migrations, which the default privileges grant when Prisma creates it), asserts least privilege
+# and prints a read-only schema inventory (names and counts only).
+run_role_job() { local ex st
   ex="$(az containerapp job start -g "$RG" -n caj-mawica-prd-dbroles --query name -o tsv)"; echo "role job started: $ex"
   for _ in $(seq 1 60); do st="$(az containerapp job execution show -g "$RG" -n caj-mawica-prd-dbroles --job-execution-name "$ex" --query properties.status -o tsv || true)"; [[ "$st" == Succeeded || "$st" == Failed ]] && break; sleep 10; done
   echo "role job: ${st:-unknown} (logs: Log Analytics log-mawica-prd, ContainerAppConsoleLogs_CL, job caj-mawica-prd-dbroles)"; [[ "$st" == Succeeded ]]; }
@@ -189,11 +199,13 @@ print("PostgreSQL B1ms available in australiaeast:", "yes" if ok else "NO")'
     need_tag; img="$(digest_ref mawica/migrate "$TAG")"
     az containerapp job update -g "$RG" -n caj-mawica-prd-migrate --image "$img" -o none
     ex="$(az containerapp job start -g "$RG" -n caj-mawica-prd-migrate --query name -o tsv)"
-    for _ in $(seq 1 60); do st="$(az containerapp job execution show -g "$RG" -n caj-mawica-prd-migrate --job-execution-name "$ex" --query properties.status -o tsv)"; [[ "$st" == Succeeded || "$st" == Failed ]] && break; sleep 10; done
-    echo "migration: ${st:-unknown}"; [[ "$st" == Succeeded ]] ;;
+    for _ in $(seq 1 60); do st="$(az containerapp job execution show -g "$RG" -n caj-mawica-prd-migrate --job-execution-name "$ex" --query properties.status -o tsv || true)"; [[ "$st" == Succeeded || "$st" == Failed ]] && break; sleep 10; done
+    echo "migration: ${st:-unknown}"; [[ "$st" == Succeeded ]]
+    run_role_job ;;   # re-apply grants after the schema changed (as staging's app.sh migrate does)
   web)
     need_tag; [[ "${APPROVED:-}" == yes ]] || { echo "STOP: re-run with APPROVED=yes once the owner has approved this production deployment" >&2; exit 1; }
     [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params
+    [[ "$from" =~ ^[a-z0-9][a-z0-9._+-]*@mail\.mawica\.com$ ]] || { echo "STOP: set EMAIL_FROM_AUTH to a sender on the verified Resend domain (e.g. no-reply@mail.mawica.com)" >&2; exit 1; }
     az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=true --query "properties.{state:provisioningState, outputs:outputs}" -o json
     unset ALERT_EMAIL ;;
   status)
