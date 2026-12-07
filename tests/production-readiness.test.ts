@@ -345,6 +345,38 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
     expect(read("infra/production/app.json")).not.toMatch(/passwordSecretRef|adminUserEnabled": true|anonymousPullEnabled": true/);
   });
 
+  it("every dependsOn names a resource defined in app.json (ARM InvalidTemplate otherwise; PR #38 depended on the foundation identity)", () => {
+    type Tpl = { variables: Record<string, unknown>; resources: (Res & { dependsOn?: string[]; copy?: { name: string } })[] };
+    // Canonical form of an ARM expression: variables expanded, concat flattened, literals unquoted; anything else stays opaque.
+    const split = (s: string) => { const out: string[] = []; let depth = 0, q = false, cur = "";
+      for (const ch of s) { if (ch === "'") q = !q; if (!q && ch === "(") depth++; if (!q && ch === ")") depth--;
+        if (!q && depth === 0 && ch === ",") { out.push(cur.trim()); cur = ""; } else cur += ch; }
+      return [...out, cur.trim()]; };
+    const canon = (tpl: Tpl, e: string): string => {
+      const inner = e.startsWith("[") && e.endsWith("]") ? e.slice(1, -1) : null;
+      const x = inner ?? e;
+      if (inner === null && !/^'.*'$/.test(x) && !/^[a-z]+\(/.test(x)) return x;
+      let m = /^'(.*)'$/.exec(x); if (m) return m[1];
+      m = /^variables\('([^']+)'\)$/.exec(x); if (m) { const v = tpl.variables[m[1]]; return typeof v === "string" ? canon(tpl, v) : `{${m[1]}}`; }
+      m = /^concat\((.*)\)$/.exec(x); if (m) return split(m[1]).map((a) => canon(tpl, a)).join("");
+      m = /^resourceId\((.*)\)$/.exec(x); if (m) { const [type, ...names] = split(m[1]); return `${canon(tpl, type).toLowerCase()}|${names.map((n) => canon(tpl, n)).join("/")}`; }
+      return `{${x}}`;
+    };
+    const unresolved = (tpl: Tpl) => {
+      const defined = new Set(tpl.resources.map((r) => `${r.type.toLowerCase()}|${canon(tpl, r.name ?? "")}`));
+      const copies = new Set(tpl.resources.map((r) => r.copy?.name).filter(Boolean));
+      return tpl.resources.flatMap((r) => (r.dependsOn ?? []).filter((d) => !copies.has(d) && !defined.has(canon(tpl, d))).map((d) => `${r.name} -> ${d}`));
+    };
+    const tpl = JSON.parse(read("infra/production/app.json")) as Tpl;
+    expect(tpl.resources.flatMap((r) => r.dependsOn ?? []).length).toBeGreaterThan(20); // the check really runs
+    expect(unresolved(tpl)).toEqual([]);
+    // the PR #38 defect is caught: a dependsOn on the web app identity, which main.json (the foundation) creates
+    const broken = JSON.parse(read("infra/production/app.json")) as Tpl;
+    broken.resources.find((r) => r.copy?.name === "appAcrPull")!.dependsOn = ["[variables('appId')]"];
+    expect(unresolved(broken)).toEqual([expect.stringContaining("-> [variables('appId')]")]);
+    expect(read("infra/production/prod.sh")).toContain('az deployment group validate -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=true');
+  });
+
   it("alert queries survive a new workspace: missing table or a column that only appears after the app logs", () => {
     // The actual schema of ContainerAppConsoleLogs_CL in production before the web app ever logged (7 December 2026): no ContainerAppName_s.
     const freshConsole = new Set("TenantId SourceSystem MG ManagementGroupName TimeGenerated Computer RawData _timestamp_d Category time_t ContainerName_s ContainerImage_s EnvironmentName_s ContainerJobName_s Stream_s ContainerGroupName_s ContainerGroupId_g ContainerId_g Log_s Type _ResourceId".split(" "));

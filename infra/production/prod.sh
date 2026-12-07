@@ -7,7 +7,7 @@
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh what-if               preview of the foundation (main.json; placeholder secrets; no changes)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh create                CHARGEABLE: resource group + foundation (refuses once PostgreSQL exists)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh email-secret          OWNER: Resend production API key (hidden prompt) -> Key Vault
-#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh app-what-if <tag>     preview of the workload (app.json) for images tagged <tag>
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh app-what-if <tag>     ARM validation + preview of the workload (app.json) for images <tag>
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh roles <tag>           ONCE: new database role passwords -> Key Vault; jobs; run the role job
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh roles-resume <tag>    after a failed `roles` whose passwords ARE in Key Vault: jobs + role job,
 #                                                                          NO new passwords (idempotent; Key Vault stays the source of truth)
@@ -190,6 +190,9 @@ print("PostgreSQL B1ms available in australiaeast:", "yes" if ok else "NO")'
     unset k ;;
   app-what-if)
     need_tag; [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params
+    # Full ARM template validation first (what-if alone does not reject e.g. a dependsOn on a resource outside the template; PR #38).
+    az deployment group validate -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=true -o none || { echo "STOP: ARM template validation failed" >&2; exit 1; }
+    echo "ARM template validation: passed"
     az deployment group what-if -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=true --no-pretty-print -o json | python3 -I "$STG/whatif-summary.py" ;;
   roles)
     need_tag
