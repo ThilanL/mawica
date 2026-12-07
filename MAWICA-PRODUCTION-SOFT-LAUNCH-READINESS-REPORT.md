@@ -699,6 +699,16 @@ Staging stays as it is (about AUD 60/month budget). Free-only production needs n
 
 The support-mailbox phase (B4, `hello@mawica.com`) starts once D3 passes.
 
+**Re-test after the GoDaddy correction (7 Dec 20:42 UTC): domain configuration still NOT complete.** GoDaddy now serves the apex from its forwarding IPs (`15.197.225.128`, `3.33.251.168`).
+- **Passes:**
+  - `http://` and `https://mawica.com/` → **301 `https://www.mawica.com/`**, with valid certificates on both domains.
+  - No loop and no masking.
+  - All unrelated DNS records unchanged.
+  - Production unchanged and owner-only (1 rule): Healthy, payments off, card email off.
+  - Staging unchanged.
+- **Fails:** **any path → 404 at GoDaddy, and the query is dropped** (A4/A5). This is not DNS propagation; it is most likely GoDaddy's root-only forwarding. See the options in runbook §8.7. P1 is recommended: accept root-only, because the app never generates apex links.
+- **New issue:** the owner's public IP has changed and no longer matches the `owner` rule, so www returns 403 to the owner. The fix is the approved-pattern `prod.sh web` with the new `OWNER_CIDR` (runbook §8.7), which needs owner approval.
+
 **Owner acceptance 15/15 PASS (7 December 2026).** The plan to close B2, B3, B4 and B7 and go public is in `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md`.
 
 **Update, 7 December 2026:** B0, B1, B5, B6, B8 and B9 are done. The app is deployed privately and **GO for owner acceptance testing** (see the milestone above). Public launch is still **NO-GO** until B2 (domain), B3/B4 (legal, contact mailbox) and B7 (artwork decision) are closed and acceptance passes.
