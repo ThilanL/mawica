@@ -16,7 +16,7 @@ type Props = {
 /** Background music picker for the personalise step. One track or No Music; preview stops on change/unmount. */
 export function MusicField({ value, onChange }: Props) {
   const tracks = listActiveMusicTracks();
-  const none = tracks.length === 0; // music off (public launch, pending rights): no picker, the card is silent
+  const none = tracks.length === 0; // no active track: hide the picker and keep the card silent
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
 

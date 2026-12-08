@@ -1,9 +1,7 @@
 /**
  * Curated greeting-card soundtracks. IDs are stable and stored on Card.musicTrackId.
- * Audio files live at public/music/<id>.mp3 (not committed until distribution rights are confirmed).
- *
- * Public launch: every track is inactive until distribution-rights evidence is on file. New cards default to no music and the wizard
- * hides the picker; existing cards that stored a track id still render, silently (an inactive id resolves to no track).
+ * Audio files live at public/music/<id>.mp3. The owner declared on 8 Dec 2026 that these Suno tracks were made on a paid Pro or
+ * Premier plan (MAWICA-ASSET-LICENSING-REGISTER.md). Invoices are not in the repo. "none" remains a valid choice.
  */
 import { getTemplate, isAnyTemplateKey, isTemplateKey } from "@/modules/templates/registry";
 
@@ -45,7 +43,7 @@ export const musicTracks: Record<Exclude<MusicTrackId, typeof MUSIC_NONE>, Music
     src: "/music/rise-and-shine.mp3",
     durationSeconds: 179,
     suggestedOccasions: ["Christmas", "New Year", "Any occasion"],
-    active: false, // pending rights evidence
+    active: true,
   },
   "snowflakes-and-lights": {
     id: "snowflakes-and-lights",
@@ -53,7 +51,7 @@ export const musicTracks: Record<Exclude<MusicTrackId, typeof MUSIC_NONE>, Music
     src: "/music/snowflakes-and-lights.mp3",
     durationSeconds: 155,
     suggestedOccasions: ["Christmas"],
-    active: false, // pending rights evidence
+    active: true,
   },
   "snowlight-on-the-sleigh-path": {
     id: "snowlight-on-the-sleigh-path",
@@ -61,7 +59,7 @@ export const musicTracks: Record<Exclude<MusicTrackId, typeof MUSIC_NONE>, Music
     src: "/music/snowlight-on-the-sleigh-path.mp3",
     durationSeconds: 200,
     suggestedOccasions: ["Christmas"],
-    active: false, // pending rights evidence
+    active: true,
   },
 };
 
@@ -79,10 +77,7 @@ export function getMusicTrack(id: string): MusicTrack | null {
   return t?.active ? t : null;
 }
 
-/**
- * Wizard default when the user has not chosen yet (never null — new cards always persist an explicit id). Christmas cards default to
- * Snowlight only while that track is active; with music off (public launch) every card defaults to none.
- */
+/** Wizard default when the user has not chosen yet (never null — new cards always persist an explicit id). */
 export function defaultMusicForTemplate(templateKey: string): MusicTrackId {
   if (!isAnyTemplateKey(templateKey)) return MUSIC_NONE;
   if (isTemplateKey(templateKey) && getTemplate(templateKey).occasion === "Christmas" && getMusicTrack(HISTORICAL_CHRISTMAS_FALLBACK)) {

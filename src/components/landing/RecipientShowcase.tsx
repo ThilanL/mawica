@@ -3,7 +3,7 @@ import { Reveal } from "@/components/ui/Reveal";
 import { CardArt } from "./CardArt";
 import "./recipient-showcase.css";
 
-/* What the recipient experiences, in order. Keep in step with the card page (link sharing, "Create your own card" ending; music is off pending rights). */
+/* What the recipient experiences, in order. Keep in step with the card page (link sharing, music, "Create your own card" ending). */
 const journey: { title: string; body: string; icon: ReactNode }[] = [
   {
     title: "A link arrives",
@@ -17,7 +17,7 @@ const journey: { title: string; body: string; icon: ReactNode }[] = [
   },
   {
     title: "Their card comes alive",
-    body: "Their name, your words and gentle animation, made for the screen in their hand.",
+    body: "Their name, your words, gentle animation and music, made for the screen in their hand.",
     icon: <path d="M12 3l2.2 5.8L20 11l-5.8 2.2L12 19l-2.2-5.8L4 11l5.8-2.2z" />,
   },
   {

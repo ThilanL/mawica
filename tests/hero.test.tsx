@@ -49,8 +49,8 @@ describe("hero copy and chrome", () => {
     expect(html).not.toContain("Birthday"); // no Birthday or Wedding cards exist yet
     expect(html).not.toContain("Wedding");
     expect(html).not.toContain("Celebration scenes"); // one scene: no selector
-    expect(html).toContain('src="/art/catalogue/snow-globe-16x10-1280.webp"'); // poster-only, own render
-    expect(html).not.toMatch(/\.mp4|<video|christmas-poster/);
+    expect(html).toContain('src="/art/hero/videos/christmas-poster.webp"');
+    expect(html).not.toMatch(/<video|\.mp4/); // MP4 mounts after first paint (mediaEnabled)
     expect(celebrations).toHaveLength(1);
   });
 
@@ -106,9 +106,12 @@ describe("hero copy and chrome", () => {
     expect(celebrations).toHaveLength(1);
   });
 
-  it("is poster-only while the generated hero videos' rights are pending", () => {
-    expect(HERO_VIDEO_ENABLED).toBe(false);
-    expect(celebrations[0].poster).toBe("/art/catalogue/snow-globe-16x10-1280.webp");
+  it("plays the Christmas clip and keeps Birthday and Wedding files off the page", () => {
+    expect(HERO_VIDEO_ENABLED).toBe(true);
+    expect(celebrations[0].video).toBe("/art/hero/videos/christmas.mp4");
+    expect(celebrations[0].poster).toBe("/art/hero/videos/christmas-poster.webp");
+    expect(allCelebrations[1]).toMatchObject({ launch: false, video: "/art/hero/videos/birthday.mp4" });
+    expect(allCelebrations[2]).toMatchObject({ launch: false, video: "/art/hero/videos/wedding.mp4" });
     expect(read("src/components/landing/cinematic/CinematicHero.tsx")).toContain("const showVideo = HERO_VIDEO_ENABLED && ");
   });
 
