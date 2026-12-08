@@ -77,17 +77,12 @@ describe("recipient page is delivered complete (no streamed placeholder)", () =>
 });
 
 describe("indexing policy and public metadata", () => {
-  it("robots.txt blocks cards and API, and points to the sitemap", () => {
+  it("the closed beta is kept out of search results, including card pages", () => {
     const r = robots();
     const rule = Array.isArray(r.rules) ? r.rules[0] : r.rules;
-    expect(rule.disallow).toEqual(expect.arrayContaining(["/c/", "/api/"]));
-    expect(r.sitemap).toMatch(/\/sitemap\.xml$/);
-  });
-  it("sitemap lists public pages only, never cards or the API", () => {
-    const urls = sitemap().map((e) => e.url);
-    expect(urls.some((u) => /\/privacy$/.test(u))).toBe(true);
-    expect(urls.some((u) => /\/terms$/.test(u))).toBe(true);
-    expect(urls.some((u) => u.includes("/c/") || u.includes("/api"))).toBe(false);
+    expect(rule.disallow).toBe("/");
+    expect(r.sitemap).toBeUndefined();
+    expect(sitemap()).toEqual([]);
   });
   it("card pages are noindex/nofollow with generic, non-personal metadata", () => {
     const layout = read("src/app/(card)/layout.tsx");

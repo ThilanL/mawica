@@ -3,6 +3,7 @@ import { createScheduleSchema } from "@/modules/scheduling/schema";
 import { createSchedule, deliveryOverview, listSchedules } from "@/modules/scheduling/service";
 import { IDEMPOTENCY_KEY_RE } from "@/modules/wallet/publish";
 import { walletSummary } from "@/modules/wallet/wallet";
+import { schedulingOpen } from "@/modules/scheduling/flags";
 
 /** The signed-in user's own scheduled cards. The owner comes from the session; there is no id or filter parameter to forge. */
 export async function GET(request: Request) {
@@ -17,6 +18,7 @@ export async function GET(request: Request) {
 
 /** Schedule a card: reserves its credits and creates the private SCHEDULED card + delivery in one transaction. */
 export async function POST(request: Request) {
+  if (!schedulingOpen()) return json({ error: "Not found" }, 404); // launch gate: no delivery worker yet
   const a = await authorize(request, { mutating: true, bucket: "create", limit: 60 });
   if ("response" in a) return a.response;
   const key = request.headers.get("idempotency-key");

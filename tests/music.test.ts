@@ -47,30 +47,39 @@ afterAll(async () => {
 });
 
 describe("music catalogue", () => {
-  it("exposes stable ids including none, and only active tracks for the wizard", () => {
+  it("exposes stable ids including none; every track is inactive for the public launch (pending rights evidence)", () => {
     expect(MUSIC_TRACK_IDS).toEqual(["rise-and-shine", "snowflakes-and-lights", "snowlight-on-the-sleigh-path", "none"]);
-    expect(listActiveMusicTracks().map((t) => t.id)).toEqual(["rise-and-shine", "snowflakes-and-lights", "snowlight-on-the-sleigh-path"]);
-    for (const t of listActiveMusicTracks()) {
+    expect(listActiveMusicTracks()).toEqual([]);
+    expect(Object.values(musicTracks).map((t) => t.active)).toEqual([false, false, false]);
+    for (const t of Object.values(musicTracks)) {
       expect(t.src).toMatch(/^\/music\/[a-z0-9-]+\.mp3$/);
       expect(t.durationSeconds).toBeGreaterThan(0);
       expect(formatDuration(t.durationSeconds)).toMatch(/^\d+:\d{2}$/);
     }
   });
 
-  it("defaults new Christmas cards to Snowlight and non-Christmas to none", () => {
-    for (const k of CHRISTMAS_MUSIC_FALLBACK_TEMPLATES) expect(defaultMusicForTemplate(k)).toBe(HISTORICAL_CHRISTMAS_FALLBACK);
+  it("defaults every new card to none while music is off (Christmas would default to Snowlight only if it were active)", () => {
+    for (const k of CHRISTMAS_MUSIC_FALLBACK_TEMPLATES) expect(defaultMusicForTemplate(k)).toBe(MUSIC_NONE);
+    expect(musicTracks[HISTORICAL_CHRISTMAS_FALLBACK as keyof typeof musicTracks].active).toBe(false);
     expect(defaultMusicForTemplate("new-year-2027")).toBe(MUSIC_NONE);
     expect(defaultMusicForTemplate("lumis-wish")).toBe(MUSIC_NONE);
     expect(defaultMusicForTemplate("lumis-wish-cinema")).toBe(MUSIC_NONE);
   });
 
-  it("resolves historical null Christmas to Snowlight, none to silence, unknown to silence", () => {
-    expect(resolveEffectiveMusic(null, "snow-globe")).toMatchObject({ source: "historical-christmas", trackId: HISTORICAL_CHRISTMAS_FALLBACK });
-    expect(resolveEffectiveMusic(undefined, "christmas-tree").source).toBe("historical-christmas");
+  it("with music off, every stored value resolves to silence (existing cards with a track id render silently, never error)", () => {
+    for (const id of [...MUSIC_TRACK_IDS, null, undefined]) {
+      for (const k of ["snow-globe", "christmas-tree", "warm-wishes", "lumis-wish", "new-year-2027"]) {
+        expect(resolveEffectiveMusic(id, k).track).toBeNull();
+      }
+    }
+    expect(resolveEffectiveMusic("snowlight-on-the-sleigh-path", "snow-globe")).toEqual({ trackId: null, track: null, source: "silent" });
+    expect(resolveEffectiveMusic(null, "snow-globe")).toEqual({ trackId: null, track: null, source: "silent" });
+  });
+
+  it("resolves none to silence and unknown to silence", () => {
     expect(resolveEffectiveMusic(null, "new-year-2027")).toMatchObject({ source: "silent", track: null });
     expect(resolveEffectiveMusic(null, "lumis-wish")).toMatchObject({ source: "silent", track: null });
     expect(resolveEffectiveMusic(MUSIC_NONE, "snow-globe")).toMatchObject({ source: "none", track: null });
-    expect(resolveEffectiveMusic("rise-and-shine", "warm-wishes").source).toBe("selected");
     expect(resolveEffectiveMusic("not-a-track", "snow-globe")).toMatchObject({ source: "silent", track: null });
     expect(resolveEffectiveMusic("http://evil.example/x.mp3", "snow-globe").source).toBe("silent");
   });
@@ -105,7 +114,7 @@ describe("publish and schedule persist musicTrackId", () => {
     const card = await db.card.findUnique({ where: { slug: a.slug } });
     expect(card?.musicTrackId).toBe("rise-and-shine");
     const pub = await getPublishedCard(a.slug);
-    expect(resolveEffectiveMusic(pub!.musicTrackId, pub!.templateKey).trackId).toBe("rise-and-shine");
+    expect(resolveEffectiveMusic(pub!.musicTrackId, pub!.templateKey)).toMatchObject({ track: null, source: "silent" }); // music off: stored, played silently
   });
 
   it("changing music with the same idempotency key is rejected", async () => {
@@ -141,8 +150,7 @@ describe("publish and schedule persist musicTrackId", () => {
     expect(before?.musicTrackId).toBeNull();
     const pub = await getPublishedCard(slug);
     const resolved = resolveEffectiveMusic(pub!.musicTrackId, pub!.templateKey);
-    expect(resolved.source).toBe("historical-christmas");
-    expect(resolved.track?.id).toBe(HISTORICAL_CHRISTMAS_FALLBACK);
+    expect(resolved).toMatchObject({ source: "silent", track: null }); // Snowlight fallback applies only while the track is active
     expect((await db.card.findUnique({ where: { slug } }))?.musicTrackId).toBeNull(); // still null in DB
   });
 });
@@ -154,6 +162,14 @@ describe("wizard draft and player contracts", () => {
     expect(src).toMatch(/MusicField/);
     expect(src).toMatch(/setMusicTrackId\(isMusicTrackId\(d\.musicTrackId\)/);
     expect(src).toMatch(/sessionStorage\.setItem\(DRAFT_KEY[\s\S]*musicTrackId/);
+  });
+
+  it("the wizard hides the music picker while no track is active, and the card player renders nothing without a track", () => {
+    const field = readFileSync("src/components/create/MusicField.tsx", "utf8");
+    expect(field).toContain("if (none) return null;");
+    expect(field).toContain("if (none && value !== MUSIC_NONE) onChange(MUSIC_NONE);");
+    expect(readFileSync("src/components/cards/CardMusicPlayer.tsx", "utf8")).toContain("if (!track || failed) return null;");
+    expect(readFileSync("src/components/landing/RecipientShowcase.tsx", "utf8")).not.toMatch(/animation and music/);
   });
 
   it("recipient player uses one HTMLAudioElement outside WebGL and fails soft", () => {

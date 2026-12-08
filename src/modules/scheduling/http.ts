@@ -8,6 +8,7 @@ import { hit } from "@/modules/security/rate-limit";
 import { IdempotencyKeyReuseError, InsufficientCreditsError } from "@/modules/wallet/engine";
 import { MediaError } from "@/modules/media/validate";
 import { ScheduleConflictError, ScheduleNotFoundError, ScheduleValidationError } from "./service";
+import { AccountSuspendedError } from "@/modules/account/suspension";
 
 const noStore = { "Cache-Control": "no-store" };
 export const json = (body: unknown, status = 200, extra: Record<string, string> = {}) => Response.json(body, { status, headers: { ...noStore, ...extra } });
@@ -60,6 +61,7 @@ export function errorResponse(e: unknown): Response {
   if (e instanceof ScheduleNotFoundError) return json({ error: "Not found" }, 404);
   if (e instanceof MediaError) return json({ error: e.message, code: e.code }, e.status);
   if (e instanceof ScheduleConflictError) return json({ error: e.message, code: e.code, details: e.details }, 409);
+  if (e instanceof AccountSuspendedError) return json({ error: "This account is suspended.", code: e.code }, 403);
   console.error("scheduling request failed"); // generic on purpose: no identifiers or content in logs
   return json({ error: "Something went wrong. Please try again." }, 500);
 }

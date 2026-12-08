@@ -4,9 +4,16 @@ import { db } from "@/lib/db";
 // Session helper mocked so the routes can be exercised as different signed-in users. Real sessions: scripts/schedule-e2e.mjs.
 const session = vi.hoisted(() => ({ user: null as null | { id: string; email: string; emailVerified: boolean } }));
 vi.mock("@/modules/auth/session", () => ({ getRequestUser: async () => session.user, getSessionUser: async () => session.user }));
+// The launch gate (scheduling/flags.ts) is OFF in committed code; these tests exercise the complete engine with it opened, and the
+// "launch gate" block below checks the committed, closed behaviour.
+const gate = vi.hoisted(() => ({ open: true }));
+vi.mock("@/modules/scheduling/flags", async (importActual) => ({ ...(await importActual<typeof import("@/modules/scheduling/flags")>()), schedulingOpen: () => gate.open }));
 
 import { GET as listRoute, POST as createRoute } from "@/app/api/schedules/route";
 import { DELETE as cancelRoute, PATCH as patchRoute } from "@/app/api/schedules/[id]/route";
+import { POST as confirmRoute } from "@/app/api/schedules/[id]/confirm/route";
+import { POST as publishRoute } from "@/app/api/cards/route";
+import { SCHEDULING_GATES } from "@/modules/scheduling/flags";
 import { GET as recipientsGet, POST as recipientsPost } from "@/app/api/recipients/route";
 import { assignPlan, ensureWallet, welcomeHash } from "@/modules/wallet/wallet";
 import { getPublishedCard } from "@/modules/cards/service";
@@ -42,7 +49,7 @@ const cancel = (id: string, o: Opt = {}) => cancelRoute(req("DELETE", `http://t/
 const list = () => listRoute(req("GET", "http://t/api/schedules"));
 
 beforeAll(() => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(new Date("2026-11-11T00:00:00.000Z")); });
-beforeEach(async () => { await db.rateLimit.deleteMany(); as(null); });
+beforeEach(async () => { await db.rateLimit.deleteMany(); as(null); gate.open = true; });
 afterAll(async () => {
   vi.useRealTimers();
   const accs = (await db.creditAccount.findMany({ where: { userId: { in: users } }, select: { id: true } })).map((a) => a.id);
@@ -237,6 +244,43 @@ describe("GET/PATCH/DELETE and cross-account access", () => {
     expect(last).toBe(429);
     expect(Number(ra)).toBeGreaterThan(0);
   }, 60000);
+});
+
+describe("launch gate: scheduling is off (no delivery worker in production)", () => {
+  it("the committed gate is closed", () => {
+    expect(SCHEDULING_GATES.newSchedules).toBe(false);
+  });
+  it("create, reschedule and send-now confirmation are 404 and change nothing; list and cancel still work and release the credit", async () => {
+    const u = await mkUser(); as(u);
+    const existing = await (await create(body({ templateKey: "lumis-wish" }))).json(); // made before the gate closed
+    expect(existing.wallet).toEqual({ cardsRemaining: 9, premiumRemaining: 0, passesRemaining: 0 });
+    gate.open = false;
+    const refused = await create(body({ message: "new while closed" }));
+    expect(refused.status).toBe(404);
+    expect(await db.scheduledDelivery.count({ where: { ownerId: u.id } })).toBe(1);
+    expect((await patch(existing.schedule.id, { ...when("2026-11-25"), version: 0 })).status).toBe(404);
+    const confirm = await confirmRoute(req("POST", `http://t/api/schedules/${existing.schedule.id}/confirm`, { action: "SEND_NOW", version: 0 }), ctx(existing.schedule.id));
+    expect(confirm.status).toBe(404);
+    expect(await db.scheduledDelivery.findUniqueOrThrow({ where: { id: existing.schedule.id } })).toMatchObject({ status: "SCHEDULED", version: 0 });
+    const l = await list();
+    expect(l.status).toBe(200);
+    expect((await l.json()).schedules.map((s: { id: string }) => s.id)).toEqual([existing.schedule.id]);
+    const c = await cancel(existing.schedule.id);
+    expect(c.status).toBe(200);
+    expect((await c.json()).changed).toBe(true);
+    const row = await db.scheduledDelivery.findUniqueOrThrow({ where: { id: existing.schedule.id }, include: { card: true } });
+    expect(row.card.status).toBe("CANCELLED");
+    expect(await db.creditReservation.findUniqueOrThrow({ where: { id: row.reservationId } })).not.toMatchObject({ status: "HELD" }); // credit released
+  });
+  it("immediate publish (Send now) is unaffected: 201 with a live share link", async () => {
+    const u = await mkUser(); as(u);
+    gate.open = false;
+    const r = await publishRoute(new Request("http://t/api/cards", { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, "idempotency-key": key(), "x-forwarded-for": "1.1.1.1, 198.51.100.51" }, body: JSON.stringify(card) }));
+    expect(r.status).toBe(201);
+    const j = await r.json();
+    expect(j.url).toMatch(new RegExp(`/c/${j.slug}$`));
+    expect(await getPublishedCard(j.slug)).not.toBeNull();
+  });
 });
 
 describe("recipients API", () => {

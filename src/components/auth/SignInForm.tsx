@@ -30,6 +30,8 @@ const field =
 export function SignInForm() {
   const [step, setStep] = useState<Step>("email");
   const [email, setEmail] = useState("");
+  /** Eligibility and agreement (18 or older during the beta). Required before a code is sent. */
+  const [eligible, setEligible] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -48,9 +50,10 @@ export function SignInForm() {
   async function sendCode(e?: FormEvent) {
     e?.preventDefault();
     if (busy) return;
+    if (!eligible) { setError("Please tick the box to confirm your age and agree to the Terms and Privacy Policy."); return; }
     setError(""); setNotice(""); setBusy(true);
     try {
-      const { res, data } = await post("/api/auth/email-otp/send-verification-otp", { email: email.trim(), type: "sign-in" });
+      const { res, data } = await post("/api/auth/email-otp/send-verification-otp", { email: email.trim(), type: "sign-in", eligibilityConfirmed: true });
       if (res.status === 429) setError("Too many requests. Please wait a minute and try again.");
       else if (res.status === 400) setError(data.error ?? "Enter a valid email address.");
       else if (!res.ok) setError("We couldn't send a code right now. Please try again shortly.");
@@ -80,15 +83,18 @@ export function SignInForm() {
           <div>
             <label htmlFor="email" className="text-sm font-semibold text-ivory/90">Email address</label>
             <input ref={emailRef} id="email" name="email" type="email" autoComplete="email" inputMode="email" required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" aria-describedby="email-hint" aria-invalid={!!error} className={`${field} mt-2`} />
-            <p id="email-hint" className="mt-2 text-sm text-ivory/70">We&rsquo;ll email you a one-time code. No password to remember.</p>
+            <p id="email-hint" className="mt-2 text-sm text-ivory/70">We&rsquo;ll email a one-time code when this address is invited to the beta. No password to remember.</p>
+          </div>
+          <div className="flex items-start gap-3">
+            <input id="eligible" name="eligible" type="checkbox" required checked={eligible} onChange={(e) => { setEligible(e.target.checked); setError(""); }} className="mt-1 size-5 shrink-0 accent-rose" />
+            <label htmlFor="eligible" className="text-sm leading-relaxed text-ivory/85">
+              I&rsquo;m 18 or older, and I agree to the <Link href="/terms" className="underline underline-offset-4">Terms</Link> and <Link href="/privacy" className="underline underline-offset-4">Privacy Policy</Link>.
+            </label>
           </div>
           <Status error={error} notice="" />
-          <button type="submit" disabled={busy || !email.trim()} className="rounded-full bg-ivory px-7 py-4 text-base font-semibold text-midnight transition hover:bg-white focus-visible:outline-offset-4 active:scale-[0.98] disabled:opacity-60">
+          <button type="submit" disabled={busy || !email.trim() || !eligible} className="rounded-full bg-ivory px-7 py-4 text-base font-semibold text-midnight transition hover:bg-white focus-visible:outline-offset-4 active:scale-[0.98] disabled:opacity-60">
             {busy ? "Sending…" : "Send me a code"}
           </button>
-          <p className="text-center text-xs leading-relaxed text-ivory/70">
-            By continuing you agree to the <Link href="/terms" className="underline underline-offset-4">Terms</Link> and acknowledge the <Link href="/privacy" className="underline underline-offset-4">Privacy Policy</Link>.
-          </p>
         </form>
       ) : (
         <form onSubmit={verify} noValidate className="flex flex-col gap-5">

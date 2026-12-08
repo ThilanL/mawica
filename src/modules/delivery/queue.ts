@@ -59,6 +59,7 @@ export async function claimDue(workerId: string, now: Date, opts: { limit: numbe
        WHERE status = 'SCHEDULED' AND channel = 'LINK' AND "nextAttemptAt" <= ${now}
          AND NOT EXISTS (SELECT 1 FROM "CreditReservation" r JOIN "CreditAccount" a ON a.id = r."accountId"
                           WHERE r.id = "ScheduledDelivery"."reservationId" AND a."closedAt" IS NOT NULL) -- Phase 3F: never claim for a closed account
+         AND NOT EXISTS (SELECT 1 FROM "AccountSuspension" s WHERE s."userId" = "ScheduledDelivery"."ownerId") -- B12: nor for a suspended one (waits)
        ORDER BY "nextAttemptAt", id
        LIMIT ${opts.limit} FOR UPDATE SKIP LOCKED),
     claimed AS (

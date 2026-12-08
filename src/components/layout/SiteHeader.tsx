@@ -47,8 +47,9 @@ export function SiteHeader() {
       }`}
     >
       <div className="mx-auto grid h-[4.25rem] max-w-[90rem] grid-cols-[1fr_auto] items-center gap-4 px-5 sm:px-8 lg:grid-cols-[minmax(0,1.1fr)_auto_minmax(0,1.1fr)] lg:gap-6">
-        <div className="min-w-0 justify-self-start">
+        <div className="flex min-w-0 items-center gap-2 justify-self-start">
           <Logo priority className="[&_img]:h-11 sm:[&_img]:h-12" />
+          <span className="rounded-full border border-midnight/15 px-2 py-0.5 text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-midnight/60">Beta</span>
         </div>
 
         <nav aria-label="Primary" className="hidden items-center justify-center gap-0.5 lg:flex">

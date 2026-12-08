@@ -6,7 +6,7 @@ import "./site-footer.css";
 const cols = [
   { title: "Cards", links: [["Christmas Cards", "/#christmas"], ["New Year Cards", "/#new-year"], ["Create Free Card", "/create"]] },
   { title: "Mawica", links: [["How It Works", "/#how-it-works"], ["About", "/about"], ["Contact", "/about#contact"], ["Sign In", "/sign-in"]] },
-  { title: "Legal", links: [["Privacy Policy", "/privacy"], ["Terms of Use", "/terms"]] },
+  { title: "Legal", links: [["Privacy Policy", "/privacy"], ["Terms and Conditions", "/terms"]] },
 ] as const;
 
 const traits = ["No app needed", "Opens on any phone", "Link, WhatsApp or QR"] as const;
@@ -23,7 +23,7 @@ export function SiteFooter() {
             <Wordmark variant="full" size="lg" surface="dark" />
           </div>
           <p className="mt-6 max-w-sm text-[0.95rem] leading-relaxed text-ivory/75">
-            Premium digital greeting cards, personalised in moments and shared anywhere in the world. Starting with Christmas and New Year.
+            Free digital greeting cards, personalised in moments and shared with a link. Starting with Christmas and New Year.
           </p>
           <Link href="/about" className="ft-origin mt-6 inline-flex items-center gap-3 rounded-2xl px-4 py-3 text-sm transition">
             <svg viewBox="0 0 24 24" aria-hidden className="size-5 shrink-0 text-gold" fill="none" stroke="currentColor" strokeWidth={1.6}>
@@ -31,8 +31,8 @@ export function SiteFooter() {
               <path d="M3 12h18M12 3c2.6 2.6 3.8 5.6 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.6-3.8-9S9.4 5.6 12 3z" />
             </svg>
             <span>
-              <span className="block font-semibold text-ivory">Australian made &amp; owned</span>
-              <span className="block text-ivory/70">Launching in 7 countries <span aria-hidden>→</span></span>
+              <span className="block font-semibold text-ivory">Based in Victoria, Australia</span>
+              <span className="block text-ivory/70">About mawica. <span aria-hidden>→</span></span>
             </span>
           </Link>
           <ul className="mt-5 flex flex-wrap gap-2">
@@ -67,7 +67,7 @@ export function SiteFooter() {
                 <circle cx="12" cy="12" r="9" />
                 <path d="M3 12h18M12 3c2.6 2.6 3.8 5.6 3.8 9s-1.2 6.4-3.8 9c-2.6-2.6-3.8-5.6-3.8-9S9.4 5.6 12 3z" />
               </svg>
-              English · 7 countries
+              English
             </span>
             <span aria-hidden className="hidden text-ivory/30 sm:inline">|</span>
             <a href={`mailto:${company.email}`} className="transition hover:text-white">{company.email}</a>

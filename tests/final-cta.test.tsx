@@ -13,6 +13,15 @@ describe("emotional family FinalCta", () => {
     expect(existsSync(path.join(root, `public${finalCtaArt.mobile.src}`))).toBe(true);
   });
 
+  it("uses mawica.'s own catalogue render while the family illustration's rights are pending", () => {
+    expect(finalCtaArt.desktop.src).toBe("/art/catalogue/christmas-tree-16x10-1280.webp");
+    expect(finalCtaArt.mobile.src).toBe("/art/catalogue/christmas-tree-16x10-1280.webp");
+    expect(finalCtaArt.alt).toBe("The Magical Christmas Tree card from mawica.");
+    const html = renderToStaticMarkup(<FinalCta />);
+    expect(html).not.toContain("family-connection");
+    expect(html).toContain('alt="The Magical Christmas Tree card from mawica."');
+  });
+
   it("renders approved copy and create CTA destination", () => {
     const html = renderToStaticMarkup(<FinalCta />);
     expect(html).toContain(finalCtaCopy.eyebrow);

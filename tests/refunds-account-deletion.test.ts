@@ -427,7 +427,7 @@ describe("P3-2 account deletion", () => {
     expect(await reapplyDeletionsAfterRestore(t(2 * DAY), { cancellation: simulatedCancellationAdapter, media: mediaMock().store })).toBeGreaterThanOrEqual(1);
     expect(await db.user.findUnique({ where: { id: p.u.id } })).toBeNull();
     // Phase 3G: the hook also refuses every sign-in while the restore lock is on (it still refuses deleted user ids).
-    expect(readFileSync("src/lib/auth.ts", "utf8")).toMatch(/before: async \(session\) => \(restoreLockActive\(\) \|\| \(await isDeletedUser\(session\.userId\)\)\) \? false : undefined/);
+    expect(readFileSync("src/lib/auth.ts", "utf8")).toMatch(/before: async \(session\) => \(restoreLockActive\(\) \|\| \(await isDeletedUser\(session\.userId\)\) \|\| \(await isSuspendedUser\(session\.userId\)\)\) \? false : undefined/); // B12 adds suspension
     const fresh = await person();
     expect(await isDeletedUser(fresh.u.id)).toBe(false); // a new account (even same person) is not blocked
   });

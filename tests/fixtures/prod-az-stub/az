@@ -34,6 +34,14 @@ elif has("keyvault", "list"):
     out = "kv-mawica-prd-test0"
 elif has("acr", "repository", "show"):
     out = "sha256:" + "a" * 64 if "--query" in a else ""
+elif has("deployment", "group", "validate") or has("deployment", "group", "what-if"):
+    st.setdefault("previews", []).append({"kind": a[2], "admin": "deployAdminJob=true" in a, "web": next((x.split("=", 1)[1] for x in a if x.startswith("deployWebApp=")), None),
+                                          "jobsImage": next((x.split("=", 1)[1] for x in a if x.startswith("jobsImage=")), None)})
+    if a[2] == "what-if":
+        out = json.dumps({"changes": [{"changeType": "Create", "resourceId": "/subscriptions/x/resourceGroups/rg/providers/Microsoft.App/jobs/caj-mawica-prd-ops", "delta": []}]})
+elif has("deployment", "group", "create") and "deployAdminJob=true" in a:  # B12 operator path (prod.sh ops-deploy)
+    st.setdefault("ops_deployments", []).append({"web": next((x.split("=", 1)[1] for x in a if x.startswith("deployWebApp=")), None), "passwords": any("appDbPassword" in x for x in a),
+                                                 "jobsImage": next((x.split("=", 1)[1] for x in a if x.startswith("jobsImage=")), None)})
 elif has("deployment", "group", "create"):
     pw, unreadable = False, False
     for i, p in enumerate(a):
@@ -80,6 +88,8 @@ elif has("deployment", "group", "create"):
 elif has("containerapp", "job", "start"):
     job = arg("-n")
     st.setdefault("job_starts", []).append(job)
+    if job == "caj-mawica-prd-ops":
+        st.setdefault("ops_starts", []).append({"args": arg("--args"), "image": arg("--image"), "container": arg("--container-name")})
     if job == "caj-mawica-prd-dbroles":
         st["role_job_runs"] = st.get("role_job_runs", 0) + 1
     out = job + "-exec1"
@@ -87,6 +97,18 @@ elif has("containerapp", "job", "update"):
     st.setdefault("job_updates", []).append(arg("-n") + " " + arg("--image").split("@")[0])
 elif has("containerapp", "job", "execution", "show"):
     out = "Succeeded"
+elif has("containerapp", "job", "show"):
+    out = st.get("ops_image", "acrmawicaprdtest0.azurecr.io/mawica/jobs@sha256:" + "b" * 64)
+elif has("extension", "show"):
+    rc = 0 if st.get("la_extension", True) else 1
+elif has("monitor", "log-analytics", "workspace", "show"):
+    out = "00000000-1111-2222-3333-444444444444"
+elif has("monitor", "log-analytics", "query"):
+    import base64
+    starts = st.get("ops_starts") or [{}]
+    raw = (starts[-1].get("args") or "")[5:]
+    argv = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))) if raw else []
+    out = "\n".join(["OPS env=production argv=" + json.dumps(argv), "OPS_DONE exit=%d" % st.get("ops_exit", 0)])
 elif has("containerapp", "show"):
     if "app" not in st:
         rc = 1  # no web app yet (first-time setup)

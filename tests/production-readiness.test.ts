@@ -73,6 +73,7 @@ describe("production workload (infra/production/app.json): free-only", () => {
       { identity: "id-mawica-prd-dbroles", secret: "database-url" }, { identity: "id-mawica-prd-dbroles", secret: "pg-app-password" },
       { identity: "id-mawica-prd-dbroles", secret: "pg-migrate-password" }, { identity: "id-mawica-prd-migrate", secret: "database-migrate-url" },
       { identity: "id-mawica-prd-app", secret: "resend-api-key" },
+      { identity: "id-mawica-prd-app", secret: "beta-tester-allowlist" },
     ]);
   });
 
@@ -513,5 +514,138 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
       }
       expect(read("infra/production/app.json")).toContain("'allowInsecure', false()");
     });
+  });
+});
+
+describe("B12 operator path: templates and prod.sh ops modes (local only; the az stand-in, no Azure)", () => {
+  type R = Res & { dependsOn?: string[]; copy?: { name: string }; scope?: string; sku?: { name: string }; kind?: string; identity?: unknown };
+  const tpl = JSON.parse(read("infra/production/app.json")) as { parameters: Record<string, { defaultValue?: unknown }>; variables: Record<string, unknown>; resources: R[] };
+  const ops = tpl.resources.filter((r) => JSON.stringify(r.condition ?? "").includes("deployAdminJob"));
+  const job = ops.find((r) => r.type === "Microsoft.App/jobs") as R & { properties: { configuration: Record<string, unknown> & { secrets: { name: string; keyVaultUrl: string }[] }; template: { containers: { image: string; command: string[]; resources: unknown; env: { name: string; value?: string; secretRef?: string }[] }[] } } };
+  const STUB = resolve(ROOT, "tests/fixtures/prod-az-stub");
+  const SECRETS = ["database-url", "better-auth-secret", "welcome-pepper", "rate-limit-salt", "resend-api-key", "pg-app-password", "pg-migrate-password", "database-app-url", "database-migrate-url"];
+  type St = { secrets: string[]; grant_delay?: number; previews?: { kind: string; admin: boolean; web: string | null; jobsImage: string | null }[]; ops_deployments?: { web: string; passwords: boolean; jobsImage: string }[]; ops_starts?: { args: string; image: string; container: string }[]; ops_exit?: number; la_extension?: boolean; deployments?: unknown[] };
+  const prod = (args: string[], initial: Partial<St> = {}, extra: Record<string, string> = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "prod-ops-"));
+    const state = join(dir, "state.json");
+    writeFileSync(state, JSON.stringify({ secrets: SECRETS, grant_delay: -5, ...initial }));
+    const r = spawnSync("bash", [resolve(ROOT, "infra/production/prod.sh"), ...args], {
+      encoding: "utf8", input: "",
+      env: { ...process.env, PATH: `${STUB}:${process.env.PATH}`, HOME: dir, STUB_STATE: state, AZURE_CONFIG_DIR: join(dir, "az"), PROD_SUBSCRIPTION: "11111111-2222-3333-4444-555555555555", ...extra },
+    });
+    return { status: r.status, out: `${r.stdout}${r.stderr}`, st: JSON.parse(readFileSync(state, "utf8")) as St };
+  };
+  const decode = (b64: string) => JSON.parse(Buffer.from(b64.replace(/^@b64:/, ""), "base64url").toString("utf8")) as string[];
+
+  it("is OFF by default: every operator resource sits behind deployAdminJob=false; the web app gains nothing", () => {
+    expect(tpl.parameters.deployAdminJob.defaultValue).toBe(false);
+    expect(tpl.parameters.jobsImage.defaultValue).toBe("");
+    expect(ops.map((r) => r.type).sort()).toEqual([
+      "Microsoft.App/jobs", "Microsoft.Authorization/roleAssignments", "Microsoft.Authorization/roleAssignments", "Microsoft.Authorization/roleAssignments",
+      "Microsoft.ManagedIdentity/userAssignedIdentities", "Microsoft.Network/virtualNetworks/subnets", "Microsoft.Storage/storageAccounts",
+      "Microsoft.Storage/storageAccounts/blobServices", "Microsoft.Storage/storageAccounts/blobServices/containers", "Microsoft.Storage/storageAccounts/blobServices/containers/immutabilityPolicies",
+    ]);
+    for (const r of ops) expect(String(r.condition)).toMatch(/^\[(and\()?parameters\('deployAdminJob'\)/);
+    const web = JSON.stringify(tpl.resources.find((r) => r.type === "Microsoft.App/containerApps"));
+    expect(web).not.toMatch(/opsId|regName|REGISTRY|deployAdminJob/);
+    expect(read("infra/production/app.json").replace(/"description": "[^"]*"/g, "")).not.toMatch(FORBIDDEN);
+  });
+
+  it("the operator job: manual, one replica, 30 minutes, no retry, jobs image, ops CLI, production guard, app-role database URL only", () => {
+    const c = job.properties.configuration;
+    expect(job.name).toBe("[variables('opsJob')]");
+    expect(tpl.variables.opsJob).toBe("caj-mawica-prd-ops");
+    expect(c).toMatchObject({ triggerType: "Manual", replicaTimeout: 1800, replicaRetryLimit: 0, manualTriggerConfig: { parallelism: 1, replicaCompletionCount: 1 }, registries: [{ server: "[variables('acrServer')]", identity: "[variables('opsId')]" }] });
+    expect(c.secrets.map((s) => s.name)).toEqual(["database-app-url", "welcome-pepper", "rate-limit-salt"]);
+    expect(c.secrets[0].keyVaultUrl).toBe("[variables('kvSecret').app]"); // mawica_app, never the admin URL
+    const ct = job.properties.template.containers[0];
+    expect(ct).toMatchObject({ image: "[parameters('jobsImage')]", command: ["node_modules/.bin/tsx", "--conditions=react-server", "scripts/ops.mts"], resources: { cpu: 0.5, memory: "1Gi" } });
+    const env = Object.fromEntries(ct.env.map((e) => [e.name, e.value ?? `secret:${e.secretRef}`]));
+    expect(env).toMatchObject({ NODE_ENV: "production", MAWICA_DEPLOY_ENV: "production", DATABASE_URL: "secret:database-app-url", WELCOME_PEPPER: "secret:welcome-pepper", RATE_LIMIT_SALT: "secret:rate-limit-salt", MAWICA_DELETION_REGISTRY_BLOB_URL: "[variables('regBlobUrl')]" });
+    expect(Object.keys(env)).not.toContain("BETTER_AUTH_SECRET");
+    expect(Object.keys(env)).not.toContain("RESEND_API_KEY");
+    expect(tpl.variables.opsSecretGrants).toEqual(["database-app-url", "welcome-pepper", "rate-limit-salt"].map((secret) => ({ identity: "id-mawica-prd-ops", secret })));
+  });
+
+  it("the deletion registry: private storage, Entra-only, firewall to the app subnet, WORM container with append writes, container-scoped writer", () => {
+    const sa = ops.find((r) => r.type === "Microsoft.Storage/storageAccounts")!;
+    expect(sa).toMatchObject({ sku: { name: "Standard_LRS" }, kind: "StorageV2" });
+    expect(sa.properties).toMatchObject({ allowBlobPublicAccess: false, allowSharedKeyAccess: false, minimumTlsVersion: "TLS1_2", supportsHttpsTrafficOnly: true,
+      networkAcls: { defaultAction: "Deny", bypass: "None", ipRules: [], virtualNetworkRules: [{ id: "[variables('acaSubnetId')]", action: "Allow" }] } });
+    const subnet = ops.find((r) => r.type === "Microsoft.Network/virtualNetworks/subnets")!;
+    const mainSubnet = (byType(main, "Microsoft.Network/virtualNetworks")[0].properties as { subnets: { name: string; properties: Record<string, unknown> }[] }).subnets.find((x) => x.name === "[variables('acaSubnet')]")!;
+    expect(subnet.properties).toEqual({ ...mainSubnet.properties, serviceEndpoints: [{ service: "Microsoft.Storage", locations: ["[parameters('location')]"] }] }); // nothing else changes
+    expect(ops.find((r) => r.type.endsWith("/immutabilityPolicies"))!.properties).toEqual({ immutabilityPeriodSinceCreationInDays: "[parameters('registryImmutabilityDays')]", allowProtectedAppendWrites: true });
+    const writer = ops.find((r) => r.copy?.name === "opsRegistryWriter")!;
+    expect(writer.scope).toBe("[concat('Microsoft.Storage/storageAccounts/', variables('regName'), '/blobServices/default/containers/', variables('regContainer'))]");
+    expect(JSON.stringify(writer.properties)).toContain("variables('blobContributor')");
+    expect(tpl.variables.blobContributor).toBe("ba92f5b4-2d11-453d-a403-e96b0029c9fe");
+    expect(tpl.variables.regBlobUrl).toBe("[concat('https://', variables('regName'), '.blob.core.windows.net/', variables('regContainer'), '/registry.jsonl')]");
+  });
+
+  it("ops-what-if validates and previews with deployAdminJob=true and deployWebApp=false; app-what-if still runs with the flag off", () => {
+    const r = prod(["ops-what-if", "ce9f4ca7c0bd"]);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("ARM template validation: passed (deployAdminJob=true, deployWebApp=false)");
+    expect(r.out).toContain("Microsoft.App/jobs/caj-mawica-prd-ops");
+    expect(r.st.previews?.map((p) => [p.kind, p.admin, p.web])).toEqual([["validate", true, "false"], ["what-if", true, "false"]]);
+    expect(r.st.previews?.[0].jobsImage).toMatch(/^acrmawicaprdtest0\.azurecr\.io\/mawica\/jobs@sha256:/);
+    expect(r.st.deployments ?? []).toEqual([]);
+    expect(r.st.ops_deployments ?? []).toEqual([]);
+    const app = prod(["app-what-if", "ce9f4ca7c0bd"], {}, { OWNER_CIDR: "20.53.1.7/32" });
+    expect(app.status, app.out).toBe(0);
+    expect(app.st.previews?.every((p) => !p.admin && p.jobsImage === null)).toBe(true);
+    expect(prod(["ops-what-if"]).status).toBe(2); // tag required
+  });
+
+  it("ops-deploy needs APPROVED=yes, deploys only the operator path (no web app, no passwords)", () => {
+    const no = prod(["ops-deploy", "ce9f4ca7c0bd"]);
+    expect(no.status).toBe(1);
+    expect(no.out).toContain("STOP: re-run with APPROVED=yes");
+    expect(no.st.ops_deployments ?? []).toEqual([]);
+    const yes = prod(["ops-deploy", "ce9f4ca7c0bd"], {}, { APPROVED: "yes" });
+    expect(yes.status, yes.out).toBe(0);
+    expect(yes.st.ops_deployments).toEqual([{ web: "false", passwords: false, jobsImage: expect.stringMatching(/mawica\/jobs@sha256:/) }]);
+    expect(yes.st.deployments ?? []).toEqual([]);
+  });
+
+  it("ops starts ONE execution with the CLI arguments (env and operator added), prints its log and returns the CLI's exit code", () => {
+    const r = prod(["ops", "--", "reports", "list", "--status", "all"], {}, { OPERATOR: "tl" });
+    expect(r.status, r.out).toBe(0);
+    expect(r.st.ops_starts).toHaveLength(1);
+    expect(decode(r.st.ops_starts![0].args)).toEqual(["--env", "production", "--operator", "tl", "reports", "list", "--status", "all"]);
+    expect(r.st.ops_starts![0]).toMatchObject({ container: "ops", image: expect.stringMatching(/mawica\/jobs@sha256:b{64}$/) });
+    expect(r.out).toContain("OPS_DONE exit=0");
+    const tagged = prod(["ops", "ce9f4ca7c0bd", "--", "retention", "report"], { ops_exit: 4 });
+    expect(tagged.status).toBe(4);
+    expect(tagged.st.ops_starts![0].image).toMatch(/^acrmawicaprdtest0\.azurecr\.io\/mawica\/jobs@sha256:a{64}$/);
+    const destructive = prod(["ops", "--", "card", "remove", "--card", "abcdef12", "--reason", "spam", "--execute", "--confirm", "abcdef12"]);
+    expect(decode(destructive.st.ops_starts![0].args).slice(4)).toEqual(["card", "remove", "--card", "abcdef12", "--reason", "spam", "--execute", "--confirm", "abcdef12"]);
+  });
+
+  it("ops refuses a raw email, --env/--operator overrides, a bad operator handle, a missing '--', and a missing log extension", () => {
+    for (const [args, extra, msg] of [
+      [["ops", "--", "account", "lookup", "--email", "someone@example.com"], {}, "a raw --email is refused"],
+      [["ops", "--", "--env", "staging", "reports", "list"], {}, "--env is set by prod.sh"],
+      [["ops", "--", "reports", "list"], { OPERATOR: "me@example.com" }, "OPERATOR must be a short handle"],
+      [["ops", "reports", "list"], {}, "usage:"],
+      [["ops", "--", "account", "lookup", "--email-prompt"], {}, "run interactively"],
+    ] as [string[], Record<string, string>, string][]) {
+      const r = prod(args, {}, extra);
+      expect(r.status, args.join(" ")).not.toBe(0);
+      expect(r.out).toContain(msg);
+      expect(r.st.ops_starts ?? []).toEqual([]);
+      expect(r.out).not.toContain("someone@example.com");
+    }
+    const noExt = prod(["ops", "--", "reports", "list"], { la_extension: false });
+    expect(noExt.out).toContain("az extension add -n log-analytics");
+    expect(noExt.st.ops_starts ?? []).toEqual([]);
+  });
+
+  it("deploy-production.yml also builds and pushes the jobs image (mawica/jobs:<tag>); nothing else changes", () => {
+    const wf = read(".github/workflows/deploy-production.yml");
+    expect(wf).toContain('docker build --target jobs -t "$ACR_LOGIN/mawica/jobs:$tag" .');
+    expect(wf).toContain("for img in web migrate jobs; do");
+    expect(wf).not.toMatch(/caj-mawica-prd-ops/); // the workflow never starts or updates the operator job
   });
 });

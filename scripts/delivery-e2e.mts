@@ -27,7 +27,7 @@ async function call(path: string, o: { method?: string; body?: unknown; cookie?:
 }
 async function login(email: string) {
   const ip = newIp();
-  await fetch(BASE + "/api/auth/email-otp/send-verification-otp", { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, "x-forwarded-for": ip }, body: JSON.stringify({ email, type: "sign-in" }) });
+  await fetch(BASE + "/api/auth/email-otp/send-verification-otp", { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, "x-forwarded-for": ip }, body: JSON.stringify({ email, type: "sign-in", eligibilityConfirmed: true }) });
   const r = await fetch(BASE + "/api/auth/sign-in/email-otp", { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, "x-forwarded-for": ip }, body: JSON.stringify({ email, otp: lastOtp(email) }) });
   if (r.status !== 200) throw new Error(`login failed (${r.status})`);
   return r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");

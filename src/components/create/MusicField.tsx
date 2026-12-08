@@ -16,6 +16,7 @@ type Props = {
 /** Background music picker for the personalise step. One track or No Music; preview stops on change/unmount. */
 export function MusicField({ value, onChange }: Props) {
   const tracks = listActiveMusicTracks();
+  const none = tracks.length === 0; // music off (public launch, pending rights): no picker, the card is silent
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playingId, setPlayingId] = useState<string | null>(null);
 
@@ -31,6 +32,7 @@ export function MusicField({ value, onChange }: Props) {
   }
 
   useEffect(() => () => { stopPreview(); }, []);
+  useEffect(() => { if (none && value !== MUSIC_NONE) onChange(MUSIC_NONE); }, [none, value, onChange]);
 
   function select(id: MusicTrackId) {
     stopPreview();
@@ -54,6 +56,7 @@ export function MusicField({ value, onChange }: Props) {
     audio.addEventListener("error", () => stopPreview(), { once: true });
   }
 
+  if (none) return null;
   return (
     <fieldset className="space-y-3">
       <legend className="text-sm font-semibold text-midnight">Background music</legend>

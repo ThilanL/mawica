@@ -8,17 +8,20 @@ export const finalCtaCopy = {
   note: "Made with love. Shared in seconds.",
 } as const;
 
+/**
+ * mawica.'s own catalogue render (scripts/render-catalogue.mjs). The previous family illustration (/art/cta/family-connection-*.webp)
+ * is not used while its rights evidence is pending.
+ */
 export const finalCtaArt = {
-  /** Native source ~1024×448; desktop uses the upscaled webp for large viewports. */
   desktop: {
-    src: "/art/cta/family-connection-desktop.webp",
-    width: 2400,
-    height: 1050,
+    src: "/art/catalogue/christmas-tree-16x10-1280.webp",
+    width: 1280,
+    height: 800,
   },
   mobile: {
-    src: "/art/cta/family-connection-mobile.webp",
-    width: 1400,
-    height: 612,
+    src: "/art/catalogue/christmas-tree-16x10-1280.webp",
+    width: 1280,
+    height: 800,
   },
-  alt: "Grandchildren creating a digital greeting on a tablet, and grandparents joyfully receiving it on theirs",
+  alt: "The Magical Christmas Tree card from mawica.",
 } as const;

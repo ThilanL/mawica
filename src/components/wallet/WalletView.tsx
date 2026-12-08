@@ -123,15 +123,24 @@ export function WalletView({ purchaseEnabled = false, plusAvailable = false }: {
         </ul>
       </section>
 
-      <section aria-labelledby="w-plus" className="relative overflow-hidden rounded-[1.75rem] bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] p-6 ring-1 ring-midnight/5 sm:p-8">
-        <p className="text-sm font-semibold uppercase tracking-[0.18em]" style={{ color: "#a63d78" }}>{plusAvailable ? "Available now" : "Coming soon"}</p>
-        <h2 id="w-plus" className="mt-2 font-display text-3xl">Mawica Plus</h2>
-        <p className="mt-3 max-w-md text-ink-soft">More cards each month, premium cards included, and scheduling up to 12 months ahead. {plusAvailable ? "Choose monthly or annual on your membership page." : <>We&rsquo;ll let you know here when it&rsquo;s ready.</>}</p>
-        {plusAvailable
-          ? <Link href="/account/membership" className="mt-5 inline-flex rounded-full bg-midnight px-6 py-3 text-sm font-semibold text-ivory hover:bg-midnight/90">See Mawica Plus</Link>
-          : <button type="button" disabled aria-disabled="true" className="mt-5 cursor-not-allowed rounded-full border border-midnight/20 bg-white/60 px-6 py-3 text-sm font-semibold text-midnight/60">Not available yet</button>}
-      </section>
+      <PlusOffer plusAvailable={plusAvailable} />
     </div>
+  );
+}
+
+/**
+ * The Mawica Plus offer. Shown only when Plus can actually be bought (server subscription gates for this user). Free-only launch:
+ * no teaser for a paid plan.
+ */
+export function PlusOffer({ plusAvailable }: { plusAvailable: boolean }) {
+  if (!plusAvailable) return null;
+  return (
+    <section aria-labelledby="w-plus" className="relative overflow-hidden rounded-[1.75rem] bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] p-6 ring-1 ring-midnight/5 sm:p-8">
+      <p className="text-sm font-semibold uppercase tracking-[0.18em]" style={{ color: "#a63d78" }}>Available now</p>
+      <h2 id="w-plus" className="mt-2 font-display text-3xl">Mawica Plus</h2>
+      <p className="mt-3 max-w-md text-ink-soft">More cards each month, premium cards included, and scheduling up to 12 months ahead. Choose monthly or annual on your membership page.</p>
+      <Link href="/account/membership" className="mt-5 inline-flex rounded-full bg-midnight px-6 py-3 text-sm font-semibold text-ivory hover:bg-midnight/90">See Mawica Plus</Link>
+    </section>
   );
 }
 

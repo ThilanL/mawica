@@ -14,7 +14,9 @@ export const FINANCIAL_PURGE_ENABLED = false as const;
 
 export type RetentionCategory =
   | "FINANCIAL_TRANSACTION" | "FINANCIAL_LEDGER" | "FINANCIAL_AUDIT" | "SUBSCRIPTION_HISTORY"
-  | "APPLICATION_LOG" | "NOTIFICATION" | "EXPIRED_SESSION" | "RESOLUTION_CONTACT" | "BACKUP" | "PROFILE_AND_RECIPIENTS";
+  | "APPLICATION_LOG" | "NOTIFICATION" | "EXPIRED_SESSION" | "RESOLUTION_CONTACT" | "BACKUP" | "PROFILE_AND_RECIPIENTS"
+  // B12 operator retention (scripts/ops.mts retention): operational rows with no financial meaning.
+  | "EXPIRED_VERIFICATION" | "UNCLAIMED_MEDIA" | "RETIRED_CARD_MEDIA" | "CONTENT_REPORT" | "RATE_LIMIT";
 
 type Period = { years: number } | { days: number } | "IMMEDIATE" | "ON_DELETION" | "UNTIL_RESOLVED";
 export type RetentionRule = { period: Period; anchor: string; financial: boolean; records: string; executable: "NEVER_AUTOMATIC" | "CLEANUP_SERVICE" | "INFRASTRUCTURE" | "DELETION_WORKFLOW" };
@@ -26,7 +28,12 @@ export const RETENTION_POLICY: Readonly<Record<RetentionCategory, RetentionRule>
   SUBSCRIPTION_HISTORY: { period: { years: 7 }, anchor: "subscription end date (or last change)", financial: true, records: "BillingSubscription, BillingCustomer, StripeEvent", executable: "NEVER_AUTOMATIC" },
   APPLICATION_LOG: { period: { days: 90 }, anchor: "log entry date", financial: false, records: "AuditLog (non-account actions), application logs", executable: "CLEANUP_SERVICE" },
   NOTIFICATION: { period: { days: 90 }, anchor: "notification date", financial: false, records: "NotificationIntent (in-app, never sent externally)", executable: "CLEANUP_SERVICE" },
-  EXPIRED_SESSION: { period: "IMMEDIATE", anchor: "session expiry; revoked immediately on deletion", financial: false, records: "session, verification", executable: "CLEANUP_SERVICE" },
+  EXPIRED_SESSION: { period: "IMMEDIATE", anchor: "session expiry; revoked immediately on deletion", financial: false, records: "session (incl. IP address and user agent)", executable: "CLEANUP_SERVICE" },
+  EXPIRED_VERIFICATION: { period: "IMMEDIATE", anchor: "one-time code expiry", financial: false, records: "verification", executable: "CLEANUP_SERVICE" },
+  UNCLAIMED_MEDIA: { period: { days: 1 }, anchor: "upload time (a photo no card claimed)", financial: false, records: "CardMedia + CardMediaBlob without a card", executable: "CLEANUP_SERVICE" },
+  RETIRED_CARD_MEDIA: { period: { days: 1 }, anchor: "card removal, or cancellation of its schedule", financial: false, records: "CardMedia + CardMediaBlob of REMOVED / CANCELLED cards", executable: "CLEANUP_SERVICE" },
+  CONTENT_REPORT: { period: { days: 90 }, anchor: "report resolution (open reports are never purged automatically)", financial: false, records: "Report (resolved)", executable: "CLEANUP_SERVICE" },
+  RATE_LIMIT: { period: { days: 1 }, anchor: "counter window expiry", financial: false, records: "RateLimit (keyed hashes)", executable: "CLEANUP_SERVICE" },
   RESOLUTION_CONTACT: { period: "UNTIL_RESOLVED", anchor: "resolution of the matter, hard deadline 2 years", financial: false, records: "FinancialResolution.contactEmail", executable: "CLEANUP_SERVICE" },
   BACKUP: { period: { days: 30 }, anchor: "backup creation (target)", financial: false, records: "database backups", executable: "INFRASTRUCTURE" },
   PROFILE_AND_RECIPIENTS: { period: "ON_DELETION", anchor: "completed account deletion", financial: false, records: "user, profile, settings, recipients, personal media, card text", executable: "DELETION_WORKFLOW" },

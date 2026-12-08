@@ -30,7 +30,7 @@ async function call(path, { method = "GET", body, cookie, ip, origin = ORIGIN, h
 }
 async function login(email) {
   const ip = newIp();
-  await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email, type: "sign-in" }, ip });
+  await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email, type: "sign-in", eligibilityConfirmed: true }, ip });
   const r = await call("/api/auth/sign-in/email-otp", { method: "POST", body: { email, otp: lastOtp(email) }, ip });
   if (r.status !== 200) throw new Error(`login failed for test user (${r.status})`);
   return cookieOf(r.setCookie);

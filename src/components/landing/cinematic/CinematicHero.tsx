@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   celebrations,
   HERO_CROSSFADE_MS,
+  HERO_VIDEO_ENABLED,
   nextCelebrationIndex,
   type Celebration,
   type CelebrationId,
@@ -23,8 +24,11 @@ type Slot = {
 
 const initialSlots = (): [Slot, Slot] => [
   { celebration: celebrations[0], opacity: 1, active: true, load: true },
-  { celebration: celebrations[1], opacity: 0, active: false, load: false },
+  { celebration: celebrations[1] ?? celebrations[0], opacity: 0, active: false, load: false },
 ];
+
+/** One scene (public launch): no rotation timer, no preloading of another video and no selector. */
+const rotates = celebrations.length > 1;
 
 export function CinematicHero() {
   const root = useRef<HTMLElement>(null);
@@ -134,7 +138,7 @@ export function CinematicHero() {
 
   const scheduleHold = useCallback(() => {
     clearTimers();
-    if (reduced || !inView || videoFailed || transitioning.current) return;
+    if (!rotates || reduced || !inView || videoFailed || transitioning.current) return;
 
     const start = performance.now();
     const holdMs = celebrations[indexRef.current].durationSec * 1000;
@@ -256,7 +260,7 @@ export function CinematicHero() {
   }, [reduced]);
 
   const active = celebrations[index];
-  const showVideo = !reduced && !videoFailed && mediaEnabled;
+  const showVideo = HERO_VIDEO_ENABLED && !reduced && !videoFailed && mediaEnabled; // poster-only while video rights are pending
 
   return (
     <section
@@ -297,14 +301,16 @@ export function CinematicHero() {
               load={slots[0].load || slots[0].active}
               onError={() => setVideoFailed(true)}
             />
-            <HeroVideoLayer
-              celebration={slots[1].celebration}
-              active={slots[1].active}
-              opacity={slots[1].opacity}
-              shouldPlay={inView && slots[1].active && slots[1].opacity > 0.05}
-              load={slots[1].load || slots[1].active}
-              onError={() => setVideoFailed(true)}
-            />
+            {rotates && (
+              <HeroVideoLayer
+                celebration={slots[1].celebration}
+                active={slots[1].active}
+                opacity={slots[1].opacity}
+                shouldPlay={inView && slots[1].active && slots[1].opacity > 0.05}
+                load={slots[1].load || slots[1].active}
+                onError={() => setVideoFailed(true)}
+              />
+            )}
           </>
         ) : null}
 
@@ -332,8 +338,8 @@ export function CinematicHero() {
         <HeroCtaButton label={active.cta} />
       </div>
 
-      {/* 4. Celebration selector */}
-      <div className="relative z-[3] order-4 mt-5 px-5 pb-8 sm:px-6 md:absolute md:bottom-8 md:left-0 md:mt-0 md:w-[min(46%,36rem)] md:px-8 md:pb-0 lg:w-[min(44%,40rem)] xl:px-12">
+      {/* 4. Celebration selector (only when there is more than one scene) */}
+      {rotates && <div className="relative z-[3] order-4 mt-5 px-5 pb-8 sm:px-6 md:absolute md:bottom-8 md:left-0 md:mt-0 md:w-[min(46%,36rem)] md:px-8 md:pb-0 lg:w-[min(44%,40rem)] xl:px-12">
         <CelebrationSelector
           activeId={active.id}
           progress={progress}
@@ -341,7 +347,7 @@ export function CinematicHero() {
           reducedMotion={reduced}
           compact
         />
-      </div>
+      </div>}
     </section>
   );
 }

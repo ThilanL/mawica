@@ -667,6 +667,53 @@ Staging stays as it is (about AUD 60/month budget). Free-only production needs n
 
 **Custom domain, 7 December 2026 (private).** www.mawica.com is bound with an Azure managed certificate (DigiCert/GeoTrust, valid to 7 June 2027). The runtime URL is www (revision `ca-mawica-prd--0000001`, same image). Ingress is back to the single owner rule after the temporary DigiCert validation rules. Details and evidence: `MAWICA-CUSTOM-DOMAIN-RUNBOOK.md`. Apex forwarding and public access are still pending.
 
+**Update, 8 December 2026 (read-only verification).** PR #43 was merged as `135a551`: `prod.sh web` now waits for the newest revision to be ready and reports it. No deployment followed.
+- **Production is unchanged:**
+  - `ca-mawica-prd--0000001` holds 100% traffic: Healthy, 0 restarts.
+  - Image `48acd714f10d…`.
+  - 1 owner-only rule.
+  - The www managed certificate is Succeeded; the leaf fingerprint is now `08:A0:AA…`, same validity and issuer (see the runbook log).
+  - Site URL is www.
+  - `EMAIL_DELIVERY_ENABLED=0`; no Stripe variables.
+- **Staging is unchanged.**
+- **GitHub variables:** `PROD_IP_RESTRICTED=1` and `PROD_URL` are correct, but **`PROD_SMOKE_TEST_URL` is still the Azure host** (step 6a, owner).
+
+**PR #43 regression review:** no regression found.
+- **Ingress-only and repeat runs:** no new revision is created, so `latestRevisionName` equals `latestReadyRevisionName` on the first poll and the wait exits at once. Repeat runs behave the same way.
+- **Traffic allocation:** the app is in single-revision mode, and Azure moves 100% of traffic to the latest ready revision (verified: `latestRevision: true, weight 100`). The script doesn't assert traffic weights. That is acceptable while single-revision mode is fixed in `app.json`.
+- **Timeout:** 30 polls × 10 s, about 5 minutes plus the time of the `az` calls, then STOP with a non-zero exit.
+- **Two minor, non-blocking notes:**
+  - A failed `az show` inside the poll exits through `set -euo pipefail` without the friendly STOP text. The exit is still non-zero.
+  - A revision that fails to provision waits the full 5 minutes instead of stopping early.
+
+  Both are candidates for a later improvement, not a fix now.
+
+**Apex forwarding (D3)** is prepared in runbook §8: GoDaddy steps, requirement check, acceptance tests A1–A11 and exact rollback. Nothing is applied; it waits for the owner's GO.
+
+**Final domain verification, 8 December 2026: domain configuration NOT complete.**
+- `PROD_SMOKE_TEST_URL` is now exactly `https://www.mawica.com`.
+- www passes everything: certificate, health, owner-only access, URLs.
+- Production, staging, payments (disabled) and card-delivery email (`EMAIL_DELIVERY_ENABLED=0`) are unchanged, and all unrelated DNS records are unchanged.
+- **However, `mawica.com` still serves GoDaddy's parking page (200), with no 301 to www**, from all resolvers and both GoDaddy edge IPs. So A2–A6 and A8 fail.
+- Next: the owner confirms the forward is saved in GoDaddy and re-tests with `curl -sI http://mawica.com/`. Claude then re-runs A1–A11.
+
+The support-mailbox phase (B4, `hello@mawica.com`) starts once D3 passes.
+
+**Re-test after the GoDaddy correction (7 Dec 20:42 UTC): domain configuration still NOT complete.** GoDaddy now serves the apex from its forwarding IPs (`15.197.225.128`, `3.33.251.168`).
+- **Passes:**
+  - `http://` and `https://mawica.com/` → **301 `https://www.mawica.com/`**, with valid certificates on both domains.
+  - No loop and no masking.
+  - All unrelated DNS records unchanged.
+  - Production unchanged and owner-only (1 rule): Healthy, payments off, card email off.
+  - Staging unchanged.
+- **Fails:** **any path → 404 at GoDaddy, and the query is dropped** (A4/A5). This is not DNS propagation; it is most likely GoDaddy's root-only forwarding. See the options in runbook §8.7. P1 is recommended: accept root-only, because the app never generates apex links.
+- **New issue:** the owner's public IP has changed and no longer matches the `owner` rule, so www returns 403 to the owner. The fix is the approved-pattern `prod.sh web` with the new `OWNER_CIDR` (runbook §8.7), which needs owner approval.
+
+**Owner decision, 7 Dec 20:48 UTC: P1 accepted. Domain configuration (B2) COMPLETE.**
+- www.mawica.com has an Azure managed certificate and the www runtime URL.
+- The apex gives a 301 to `https://www.mawica.com/` over http and https. Deep apex paths returning 404 is a documented, accepted deviation.
+- Next: the owner IP rule update (needs approval), then B4 `hello@mawica.com` per `MAWICA-SUPPORT-MAILBOX-PLAN.md`.
+
 **Owner acceptance 15/15 PASS (7 December 2026).** The plan to close B2, B3, B4 and B7 and go public is in `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md`.
 
 **Update, 7 December 2026:** B0, B1, B5, B6, B8 and B9 are done. The app is deployed privately and **GO for owner acceptance testing** (see the milestone above). Public launch is still **NO-GO** until B2 (domain), B3/B4 (legal, contact mailbox) and B7 (artwork decision) are closed and acceptance passes.
@@ -695,3 +742,7 @@ Earlier status: **NO-GO now.** B0–B4 and B7–B9 are open: the subscription is
 | Owner items: legal text, mailbox, artwork decision, Resend key | Owner-dependent |
 | Soak and real-device checks | 1–2 days |
 | **Total** | **≈ 3–4 working days** after the subscription and approvals. A launch before Christmas is realistic if approvals and legal content arrive by about **12 December 2026**. |
+
+**Update, 8 December 2026.** The public-launch documents now supersede this report for launch decisions. See `MAWICA-FINAL-OWNER-APPROVAL-CHECKLIST.md`.
+- The owner IP rule was updated by the owner (7 Dec 22:27 UTC); production is otherwise unchanged.
+- The B4 mailbox is live (Zoho Mail Lite); header tests are pending.

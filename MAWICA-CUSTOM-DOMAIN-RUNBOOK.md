@@ -16,7 +16,11 @@ Companions: `MAWICA-FINAL-PUBLIC-LAUNCH-READINESS-REPORT.md` (whole launch plan)
 | ~12:30 | **Step 5 done (owner):** `hostname add` + `hostname bind --validation-method CNAME`. Managed certificate **`mc-cae-mawica-prd-www-mawica-com-4297`** issued. | At 12:35, read-only: <br>• Certificate `Succeeded`, subject `www.mawica.com`, validation CNAME. <br>• Binding `www.mawica.com` → `SniEnabled` with that certificate. <br>• TLS: leaf `CN=www.mawica.com`, SAN `DNS:www.mawica.com`, issuer **GeoTrust TLS RSA CA G1** (DigiCert) → **DigiCert Global Root G2**, valid **7 Dec 2026 → 7 Jun 2027**, `Verify return code: 0 (ok)`, SHA-256 `B3:DA:82:34:…:9A:4C:34`. <br>• `https://www.mawica.com/api/health` → **200** `{"status":"ok"}` over HTTP/2 with normal certificate verification. `http://www.mawica.com/about` → **301** `https://www.mawica.com/about`. HSTS, CSP and `X-Frame-Options` are present. <br>• Still 17 rules (owner = current IP; `certval-01…16` = the approved list). Image `48acd714f10d…`, `ulfh7cy` Healthy at 100%, same replica, 0 restarts. <br>• `EMAIL_DELIVERY_ENABLED=0`, no Stripe variables, billing → 404. No web test or metric alert. <br>• DNS on `ns07`/`ns08` matches the expected state. Staging app unchanged (`--0000020`). The only staging activity-log writes today (00:38–00:48) are Azure's own load-balancer maintenance in the platform-managed `ME_cae-mawica-stg…` group. |
 | 12:40 | Step 6 prepared: ARM validation **passed**. What-If (`SITE_URL=https://www.mawica.com`, `OWNER_CIDR` = current IP, no `CERT_VALIDATION`): no create or delete. **Custom domain and certificate carried forward unchanged**: no delta on `customDomains`; after-state = `www.mawica.com` / `SniEnabled` / `mc-…-4297`. The managed certificate (an environment child, not in the template) is `Ignore`, so it is never removed. Real changes only: <br>• `certval-01…16` **deleted** (after-state rules = `owner` only); <br>• `NEXT_PUBLIC_SITE_URL` and `BETTER_AUTH_URL` → `https://www.mawica.com`; <br>• everything else is the known What-If artefacts. Image `48acd714f10d…` unchanged; `EMAIL_PROVIDER=resend`, `EMAIL_FROM_AUTH=no-reply@mail.mawica.com`, `EMAIL_DELIVERY_ENABLED=0`, `MAWICA_DEPLOY_ENV=production`. No web test (the rule list is not empty). | — |
 | 12:41 | **Step 6 done (owner):** `SITE_URL=https://www.mawica.com OWNER_CIDR=… prod.sh web ce9f4ca7c0bd` from `e2e8769` (infra = main). Deployment `mawica-production-app` Succeeded at 12:41:21. | At 12:43, read-only: <br>• **New revision `ca-mawica-prd--0000001`** created at 12:41:07: Active, Healthy, Running, **100% traffic**, 1 replica (started 12:41:08, 0 restarts). `ulfh7cy` is inactive, 0 replicas, and still holds the old Azure-host env (the rollback reference). <br>• **Why `prod.sh` printed `ulfh7cy`:** it prints `latestReadyRevisionName` as soon as ARM returns (12:41:21), but the new container only started at 12:41:26, so the previous ready revision was printed. Not a failure (follow-up: print `latestRevisionName` and wait for it to be ready). <br>• The sequential name `--0000001` (versus the earlier random suffix) is Azure's own naming. The template sets no `revisionSuffix`. <br>• `NEXT_PUBLIC_SITE_URL` = `BETTER_AUTH_URL` = `https://www.mawica.com`. <br>• **1 rule** (`owner` = current IP), **0 `certval-*`**. `www.mawica.com` is `SniEnabled` with `mc-…-4297` (Succeeded). `external`, `allowInsecure: false`. Image `48acd714f10d…` unchanged. <br>• `https://www.mawica.com/api/health` → 200 (TLS verify 0/ok); `http://` → 301 https. Canonical, `og:url`, sitemap (5 URLs) and robots `Sitemap:` all www. <br>• Auth: a POST with a www Origin and a cookie → 200. With the Azure-host Origin and a cookie → **403 INVALID_ORIGIN**, as designed. `/api/auth/ok` 200. <br>• Email: `EMAIL_PROVIDER=resend`, `MAWICA_DISABLE_EXTERNAL_EMAIL=0`, `EMAIL_FROM_AUTH=no-reply@mail.mawica.com`, `RESEND_API_KEY` from Key Vault. **`EMAIL_DELIVERY_ENABLED=0`**. No Stripe variables. Checkout, subscription and portal → 404; webhook → 503 (not configured). <br>• Monitoring: only the restart and server-error alerts (enabled); no web test or metric alert. <br>• Logs: Next.js 16.4.5 ready at 12:41:26. The only error lines are Claude's own 12:43 probes (Invalid origin ×2, webhook refused ×1). The `ScaledObjectCheckFailed`/`ScaledObjectDeleted` warnings are the normal revision hand-over. <br>• Staging `--0000020` Running, with no staging writes since 01:00. DNS on `ns07`/`ns08` unchanged. CLI default is still staging. <br>• Share URL and QR: `src/lib/env.ts` parses `process.env` at runtime, and `api/cards` (`url`), `c/[slug]/qr.png` and the scheduling `link` use it, so they are www now. The build-time `NEXT_PUBLIC_SITE_URL` (`src/lib/site.ts`, SEO only) was built as www. No client component reads it. Both sources agree. |
-| next | Step 6a: GitHub `PROD_SMOKE_TEST_URL` → www (owner). Then the private custom-domain acceptance (§6). Apex forwarding (D3) waits for separate approval. | — |
+| 8 Dec | PR #43 merged to main as `135a551` (PR CI #82 and main CI #83 green). `prod.sh web` now waits for the newest revision to be ready and prints that revision. Local checkout fast-forwarded to `135a551`, which has the same tree as the PR head `9550b9e`. The 10 untracked files are preserved. | **No deployment followed.** GitHub has only CI runs (push/pull_request) and no `deploy-production` run. The last production deployment is still `mawica-production-app` at 7 Dec 12:41:21, with no production write operations since 12:45 on 7 Dec. Staging has no writes since 01:00 on 7 Dec (`--0000020` Running). <br>• Production is Succeeded/Running. `latestRevision` = `latestReadyRevision` = **`ca-mawica-prd--0000001`**: Healthy, 1 replica, 0 restarts. Traffic is `latestRevision: true, weight 100`. <br>• Image `48acd714f10d…` unchanged. **1 rule** (`owner` = current IP). `www.mawica.com` is `SniEnabled` with `mc-…-4297`, which is still Succeeded (subject `www.mawica.com`, validation CNAME, no error). <br>• `NEXT_PUBLIC_SITE_URL` = `BETTER_AUTH_URL` = www. `EMAIL_DELIVERY_ENABLED=0`. No Stripe variables. `/api/health` 200. <br>• **TLS:** six handshakes all return serial `0FA8A436…1669`, GeoTrust TLS RSA CA G1, valid 7 Dec 2026 → 7 Jun 2027, SHA-256 `08:A0:AA:52:C0:13…`. This differs from the `B3:DA:82:34…` recorded at 12:35 on 7 Dec. The validity window and issuer are the same and Azure's certificate resource did not change, so the managed-certificate service most likely re-issued the leaf once during or after binding. It is served consistently now. Treat `08:A0…` as the current fingerprint. <br>• GitHub variables: `PROD_IP_RESTRICTED=1` ✅, `PROD_URL=https://www.mawica.com` ✅. **`PROD_SMOKE_TEST_URL` is still the Azure host** ❌, so step 6a is outstanding. |
+| 8 Dec (13:20 UTC 7 Dec) | **Step 6a done (owner):** `PROD_SMOKE_TEST_URL`. The owner reports that `mawica.com` works in their browser. | **Final domain verification: D3 NOT confirmed.** <br>• GitHub: `PROD_SMOKE_TEST_URL=https://www.mawica.com` ✅ (exact), `PROD_IP_RESTRICTED=1` ✅, `PROD_URL=https://www.mawica.com` ✅. Only CI runs; no deploy. <br>• **Apex:** `ns07`/`ns08`, 8.8.8.8 and 1.1.1.1 all return A `3.33.130.190`, `15.197.148.33`. Both edge IPs, over http and https, still answer **200 with GoDaddy's parking lander** (`window.location.href="/lander?…"`, `ap:"parking"`). There is **no 301 and no Location header**. A2–A6 and A8 **fail**; A7 (no masking frame) passes. The apex certificate is valid (GoDaddy DV, `CN=mawica.com`, to 18 May 2027, verify 0). <br>• A9 ✅: www, `asuid.www`, `staging`, `send.mail`, DKIM hash `c3dfd8af9eb5`, `_dmarc`, `_domainconnect` and NS are unchanged, with no apex AAAA/MX/TXT/CAA. SOA `2026120702`. <br>• A10 ✅: `--0000001` Healthy, 100%, 1 replica (12:41:08, 0 restarts). 1 rule `owner` = current IP. www `SniEnabled` with `mc-…-4297` (Succeeded). Image `48acd714f10d…`. Site URLs www. `EMAIL_DELIVERY_ENABLED=0`. No Stripe variables. Checkout/portal/subscription → 404. No production writes since 7 Dec 12:45 (last deployment 12:41:21). Alerts: restarts and server-errors (enabled), plus App Insights' default Failure Anomalies detector. No web test or metric alert. <br>• A11 ✅: www `/api/health` 200 (verify 0). Certificate serial `0FA8A436…`, SHA-256 `08:A0:AA:52…`, to 7 Jun 2027. <br>• Staging `--0000020` Running, image `ea0bdad20f6f…`, no writes. CLI default still staging. |
+| 7 Dec 20:42 UTC | **D3 corrected (owner, GoDaddy):** the forward destination was `http://www.mawica.com`; it is now `https://www.mawica.com`, Permanent (301), with no subdomain forwarding. | **Apex re-test: forward live for the root only; path and query NOT preserved.** <br>• A1: GoDaddy moved the apex to its forwarding IPs: `ns07`/`ns08`, 8.8.8.8 and 1.1.1.1 all return **`15.197.225.128`, `3.33.251.168`**, replacing the parked `3.33.130.190`/`15.197.148.33`. SOA `2026120706`. <br>• ✅ A2/A3/A8: on both IPs, `http://mawica.com/` and `https://mawica.com/` → **301** `https://www.mawica.com/`. The apex certificate verifies (GoDaddy DV, `CN=mawica.com`, to 18 May 2027). <br>• ❌ A4/A5: `/about?x=1&y=two`, `/c/test-slug?utm_source=qr` and `/c/a%20b/qr.png?a=1&a=2` all → **404** from GoDaddy's forwarder (`Server: ip-10-124-…us-west-2`, body "HTTP Status: 404"), over http and https and on both IPs. `/?x=1&y=two` → 301 to `https://www.mawica.com/`, so the **query is dropped**. <br>• ✅ A6: `https://mawica.com/` → 1 hop → www. No loop. ✅ A7: no frame. <br>• **Propagation or configuration?** Not DNS propagation: all resolvers return the new IPs, and both forwarding nodes answer the root with the new https 301. A forwarder sync delay after the edit is possible but unlikely, because the root already reflects the edit. The most likely cause is GoDaddy's forwarder behaviour for this forward (root only). Re-test after 60 minutes; if it still 404s, treat it as final. <br>• ✅ A9: www, `asuid.www`, `staging`, `send.mail`, DKIM hash `c3dfd8af9eb5`, `_dmarc`, `_domainconnect` and NS are unchanged. No apex AAAA/MX/TXT/CAA. <br>• ✅ A10: `--0000001` Healthy, 100%, same replica (12:41:08, 0 restarts). 1 rule `owner`. www `SniEnabled` with `mc-…-4297` (Succeeded). Image `48acd714f10d…`. Site URLs www. `EMAIL_DELIVERY_ENABLED=0`. 0 Stripe variables. Last deployment 12:41:21; no production or staging writes. GitHub `PROD_SMOKE_TEST_URL=https://www.mawica.com`. Staging `--0000020` Running. <br>• ⚠️ A11: www certificate valid (verify 0, serial `0FA8A436…`), but `/api/health` returns **403 to this computer**. Three IP services agree that the owner's current public IPv4 is **not** the address in the `owner` rule (not even the same /16), so the owner's ISP address changed. Production is still private, but the owner is locked out until the rule is updated (a production change; needs approval). |
+| 7 Dec 20:48 UTC | **Owner accepted P1:** a root-only apex forward, as a documented deviation. **Domain configuration COMPLETE.** | Re-check: `https://mawica.com/` → 301 `https://www.mawica.com/` (verify 0). Deep paths still 404 at GoDaddy, and the query is dropped (accepted). Apex A = GoDaddy forwarding IPs. All app-generated links use www. |
+| next | (1) **Owner IP (owner, approval):** the owner rule no longer matches the owner's address. Use the What-If and then `web` in §8.7. (2) **B4 support mailbox:** `MAWICA-SUPPORT-MAILBOX-PLAN.md`. | — |
 
 ## 1. Why a validation mode is needed (verified 7 December 2026)
 
@@ -240,3 +244,113 @@ Already verified by Claude (12:43): certificate chain and expiry, HTTPS, the htt
 | Image | Not changed by this plan (`ce9f4ca7c0bd`). | — |
 
 Not touched by any step: staging, Stripe and payments, card-delivery email, database and migrations, credentials, Resend DNS records.
+
+## 8. Apex forwarding (D3): `mawica.com` → `https://www.mawica.com` (prepared 8 December 2026; NOT applied)
+
+### 8.1 Current apex state (read-only, 8 Dec 2026, `ns07` and `ns08` agree)
+
+| Name | Type | Value | Notes |
+|---|---|---|---|
+| `@` | A | `3.33.130.190`, `15.197.148.33` (TTL 600) | GoDaddy edge. Today it serves a GoDaddy parked page. |
+| `@` | AAAA, MX, TXT, CAA | none | No apex mail. A future mailbox MX and SPF go here (B4). |
+| `https://mawica.com/` | — | 200, GoDaddy parked page | GoDaddy already has a valid certificate for the apex: `CN=mawica.com`, issuer GoDaddy TLS Intermediate CA DV - R1v1, valid to **18 May 2027**. |
+| `www` | CNAME | `ca-mawica-prd.orangeforest-78f987e0…azurecontainerapps.io.` | Azure. Not a GoDaddy forward. |
+| `http://www.mawica.com/` | — | 301 → `https://www.mawica.com/` | Azure ingress (`allowInsecure: false`). |
+| `https://www.mawica.com/about?x=1` | — | 200 from the owner IP | The app has **no host-based redirect** (`src/proxy.ts`, `next.config.ts`). HSTS is `max-age=31536000` with **no `includeSubDomains`**, so it has no effect on the apex. |
+
+### 8.2 Requirement check
+
+| Requirement | How it is met | Confidence and test |
+|---|---|---|
+| Permanent 301 | Forward type **Permanent (301)**. | Certain if selected. Test A2 and A3. |
+| HTTPS on the apex | GoDaddy forwarding answers on its own edge. The apex already has a valid GoDaddy certificate (to May 2027) on the same edge IPs. | **Likely, but GoDaddy doesn't document it.** Test A3 (certificate verified, no `-k`). |
+| Path and query preserved | GoDaddy forwards the request path and query string in most cases, but doesn't document it consistently. | **Unconfirmed. Must test** (A4, A5). |
+| No forwarding loop | Only the apex is forwarded. `www` stays a CNAME to Azure (do **not** add a `www` forward). Azure only upgrades http→https on www, and the app has no host redirect. | Certain by design. Test A6: at most 2 hops, ending at www. |
+| No masking | Choose **Forward only**, not "Forward with masking" (masking serves a 200 page with an iframe). | Certain if selected. Test A7. |
+| www, staging, Resend, DMARC unchanged | Forwarding edits only the apex A records (GoDaddy may lock them while the forward exists). Every other record is left alone. | Test A9 (same values and same DKIM hash `c3dfd8af9eb5`). |
+| Future support mailbox | Forwarding doesn't block apex MX or TXT. A later mailbox (B4, e.g. Zoho) adds MX, SPF TXT and DKIM at `@` or under a selector name, next to the forward. | Certain: GoDaddy allows MX and TXT on a forwarded apex. Re-test mail when B4 is applied. |
+| Production stays private | Forwarding only sends visitors to www, which still returns 403 except from the owner IP. No Azure change. | Test A10 (Claude, read-only). |
+
+### 8.3 GoDaddy steps (OWNER, after GO)
+
+1. Sign in to GoDaddy. Go to **Domain Portfolio** → **mawica.com** → **DNS** → the **Forwarding** tab.
+2. Under **Domain**, choose **Add Forwarding**. Leave **Subdomain** forwarding empty and don't add `www`.
+3. **Destination URL:** protocol **`https://`**, then `www.mawica.com`. Leave the path empty: no trailing path, no `/index`.
+4. **Forward type:** **Permanent (301)**.
+5. **Settings:** **Forward only**. Do **not** choose "Forward with masking", and leave the title and meta fields empty.
+6. If GoDaddy offers "**Update my DNS settings to support this change**", keep it ticked. It points the apex A records at GoDaddy's forwarding IPs (probably the same `3.33.130.190` / `15.197.148.33`).
+7. **Save.** Note the time. Don't edit any other record.
+
+The change usually works within minutes. Allow up to the 600 s TTL, and up to an hour for GoDaddy to provision the forward's HTTPS.
+
+### 8.4 Acceptance tests (Claude runs read-only after the owner saves)
+
+```bash
+# A1 apex records on both authoritative servers (note the values GoDaddy set)
+for ns in ns07 ns08; do dig +short @$ns.domaincontrol.com mawica.com A; done
+# A2 http apex → exactly 301 to https www
+curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' http://mawica.com/
+# A3 https apex: certificate verifies (no -k) and 301 to https www
+curl -sS -o /dev/null -w '%{http_code} %{redirect_url} ssl_verify=%{ssl_verify_result}\n' https://mawica.com/
+# A4/A5 path and query preserved, over https and http
+curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' "https://mawica.com/about?x=1&y=two"
+curl -sS -o /dev/null -w '%{http_code} %{redirect_url}\n' "http://mawica.com/c/test-slug?utm_source=qr"
+# A6 no loop: follow at most 5 redirects; expect ≤2 hops ending on www (200 from the owner IP, 403 elsewhere)
+curl -sSL --max-redirs 5 -o /dev/null -w '%{num_redirects} %{url_effective} %{http_code}\n' "http://mawica.com/about?x=1"
+# A7 no masking: no 200 page with a frame at the apex
+curl -sS https://mawica.com/ | grep -ciE '<i?frame' || true
+```
+
+Pass criteria:
+- **A2/A3:** `301` with Location `https://www.mawica.com/`. A3 shows `ssl_verify=0`.
+- **A4/A5:** Location equals `https://www.mawica.com/about?x=1&y=two` and `https://www.mawica.com/c/test-slug?utm_source=qr`.
+- **A6:** `num_redirects` ≤ 2, and the effective URL is on www.
+- **A7:** count `0`.
+- **A8:** the status is `301`, not `302` or `307`.
+- **A9:** On `ns07` and `ns08`, `www`, `asuid.www`, `staging`, `send.mail`, the Resend DKIM hash `c3dfd8af9eb5`, `_dmarc`, `_domainconnect` and NS match §8.1 / the 8 Dec log. There are no new apex MX or TXT records.
+- **A10 (Claude, Azure read-only):** `ca-mawica-prd--0000001` at 100%, 1 rule (`owner`), image `48acd714f10d…`, www certificate unchanged, `EMAIL_DELIVERY_ENABLED=0`, no Stripe variables. No Azure write in the activity log.
+- **A11:** `https://www.mawica.com/api/health` → 200 from the owner IP, and 403 from mobile data (owner, optional).
+
+**If A3 fails** (no HTTPS on the apex), or **A4/A5 fail** (path or query dropped), the forward is still better than the parked page for `http://`. The owner decides whether to keep it while the fallback is prepared. The fallback is option (b) of the soft-launch report §4:
+- apex A → `4.195.38.209` plus `asuid` TXT;
+- an HTTP-validated managed certificate (needs the same temporary DigiCert window);
+- an apex→www 301 in `src/proxy.ts`;
+- `prod.sh`/`app.json` support for a second custom domain.
+
+That means a code PR and a deployment, each with its own approval.
+
+### 8.5 Exact rollback (OWNER, about 5 minutes plus ≤600 s propagation)
+
+1. GoDaddy → **mawica.com** → **DNS** → **Forwarding** → the `mawica.com` domain forward → **Delete** (trash icon) → confirm.
+2. **DNS Records:** check the apex A records. If GoDaddy didn't restore them, set `@` A `3.33.130.190` and `@` A `15.197.148.33`, TTL **600** (today's values; the GoDaddy parked page).
+3. Claude re-runs A1 and A9. `https://mawica.com/` returns 200 (parked page) again. Nothing in Azure, staging, Resend, Stripe or the database is involved.
+
+### 8.6 What D3 does not touch
+
+- Azure (no deployment, no ingress change; production stays owner-only).
+- The `www` CNAME and `asuid.www`.
+- `staging`.
+- `send.mail`, `resend._domainkey.mail` and `_dmarc`.
+- `_domainconnect` and NS.
+- Payments (stay disabled) and card-delivery email (`EMAIL_DELIVERY_ENABLED=0`).
+
+### 8.7 Result of 7 Dec 20:42 UTC and decisions for the owner
+
+**Root forward works; deep links do not.** `mawica.com` and `https://mawica.com` give a 301 to `https://www.mawica.com/`. Any path → 404 at GoDaddy, and the query string is dropped.
+
+**Impact.** The app never generates apex links. Share URLs, QR codes, scheduling links, emails, canonical URLs and the sitemap all use `https://www.mawica.com` (runtime URL, verified 7 Dec). Only a deep link that someone types or copies by hand onto the bare apex would fail.
+
+| Option | What | Cost and risk |
+|---|---|---|
+| **P1 (recommended now)** | Accept a root-only forward as a documented deviation. Re-test A4/A5 once after 60 minutes, in case GoDaddy's forwarder was still syncing. Also check whether GoDaddy's forwarding settings show any path option. If one exists, enable it and Claude re-tests. | No code, no Azure change. Apex deep links stay 404. |
+| P2 | Fallback (b): apex A → `4.195.38.209`, `asuid` TXT at `@`, an apex managed certificate (needs the temporary DigiCert window again), an apex→www 301 that keeps path and query in `src/proxy.ts`, and `app.json`/`prod.sh` support for a second custom domain. | A code PR, CI, a deployment and DNS changes, each with its own approval. About 1 day. |
+| P3 | Put the apex behind a redirect service that keeps the path (e.g. Cloudflare DNS with a redirect rule, or Azure Front Door). | Moves the nameservers or adds a paid resource. Not recommended for a free-only soft launch. |
+
+**Owner IP rule update (production change; owner runs it, after approval).** This keeps the image, SITE_URL and the www binding (carried forward), replacing only the `owner` address:
+
+```bash
+PROD_SUBSCRIPTION=1b2de81e-beec-4c37-8d3e-8accaa5def36 SITE_URL=https://www.mawica.com OWNER_CIDR="$(curl -s https://api.ipify.org)/32" infra/production/prod.sh app-what-if ce9f4ca7c0bd
+APPROVED=yes PROD_SUBSCRIPTION=1b2de81e-beec-4c37-8d3e-8accaa5def36 SITE_URL=https://www.mawica.com OWNER_CIDR="$(curl -s https://api.ipify.org)/32" infra/production/prod.sh web ce9f4ca7c0bd
+```
+
+The expected What-If is the `owner` rule's address change only. A new revision is possible because the template is re-applied, and `prod.sh` now waits for it (PR #43). Then Claude checks, read-only, for 1 rule = the current IP and `/api/health` 200.

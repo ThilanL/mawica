@@ -1,30 +1,25 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { WorldClocks } from "@/components/about/WorldClocks";
-import { WorldMap } from "@/components/about/WorldMap";
 import { company } from "@/content/company";
-import { launchMarkets } from "@/content/site";
 import "@/components/about/about.css";
 
 export const metadata: Metadata = {
   title: "About | mawica.",
   description:
-    "mawica.com is an Australian-made, Australian-owned company launching premium digital greeting cards in Australia, the United Kingdom, the United States, Sweden, Finland, the UAE and Sri Lanka.",
+    "mawica. makes free digital greeting cards you personalise in moments and share with a link, WhatsApp or a QR code. Based in Victoria, Australia.",
   alternates: { canonical: "/about" },
 };
 
-const countries = "Australia, the United Kingdom, the United States, Sweden, Finland, the United Arab Emirates and Sri Lanka";
-
 const pillars = [
   {
-    title: "Designed in Australia",
-    body: "Every card, animation and detail is made by our team in Australia, with the care of a handwritten note.",
+    title: "Based in Australia",
+    body: "mawica. is run from Victoria, Australia, and every card is put together with the care of a handwritten note.",
     icon: <path d="M12 3l2.6 6.2 6.4.5-4.9 4.2 1.5 6.4L12 17l-5.6 3.3 1.5-6.4L3 9.7l6.4-.5z" />,
   },
   {
-    title: "Ready for every market",
-    body: "Cards open instantly in any modern browser, on any phone, and scheduled cards handle time zones and daylight saving for you.",
+    title: "Opens anywhere",
+    body: "Cards open instantly in any modern browser, on any phone.",
     icon: (
       <>
         <circle cx="12" cy="12" r="9" />
@@ -66,13 +61,13 @@ export default function AboutPage() {
         <div className="mx-auto max-w-4xl px-5 py-20 text-center sm:px-8 lg:py-28">
           <p className="text-sm font-semibold uppercase tracking-[0.22em]" style={{ color: "#a63d78" }}>About mawica.</p>
           <h1 id="about-title" className="mt-5 font-display text-5xl leading-[1.05] tracking-tight text-balance sm:text-6xl lg:text-7xl">
-            Australian made. <span className="ab-gradient-text">Made for the world.</span>
+            Based in Australia. <span className="ab-gradient-text">Made to be shared.</span>
           </h1>
           <p className="mx-auto mt-7 max-w-2xl text-lg leading-relaxed text-ink-soft text-pretty sm:text-xl">
-            mawica.com is an Australian-made, Australian-owned company. We&rsquo;re launching in seven countries at the same time, so a card can travel from Sydney to Stockholm as easily as across the street.
+            mawica. is based in Victoria, Australia. Cards open in any modern browser, wherever your people are, so a card can travel across the world as easily as across the street.
           </p>
           <ul className="mt-9 flex flex-wrap justify-center gap-2.5 text-sm font-medium text-midnight">
-            {["Australian made & owned", "Launching in 7 countries", "One simultaneous launch"].map((t) => (
+            {["Based in Victoria, Australia", "Free to create", "No app needed"].map((t) => (
               <li key={t} className="ab-card inline-flex items-center gap-2 rounded-full px-4 py-2">
                 <span aria-hidden className="size-1.5 rounded-full" style={{ background: "#a63d78" }} />
                 {t}
@@ -87,22 +82,14 @@ export default function AboutPage() {
         <div className="mx-auto max-w-7xl px-5 py-20 sm:px-8 lg:py-28">
           <div className="grid items-end gap-6 lg:grid-cols-[1.2fr_1fr] lg:gap-16">
             <div>
-              <p className="text-xs font-semibold uppercase tracking-[0.24em]" style={{ color: "#a63d78" }}>Available worldwide</p>
+              <p className="text-xs font-semibold uppercase tracking-[0.24em]" style={{ color: "#a63d78" }}>Share it anywhere</p>
               <h2 id="world-title" className="mt-4 font-display text-4xl leading-tight tracking-tight text-balance sm:text-5xl">
-                One card. Seven countries. <span className="ab-gradient-text">Every time zone.</span>
+                One card. <span className="ab-gradient-text">Wherever they are.</span>
               </h2>
             </div>
             <p className="max-w-xl text-lg leading-relaxed text-ink-soft text-pretty">
-              From day one, mawica. is available in {countries}. Every card opens instantly in the browser, wherever your people are.
+              Cards open in any modern browser, wherever your people are. Send the link by message, WhatsApp or email, or show the QR code. Cards are in English.
             </p>
-          </div>
-          <div className="ab-map-card mt-10 rounded-[2rem] p-4 sm:p-8 lg:mt-14 lg:p-12">
-            <div className="mx-auto max-w-5xl">
-              <WorldMap />
-            </div>
-          </div>
-          <div className="mt-6 lg:mt-8">
-            <WorldClocks markets={launchMarkets} />
           </div>
         </div>
       </section>
@@ -132,7 +119,7 @@ export default function AboutPage() {
             <p className="text-xs font-semibold uppercase tracking-[0.24em]" style={{ color: "#a63d78" }}>Contact</p>
             <h2 id="contact-title" className="mt-4 font-display text-4xl leading-tight tracking-tight sm:text-5xl">Say hello</h2>
             <p className="mt-5 max-w-lg text-lg leading-relaxed text-ink-soft text-pretty">
-              Questions, partnerships, press or support in any of our launch countries: write to us and a real person will reply.
+              Questions, partnerships, press or support: write to us and a real person will reply.
             </p>
             <Link
               href="/create"
@@ -153,10 +140,6 @@ export default function AboutPage() {
                   <dd className="mt-1 text-lg text-midnight">{d.href ? <a href={d.href} className="hover:underline">{d.value}</a> : d.value}</dd>
                 </div>
               ))}
-              <div>
-                <dt className="text-sm font-semibold text-ink-soft">Available in</dt>
-                <dd className="mt-1 text-lg text-midnight">7 countries</dd>
-              </div>
             </dl>
           </div>
         </div>

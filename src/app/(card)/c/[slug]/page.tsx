@@ -5,6 +5,7 @@ import { ArButton } from "@/components/cards/ArButton";
 import { isArKey } from "@/components/cards/arSupport";
 import { CardMusicPlayer } from "@/components/cards/CardMusicPlayer";
 import { CardPlayer } from "@/components/cards/CardPlayer";
+import { ModelCredits } from "@/components/cards/ModelCredits";
 import { ReportCard } from "@/components/cards/ReportCard";
 import { getPublishedCard } from "@/modules/cards/service";
 import { resolveEffectiveMusic } from "@/modules/music/catalogue";
@@ -38,9 +39,13 @@ export default async function CardPage({ params }: { params: Promise<{ slug: str
           <ArButton card={card.templateKey} wish={{ name: card.recipientName, greeting: getTemplate(card.templateKey).greeting, message: card.message, sender: card.senderName }} slug={card.slug} />
         </div>
       )}
-      <div className="pointer-events-none absolute inset-x-0 bottom-2 z-20 flex items-center justify-center gap-4 pb-[env(safe-area-inset-bottom)]">
-        <Link href="/create" className="pointer-events-auto text-sm text-ivory/70 underline underline-offset-4 hover:text-ivory">Make your own</Link>
-        <span className="pointer-events-auto"><ReportCard slug={card.slug} /></span>
+      <div className="pointer-events-none absolute inset-x-0 bottom-2 z-20 flex flex-col items-center gap-1 px-4 pb-[env(safe-area-inset-bottom)]">
+        {/* CC BY 4.0 attribution for third-party models in this card's scene and AR files (snow globe). */}
+        <ModelCredits templateKey={card.templateKey} className="pointer-events-auto max-w-xl text-center" />
+        <div className="flex items-center justify-center gap-4">
+          <Link href="/create" className="pointer-events-auto text-sm text-ivory/70 underline underline-offset-4 hover:text-ivory">Make your own</Link>
+          <span className="pointer-events-auto"><ReportCard slug={card.slug} /></span>
+        </div>
       </div>
     </div>
   );

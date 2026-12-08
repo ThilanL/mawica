@@ -13,12 +13,25 @@
 #                                                                          NO new passwords (idempotent; Key Vault stays the source of truth)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh migrate <tag>         run `prisma migrate deploy` (migration job inside the VNet), then the
 #                                                                          role job (re-applies grants; read-only schema inventory in its log)
-#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh web <tag>             create/update the web app (owner-only ingress until LAUNCH=yes)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh web <tag>             create/update the web app (owner-only ingress until BETA=yes)
+#   BETA_ALLOWLIST_FILE=<path> infra/production/prod.sh beta-allowlist   store the approved tester emails in Key Vault (values are not printed)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh status                app revision, URL, ingress rule count, custom domain
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops-what-if <tag>     B12 operator path: ARM validation + preview with deployAdminJob=true
+#                                                                          (operator identity, caj-mawica-prd-ops, deletion-registry storage);
+#                                                                          the web app is NOT part of it (deployWebApp=false)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops-deploy <tag>      CHARGEABLE (cents): deploys that operator path (APPROVED=yes required)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops [<tag>] -- <args> starts ONE execution of the operator CLI (scripts/ops.mts) with
+#                                                                          <args> (--env production and --operator added here), waits for it and
+#                                                                          prints its log from Log Analytics. <tag>: run that jobs image instead
+#                                                                          of the deployed one. --email-prompt asks for an address at a hidden
+#                                                                          prompt and sends only its sha256 (a raw --email is refused).
+#                                                                          OPERATOR=<handle> names the operator in the audit log (default: owner).
+#   Runbook: docs/launch/operator-runbook.md
 #
 # Settings for app-what-if / web (environment variables; carried forward from the live app when unset):
 #   SITE_URL=https://www.mawica.com (only once the domain is bound)   EMAIL_FROM_AUTH=<sender@mail.mawica.com>   EMAIL_DELIVERY=0|1
-#   OWNER_CIDR=<a.b.c.d/32> (pre-launch access; never committed)   LAUNCH=yes (remove the IP restriction: public)   ALERTS=yes (prompt for
+#   OWNER_CIDR=<a.b.c.d/32> (pre-launch access; never committed)   BETA=yes (closed beta: worldwide site, not the official launch; needs the allowlist secret)
+#   LAUNCH=yes is the later official public launch and must not be used for this beta.   ALERTS=yes (prompt for
 #   the alert address and create the health/error alerts)   CUSTOM_DOMAIN / CUSTOM_DOMAIN_CERT_ID (bind www after `az containerapp hostname`).
 #   CERT_VALIDATION=yes (with OWNER_CIDR; never with LAUNCH): TEMPORARY extra Allow rules for DigiCert's published domain-validation
 #   ranges (cert-validation-cidrs.json) so the www managed certificate can be issued while the site stays private; the next run
@@ -69,8 +82,8 @@ print(json.dumps({"parameters":{"pgAdminPassword":{"value":pw},"betterAuthSecret
 secrets_json() { local v; v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG" >&2; exit 1; }
   python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$v/secrets?api-version=2023-07-01" \
     || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
-app_params() { # Sets APP_ARGS and $from. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
-  local live dom cert web mig pgi   # cidrs stays global: deploy_web checks the live rules against it
+app_params() { # Sets APP_ARGS, $from and $beta_ready. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
+  local live dom cert web mig pgi secrets ready   # cidrs stays global: deploy_web checks the live rules against it
   from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
@@ -90,10 +103,15 @@ app_params() { # Sets APP_ARGS and $from. Carries the live custom domain, sender
   # as extra Allow rules NEXT TO the owner rule. It needs an explicit OWNER_CIDR, can never be combined with LAUNCH=yes, and any later
   # run without CERT_VALIDATION=yes drops the certval-* rules again (back to owner-only). Every range is checked (public IPv4, narrow).
   [[ "${CERT_VALIDATION:-}" != yes || "${LAUNCH:-}" != yes ]] || { echo "STOP: CERT_VALIDATION=yes and LAUNCH=yes are exclusive (validation mode keeps the app private)" >&2; exit 1; }
+  # Closed beta (not the official launch). BETA=yes opens the website worldwide. Registration still requires MAWICA_BETA_ALLOWLIST.
+  [[ "${BETA:-}" != yes || "${LAUNCH:-}" != yes ]] || { echo "STOP: BETA=yes and LAUNCH=yes are exclusive. BETA is the closed beta, not the official launch." >&2; exit 1; }
+  [[ "${CERT_VALIDATION:-}" != yes || "${BETA:-}" != yes ]] || { echo "STOP: CERT_VALIDATION=yes and BETA=yes are exclusive" >&2; exit 1; }
   [[ "${CERT_VALIDATION:-}" != yes || -n "${OWNER_CIDR:-}" ]] || { echo "STOP: CERT_VALIDATION=yes needs OWNER_CIDR (the owner's current public address)" >&2; exit 1; }
   # The runtime URL may move to www only once www.mawica.com is bound with a certificate (sign-in, cookies and links would break otherwise).
   [[ "$site" != https://www.mawica.com || ( "$dom" == www.mawica.com && -n "$cert" ) ]] || { echo "STOP: SITE_URL=https://www.mawica.com needs www.mawica.com bound with its managed certificate first (az containerapp hostname bind)" >&2; exit 1; }
-  if [[ "${LAUNCH:-}" == yes ]]; then cidrs='[]'
+  if [[ "${LAUNCH:-}" == yes || "${BETA:-}" == yes ]]; then
+    [[ "${BETA:-}" != yes ]] || echo "closed beta: the website will be reachable worldwide. This is not the official launch (LAUNCH stays unset)."
+    cidrs='[]'
   elif [[ -n "${OWNER_CIDR:-}" ]]; then
     [[ "$OWNER_CIDR" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/(32|31|30|29|28)$ ]] || { echo "STOP: OWNER_CIDR must be a.b.c.d/32 (narrow)" >&2; exit 1; }
     # A real public address: valid octets, not private, loopback, link-local, reserved or 0.0.0.0 (e.g. an empty curl result).
@@ -111,13 +129,16 @@ app_params() { # Sets APP_ARGS and $from. Carries the live custom domain, sender
     cidrs="$(printf '%s' "$live" | python3 -I -c 'import json,sys; r=json.load(sys.stdin).get("r") or []; print(json.dumps([{"name":x["name"],"cidr":x["ipAddressRange"]} for x in r if not x["name"].startswith("certval-")]))')"
     [[ "$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(sum(1 for x in (json.load(sys.stdin).get("r") or []) if x["name"].startswith("certval-")))')" == 0 ]] \
       || echo "note: removing the temporary certificate-validation rules (certval-*); the app goes back to owner-only access"
-    [[ "$cidrs" != '[]' ]] || { echo "STOP: no ingress restriction would apply (set OWNER_CIDR before launch, or LAUNCH=yes to go public)" >&2; exit 1; }
+    [[ "$cidrs" != '[]' ]] || { echo "STOP: no ingress restriction would apply (set OWNER_CIDR, or BETA=yes for the closed beta)" >&2; exit 1; }
   fi
+  secrets="$(secrets_json)"
+  ready="$(printf '%s' "$secrets" | python3 -I -c 'import json,sys; print("true" if "beta-tester-allowlist" in json.load(sys.stdin) else "false")')"
+  beta_ready="$ready"
   APP_ARGS=(--template-file "$HERE/app.json" --parameters webImage="$web" migrateImage="$mig" rolesImage="$pgi"
     rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
     siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}"
-    customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$(secrets_json)" ingressAllowCidrs="$cidrs"
-    alertEmail="${ALERT_EMAIL:-}")
+    customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$secrets" ingressAllowCidrs="$cidrs"
+    betaAllowlistReady="$ready" alertEmail="${ALERT_EMAIL:-}")
 }
 # The four database secrets written by `roles` (new passwords and the connection URLs built from them).
 DB_SECRETS=(pg-app-password pg-migrate-password database-app-url database-migrate-url)
@@ -152,15 +173,17 @@ deploy_web() { local i ok=0 rules names want  # plus latest/ready/n below
     echo "revision, which runs nothing). After fixing the cause, re-running this same command is safe; no password is generated by web." >&2
     exit 1
   fi
-  # Never leave a pre-launch app public by accident.
-  rules="$(az containerapp show -g "$RG" -n "$APP" --query "length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)" -o tsv)"
-  [[ "${LAUNCH:-}" == yes || "${rules:-0}" -ge 1 ]] || { echo "STOP: the app has NO ingress restriction and LAUNCH is not yes; investigate now" >&2; exit 1; }
-  # The live rule names must be exactly what was deployed: validation rules only in validation mode, and always next to the owner rule.
-  names="$(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.ipSecurityRestrictions[].name" -o tsv | tr -d '\r' | sort | tr '\n' ' ')"
-  want="$(printf '%s' "$cidrs" | python3 -I -c 'import json,sys; print(" ".join(sorted(x["name"] for x in json.load(sys.stdin))))')"
-  [[ "${names% }" == "$want" ]] || { echo "STOP: the live ingress rules ($names) differ from those deployed ($want); investigate now" >&2; exit 1; }
-  if [[ "${CERT_VALIDATION:-}" == yes ]]; then
-    echo "certificate-validation mode: owner + $(( rules - 1 )) DigiCert validation ranges; NOT public. Bind www.mawica.com now, then re-run web without CERT_VALIDATION."
+  # Never leave a pre-launch app public by accident. BETA=yes checks the rules only after the new revision is ready.
+  if [[ "${BETA:-}" != yes ]]; then
+    rules="$(az containerapp show -g "$RG" -n "$APP" --query "length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)" -o tsv)"
+    [[ "${LAUNCH:-}" == yes || "${rules:-0}" -ge 1 ]] || { echo "STOP: the app has NO ingress restriction and LAUNCH is not yes; investigate now" >&2; exit 1; }
+    # The live rule names must be exactly what was deployed: validation rules only in validation mode, and always next to the owner rule.
+    names="$(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.ipSecurityRestrictions[].name" -o tsv | tr -d '\r' | sort | tr '\n' ' ')"
+    want="$(printf '%s' "$cidrs" | python3 -I -c 'import json,sys; print(" ".join(sorted(x["name"] for x in json.load(sys.stdin))))')"
+    [[ "${names% }" == "$want" ]] || { echo "STOP: the live ingress rules ($names) differ from those deployed ($want); investigate now" >&2; exit 1; }
+    if [[ "${CERT_VALIDATION:-}" == yes ]]; then
+      echo "certificate-validation mode: owner + $(( rules - 1 )) DigiCert validation ranges; NOT public. Bind www.mawica.com now, then re-run web without CERT_VALIDATION."
+    fi
   fi
   # ARM returns before a NEW revision (e.g. after an environment variable change) is ready; reporting latestReadyRevisionName right
   # away showed the previous revision (step 6, 7 December 2026). Wait (bounded) until the newest revision is the ready one.
@@ -175,6 +198,19 @@ deploy_web() { local i ok=0 rules names want  # plus latest/ready/n below
     echo "STOP: the newest revision ${latest:-?} is not ready after 5 minutes; the previous ready revision (${ready:-none}) may still be serving." >&2
     echo "Check: az containerapp revision list -g $RG -n $APP --all -o table (and its system logs). Nothing was rolled back." >&2
     exit 1
+  fi
+  # An empty ingressAllowCidrs omits the property, so ARM incremental mode can leave the owner rule in place. Remove it only after
+  # this revision is the one serving, and only for the closed beta.
+  if [[ "${BETA:-}" == yes ]]; then
+    echo "closed beta: revision $latest is ready; removing the remaining ingress allow rules"
+    while read -r name; do
+      [[ -n "$name" ]] || continue
+      az containerapp ingress access-restriction remove -g "$RG" -n "$APP" --rule-name "$name" -o none \
+        || { echo "STOP: could not remove ingress rule $name. The site is still restricted; nothing else was opened." >&2; exit 1; }
+    done < <(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.ipSecurityRestrictions[].name" -o tsv | tr -d '\r')
+    rules="$(az containerapp show -g "$RG" -n "$APP" --query "length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)" -o tsv)"
+    [[ "${rules:-0}" == 0 ]] || { echo "STOP: ingress rules remain after the closed-beta open ($rules)" >&2; exit 1; }
+    echo "closed beta: the website is reachable worldwide. Registration uses the approved email allowlist. This is not the official launch."
   fi
   az containerapp show -g "$RG" -n "$APP" --query "{state:properties.provisioningState, running:properties.runningStatus, revision:properties.latestRevisionName, readyRevision:properties.latestReadyRevisionName, siteUrl:properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], url:properties.configuration.ingress.fqdn, domain:properties.configuration.ingress.customDomains[0].name, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)}" -o json; }
 mirror_postgres() { local a; a="$(acr)"; az acr repository show -n "$a" --image mirror/postgres:17 -o none 2>/dev/null || az acr import -n "$a" --source docker.io/library/postgres:17 --image mirror/postgres:17 -o none; }
@@ -196,6 +232,63 @@ run_role_job() { local ex st
   ex="$(az containerapp job start -g "$RG" -n caj-mawica-prd-dbroles --query name -o tsv)"; echo "role job started: $ex"
   for _ in $(seq 1 60); do st="$(az containerapp job execution show -g "$RG" -n caj-mawica-prd-dbroles --job-execution-name "$ex" --query properties.status -o tsv || true)"; [[ "$st" == Succeeded || "$st" == Failed ]] && break; sleep 10; done
   echo "role job: ${st:-unknown} (logs: Log Analytics log-mawica-prd, ContainerAppConsoleLogs_CL, job caj-mawica-prd-dbroles)"; [[ "$st" == Succeeded ]]; }
+
+# ---------------------------------------------------------------- B12 operator path (deployAdminJob=true only in the ops-* modes)
+OPS_JOB="caj-mawica-prd-ops"
+# The operator path re-deploys app.json with the SAME release images for the role and migration jobs (they are always part of it), the
+# operator job's jobs image, and deployWebApp=false: the web app, its ingress and its alerts are not touched. No password parameter.
+ops_params() { local mig pgi jobs
+  mig="$(digest_ref mawica/migrate "$TAG")"; pgi="$(digest_ref mirror/postgres 17)"; jobs="$(digest_ref mawica/jobs "$TAG")"
+  APP_ARGS=(--template-file "$HERE/app.json" --parameters migrateImage="$mig" rolesImage="$pgi" jobsImage="$jobs"
+    rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
+    existingSecrets="$(secrets_json)" deployAdminJob=true deployWebApp=false)
+}
+# Arguments for ONE operator CLI execution: --env production and --operator are added here; --email-prompt becomes --email-sha256 of the
+# address typed at a hidden prompt (the address never reaches Azure, the shell history or the job execution record). Encoded as one
+# @b64:<base64url JSON> argument so that `az containerapp job start --args` passes values starting with "--" through intact.
+ops_args_b64() { local op="${OPERATOR:-owner}" a out=() addr
+  [[ "$op" =~ ^[A-Za-z0-9._-]{2,40}$ ]] || { echo "STOP: OPERATOR must be a short handle (letters, digits, . _ -), never an email" >&2; exit 1; }
+  for a in "$@"; do
+    case "$a" in
+      --email) echo "STOP: a raw --email is refused (it would be stored in the job execution); use --email-prompt" >&2; exit 1 ;;
+      --env|--operator) echo "STOP: $a is set by prod.sh" >&2; exit 1 ;;
+      --email-prompt)
+        [[ -t 0 ]] || { echo "STOP: run interactively (--email-prompt asks for the address)" >&2; exit 1; }
+        read -r -s -p "Customer email address (hidden): " addr; echo >&2
+        out+=(--email-sha256 "$(printf '%s' "$addr" | python3 -I -c 'import hashlib,sys,unicodedata; e=unicodedata.normalize("NFKC", sys.stdin.read()).strip().lower(); sys.exit(1) if "@" not in e else print(hashlib.sha256(e.encode()).hexdigest())')") \
+          || { unset addr; echo "STOP: not an email address" >&2; exit 1; }
+        unset addr ;;
+      *) out+=("$a") ;;
+    esac
+  done
+  printf '%s\0' --env production --operator "$op" ${out[@]+"${out[@]}"} | python3 -I -c 'import base64,json,sys; a=sys.stdin.buffer.read().split(b"\0")[:-1]; print("@b64:" + base64.urlsafe_b64encode(json.dumps([x.decode() for x in a]).encode()).decode().rstrip("="))'
+}
+# Starts one execution, waits (bounded by the job's 30-minute replica timeout) and prints its console log from Log Analytics. Exit code:
+# the CLI's own (OPS_DONE exit=N), or 1 when the execution failed or its log could not be read.
+run_ops() { local b64 img ex st ws log code
+  b64="$(ops_args_b64 "$@")" || exit 1
+  [[ "$b64" == @b64:* ]] || exit 1
+  if [[ -n "$TAG" ]]; then img="$(digest_ref mawica/jobs "$TAG")"
+  else img="$(az containerapp job show -g "$RG" -n "$OPS_JOB" --query "properties.template.containers[0].image" -o tsv)"; fi
+  [[ "$img" == *.azurecr.io/mawica/jobs@sha256:* ]] || { echo "STOP: $OPS_JOB not found or not on a mawica/jobs image (run ops-deploy first)" >&2; exit 1; }
+  az extension show -n log-analytics -o none 2>/dev/null || { echo "STOP: the Azure CLI extension log-analytics is needed to read the job log: az extension add -n log-analytics" >&2; exit 1; }
+  ex="$(az containerapp job start -g "$RG" -n "$OPS_JOB" --container-name ops --image "$img" --args "$b64" --query name -o tsv)"
+  [[ -n "$ex" ]] || { echo "STOP: the execution did not start" >&2; exit 1; }
+  echo "operator execution started: $ex"
+  for _ in $(seq 1 190); do st="$(az containerapp job execution show -g "$RG" -n "$OPS_JOB" --job-execution-name "$ex" --query properties.status -o tsv || true)"; [[ "$st" == Succeeded || "$st" == Failed ]] && break; sleep 10; done
+  echo "execution $ex: ${st:-unknown}"
+  ws="$(az monitor log-analytics workspace show -g "$RG" -n log-mawica-prd --query customerId -o tsv)"
+  [[ "$ws" =~ ^[0-9a-f-]{36}$ ]] || { echo "STOP: Log Analytics workspace log-mawica-prd not found; read the log in the portal (execution $ex)" >&2; return 1; }
+  # Console logs arrive in Log Analytics a few minutes after the execution; wait (bounded) for the CLI's final OPS_DONE line.
+  for _ in $(seq 1 40); do
+    log="$(az monitor log-analytics query -w "$ws" -t PT6H --analytics-query "ContainerAppConsoleLogs_CL | where ContainerJobName_s == '$OPS_JOB' and ContainerGroupName_s startswith '$ex' | order by TimeGenerated asc, _timestamp_d asc | project Log_s" --query "[].Log_s" -o tsv 2>/dev/null || true)"
+    [[ "$log" == *"OPS_DONE exit="* ]] && break; sleep 15
+  done
+  [[ -n "$log" ]] && printf '%s\n' "$log" || echo "(no log yet: query Log Analytics log-mawica-prd, ContainerAppConsoleLogs_CL, ContainerGroupName_s startswith '$ex')"
+  code="$(printf '%s\n' "$log" | sed -nE 's/.*OPS_DONE exit=([0-9]+).*/\1/p' | tail -1)"
+  [[ -n "$code" ]] || { [[ "$st" == Succeeded ]] && code=0 || code=1; }
+  return "$code"
+}
 
 case "$MODE" in
   preflight)
@@ -229,6 +322,27 @@ print("PostgreSQL B1ms available in australiaeast:", "yes" if ok else "NO")'
       --parameters "@"<(printf '%s' "$k" | python3 -I -c 'import json,sys; print(json.dumps({"parameters":{"resendApiKey":{"value":sys.stdin.read()}}}))') \
       --query properties.provisioningState -o tsv
     unset k ;;
+  beta-allowlist)
+    v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG (create first)" >&2; exit 1; }
+    [[ -n "${BETA_ALLOWLIST_FILE:-}" && -f "$BETA_ALLOWLIST_FILE" ]] || { echo "STOP: set BETA_ALLOWLIST_FILE to a local file of comma-separated email addresses. Do not commit that file." >&2; exit 1; }
+    tmp="$(mktemp)"
+    python3 -I - "$BETA_ALLOWLIST_FILE" "$tmp" <<'PY' || { rm -f "$tmp"; exit 1; }
+import re, sys
+src, dest = sys.argv[1], sys.argv[2]
+parts = [p.strip().lower() for p in open(src, encoding="utf-8").read().replace("\n", ",").split(",")]
+parts = [p for p in parts if p]
+ok = re.compile(r"^[a-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$")
+if not parts or any(not ok.fullmatch(p) or len(p) > 254 for p in parts):
+    print("STOP: the allowlist file is empty or contains an address that is not a plain email. Nothing was stored.", file=sys.stderr)
+    sys.exit(1)
+open(dest, "w", encoding="utf-8").write(",".join(dict.fromkeys(parts)))
+print(f"checked {len(dict.fromkeys(parts))} addresses")
+PY
+    az deployment group create -g "$RG" -n mawica-production-beta-allowlist --template-file "$HERE/beta-allowlist.json" \
+      --parameters "@"<(python3 -I -c 'import json,sys; print(json.dumps({"parameters":{"betaAllowlist":{"value":sys.stdin.read().strip()}}}))' < "$tmp") \
+      --query properties.provisioningState -o tsv || { rm -f "$tmp"; exit 1; }
+    rm -f "$tmp"
+    echo "stored beta-tester-allowlist (the addresses were not printed). The next APPROVED web deployment wires it. BETA=yes is a separate later run." ;;
   app-what-if)
     need_tag; [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params
     # Full ARM template validation first (what-if alone does not reject e.g. a dependsOn on a resource outside the template; PR #38).
@@ -273,10 +387,29 @@ print("PostgreSQL B1ms available in australiaeast:", "yes" if ok else "NO")'
   web)
     need_tag; [[ "${APPROVED:-}" == yes ]] || { echo "STOP: re-run with APPROVED=yes once the owner has approved this production deployment" >&2; exit 1; }
     [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params
+    [[ "${BETA:-}" != yes || "$beta_ready" == true ]] || { echo "STOP: BETA=yes needs the beta-tester-allowlist secret first ($0 beta-allowlist)" >&2; exit 1; }
     [[ "$from" =~ ^[a-z0-9][a-z0-9._+-]*@mail\.mawica\.com$ ]] || { echo "STOP: set EMAIL_FROM_AUTH to a sender on the verified Resend domain (e.g. no-reply@mail.mawica.com)" >&2; exit 1; }
     deploy_web
     unset ALERT_EMAIL ;;
+  ops-what-if)
+    need_tag; ops_params
+    az deployment group validate -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" -o none || { echo "STOP: ARM template validation failed" >&2; exit 1; }
+    echo "ARM template validation: passed (deployAdminJob=true, deployWebApp=false)"
+    az deployment group what-if -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" --no-pretty-print -o json | python3 -I "$STG/whatif-summary.py" ;;
+  ops-deploy)
+    need_tag; [[ "${APPROVED:-}" == yes ]] || { echo "STOP: re-run with APPROVED=yes once the owner has approved the operator path (ops-what-if reviewed)" >&2; exit 1; }
+    ops_params
+    rc=0; DEPLOY_ERR="$(az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" -o none 2>&1 >/dev/null)" || rc=$?
+    [[ "$rc" == 0 ]] || { echo "STOP: the operator-path deployment failed. Azure said:" >&2; printf '%s\n' "$DEPLOY_ERR" | tail -c 2000 >&2
+      echo "Resources that succeeded are kept; after fixing the cause, re-running this command is safe (no secret is generated)." >&2; exit 1; }
+    echo "operator path deployed: job $OPS_JOB (first check: $0 ops -- help)" ;;
+  ops)
+    set -- "${@:2}"                                                  # drop the mode
+    if [[ "${1:-}" != "--" ]]; then set -- "${@:2}"; else TAG=""; fi # optional image tag
+    [[ "${1:-}" == "--" && $# -gt 1 ]] || { echo "usage: $0 ops [<tag>] -- <operator CLI arguments> (see docs/launch/operator-runbook.md)" >&2; exit 2; }
+    set -- "${@:2}"
+    rc=0; run_ops "$@" || rc=$?; exit "$rc" ;;
   status)
     az containerapp show -g "$RG" -n "$APP" --query "{revision:properties.latestRevisionName, url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`), domain:properties.configuration.ingress.customDomains[0].name}" -o table ;;
-  *) echo "usage: $0 preflight|what-if|create|email-secret|app-what-if|roles|roles-resume|migrate|web|status [tag]" >&2; exit 2 ;;
+  *) echo "usage: $0 preflight|what-if|create|email-secret|beta-allowlist|app-what-if|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy [tag] | ops [tag] -- <args>" >&2; exit 2 ;;
 esac

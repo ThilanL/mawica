@@ -1,4 +1,5 @@
 import "server-only";
+import { assertNotSuspended } from "@/modules/account/suspension";
 import { attachMedia } from "@/modules/media/service";
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
@@ -141,6 +142,7 @@ export async function createSchedule(
           if (existing.requestHash !== hash) throw new IdempotencyKeyReuseError();
           return { schedule: toDto(existing), replay: true };
         }
+        await assertNotSuspended(tx, user.id); // B12: a suspended account never schedules (operator moderation)
         // Phase 3E: a card scheduled while deliveries are paused is created paused. The subscription row is read FOR SHARE BEFORE the
         // allocator locks the wallet row (lock order everywhere: subscription → wallet → grants / schedules).
         const walletRef = await ensureWallet(tx, user, now);

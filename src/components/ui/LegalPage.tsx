@@ -4,9 +4,8 @@ import type { ReactNode } from "react";
 export function LegalDraftBanner() {
   return (
     <div role="note" className="mb-10 rounded-2xl border border-gold/60 bg-[#fff3d9] px-5 py-4 text-sm text-midnight">
-      <strong>Draft for owner and legal review. Not yet approved for publication.</strong> Items in{" "}
-      <mark className="bg-gold/50 px-1">[square brackets]</mark> must be supplied or confirmed before launch. This text describes how the
-      product works today; it is not legal advice.
+      <strong>Draft for owner and legal review. Not yet approved for publication.</strong> Some details are still being confirmed by the
+      owner. This text describes how the product works today; it is not legal advice.
     </div>
   );
 }

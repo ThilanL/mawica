@@ -85,7 +85,8 @@ jobs:
           site="${{ vars.PROD_URL }}"; [ "$site" = "https://www.mawica.com" ] || { echo "PROD_URL must be the permanent origin https://www.mawica.com"; exit 1; }
           docker build --target runner --build-arg NEXT_PUBLIC_SITE_URL="$site" -t "$ACR_LOGIN/mawica/web:$tag" .
           docker build --target migrate -t "$ACR_LOGIN/mawica/migrate:$tag" .
-          for img in web migrate; do
+          docker build --target jobs -t "$ACR_LOGIN/mawica/jobs:$tag" .
+          for img in web migrate jobs; do
             docker push "$ACR_LOGIN/mawica/$img:$tag"
             ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$ACR_LOGIN/mawica/$img:$tag")"
             case "$ref" in "$ACR_LOGIN/mawica/$img@sha256:"*) ;; *) echo "no digest for $img"; exit 1 ;; esac

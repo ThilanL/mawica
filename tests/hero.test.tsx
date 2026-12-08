@@ -4,19 +4,20 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Hero } from "@/components/landing/Hero";
 import { SiteHeader } from "@/components/layout/SiteHeader";
-import { celebrations } from "@/content/celebrations";
+import { allCelebrations, celebrations, HERO_VIDEO_ENABLED } from "@/content/celebrations";
 import { heroArtwork, heroCopy, heroPlates } from "@/content/hero";
 
 const root = process.cwd();
 const read = (p: string) => readFileSync(path.join(root, p), "utf8");
 
 describe("cinematic celebration hero assets", () => {
-  it("ships christmas, birthday, and wedding videos with posters", () => {
-    for (const c of celebrations) {
+  it("keeps christmas, birthday, and wedding videos with posters (birthday and wedding hidden for launch)", () => {
+    for (const c of allCelebrations) {
       expect(existsSync(path.join(root, `public${c.video}`))).toBe(true);
       expect(existsSync(path.join(root, `public${c.poster}`))).toBe(true);
     }
-    expect(celebrations.map((c) => c.id)).toEqual(["christmas", "birthday", "wedding"]);
+    expect(allCelebrations.map((c) => c.id)).toEqual(["christmas", "birthday", "wedding"]);
+    expect(celebrations.map((c) => c.id)).toEqual(["christmas"]);
   });
 
   it("keeps layered Christmas fallbacks and catalogue globe separate", () => {
@@ -45,10 +46,12 @@ describe("hero copy and chrome", () => {
     expect(html).not.toContain("Beautiful 3D cards");
     expect(html).not.toContain("Share instantly");
     expect(html).toContain("Christmas");
-    expect(html).toContain("Birthday");
-    expect(html).toContain("Wedding");
-    expect(html).toMatch(/christmas\.mp4|christmas-poster/);
-    expect(celebrations).toHaveLength(3);
+    expect(html).not.toContain("Birthday"); // no Birthday or Wedding cards exist yet
+    expect(html).not.toContain("Wedding");
+    expect(html).not.toContain("Celebration scenes"); // one scene: no selector
+    expect(html).toContain('src="/art/catalogue/snow-globe-16x10-1280.webp"'); // poster-only, own render
+    expect(html).not.toMatch(/\.mp4|<video|christmas-poster/);
+    expect(celebrations).toHaveLength(1);
   });
 
   it("uses a mobile-safe stacked hero with contain video framing", () => {
@@ -96,9 +99,25 @@ describe("hero copy and chrome", () => {
       eyebrow: "Christmas Magic 2026",
       cta: "Create Your Free Card",
     });
-    expect(celebrations[1].titleLines).toEqual(["Make Every Birthday", "Unforgettable."]);
-    expect(celebrations[2].titleLines).toEqual(["Every Love\u00A0Story", "Deserves Magic."]);
-    expect(celebrations).toHaveLength(3);
+    expect(allCelebrations[1]).toMatchObject({ id: "birthday", launch: false });
+    expect(allCelebrations[2]).toMatchObject({ id: "wedding", launch: false });
+    expect(allCelebrations[1].titleLines).toEqual(["Make Every Birthday", "Unforgettable."]);
+    expect(allCelebrations[2].titleLines).toEqual(["Every Love\u00A0Story", "Deserves Magic."]);
+    expect(celebrations).toHaveLength(1);
+  });
+
+  it("is poster-only while the generated hero videos' rights are pending", () => {
+    expect(HERO_VIDEO_ENABLED).toBe(false);
+    expect(celebrations[0].poster).toBe("/art/catalogue/snow-globe-16x10-1280.webp");
+    expect(read("src/components/landing/cinematic/CinematicHero.tsx")).toContain("const showVideo = HERO_VIDEO_ENABLED && ");
+  });
+
+  it("is robust with a single scene: no second slide index, no rotation timer, no selector", () => {
+    const src = read("src/components/landing/cinematic/CinematicHero.tsx");
+    expect(src).toContain("celebrations[1] ?? celebrations[0]");
+    expect(src).toContain("const rotates = celebrations.length > 1;");
+    expect(src).toMatch(/if \(!rotates \|\| reduced/);
+    expect(src).toContain("{rotates && <div");
   });
 
   it("header keeps official logo, centred nav links, sign-in and create CTA", () => {

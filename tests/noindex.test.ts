@@ -15,15 +15,15 @@ const headersFor = async (path: string) => {
 
 afterEach(() => vi.unstubAllEnvs());
 
-describe("production build (MAWICA_NOINDEX unset)", () => {
-  it("is indexable: robots allows /, lists the sitemap; no X-Robots-Tag", async () => {
+describe("closed beta build (MAWICA_NOINDEX unset)", () => {
+  it("is not indexed, and keeps a one-year HSTS", async () => {
     vi.stubEnv("MAWICA_NOINDEX", "");
-    expect(isNoindex()).toBe(false);
-    const r = robots();
-    expect(r.rules).toEqual([{ userAgent: "*", allow: "/", disallow: ["/c/", "/api/", "/lab/", "/account", "/sign-in"] }]);
-    expect(r.sitemap).toMatch(/\/sitemap\.xml$/);
-    expect(sitemap().length).toBeGreaterThan(0);
-    expect((await headersFor("/"))["X-Robots-Tag"]).toBeUndefined();
+    expect(isNoindex()).toBe(true);
+    expect(robots()).toEqual({ rules: [{ userAgent: "*", disallow: "/" }] });
+    expect(sitemap()).toEqual([]);
+    const h = await headersFor("/");
+    expect(h["X-Robots-Tag"]).toBe("noindex, nofollow");
+    expect(h["Strict-Transport-Security"]).toBe("max-age=31536000");
   });
 });
 
@@ -50,9 +50,8 @@ describe("staging build (MAWICA_NOINDEX=1)", () => {
     expect((await headersFor("/ar/special-gift.glb"))["Content-Type"]).toBe("model/gltf-binary");
   });
 
-  it("only values exactly '1' switch it on", () => {
-    for (const v of ["0", "true", "yes", "", " 1"]) expect(isNoindex({ MAWICA_NOINDEX: v })).toBe(false);
-    expect(isNoindex({ MAWICA_NOINDEX: "1" })).toBe(true);
+  it("the closed-beta constant keeps every build out of search results", () => {
+    for (const v of ["0", "true", "yes", "", " 1", "1"]) expect(isNoindex({ MAWICA_NOINDEX: v })).toBe(true);
   });
 });
 

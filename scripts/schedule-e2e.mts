@@ -32,7 +32,7 @@ async function call(path: string, o: { method?: string; body?: unknown; cookie?:
 }
 async function login(email: string) {
   const ip = newIp();
-  await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email, type: "sign-in" }, ip });
+  await call("/api/auth/email-otp/send-verification-otp", { method: "POST", body: { email, type: "sign-in", eligibilityConfirmed: true }, ip });
   const r = await fetch(BASE + "/api/auth/sign-in/email-otp", { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, "x-forwarded-for": ip }, body: JSON.stringify({ email, otp: lastOtp(email) }) });
   if (r.status !== 200) throw new Error(`login failed (${r.status})`);
   return cookieOf(r.headers.getSetCookie());

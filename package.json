@@ -12,6 +12,7 @@
     "db:deploy": "prisma migrate deploy",
     "email:check": "tsx scripts/email-check.mts",
     "admin": "tsx scripts/admin.mts",
+    "ops": "tsx --conditions=react-server scripts/ops.mts",
     "art:check": "tsx scripts/check-art.mts",
     "test": "vitest run",
     "delivery:worker": "tsx --conditions=react-server scripts/delivery-worker.mts",
