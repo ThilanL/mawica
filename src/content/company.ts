@@ -25,8 +25,8 @@ export const company: {
   name: "Mawica",
   website: "https://www.mawica.com",
   email: "hello@mawica.com",
-  // OWNER-PENDING: confirm the privacy@ alias delivers to the support mailbox before launch.
-  privacyEmail: "privacy@mawica.com",
+  // Beta: privacy@ is not confirmed to deliver. hello@ is the working support mailbox for privacy and deletion requests.
+  privacyEmail: "hello@mawica.com",
   // Owner-confirmed 8 Dec 2026: the operator as registered on ABN Lookup (record extracted 8 Dec 2026). "Mawica" is the brand; ABN Lookup
   // lists no "Mawica" business name, so never describe it as a registered business name until the owner has evidence of registration.
   legalEntity: "T.L HETTIGE DON & S.U LIYANAARACHCHI",

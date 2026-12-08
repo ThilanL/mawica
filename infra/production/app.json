@@ -2,7 +2,7 @@
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
   "contentVersion": "1.0.0.0",
   "metadata": {
-    "description": "Mawica PRODUCTION workload: database-role and migration jobs, the web container app (free-only: no Stripe settings or secrets at all; MAWICA_DEPLOY_ENV=production keeps every purchase gate closed), per-secret Key Vault grants, GitHub's narrow deploy permissions, and the health/error alerts. Deployed only with owner approval through infra/production/prod.sh."
+    "description": "Mawica PRODUCTION workload: database-role and migration jobs, the web container app (free-only: no Stripe settings or secrets at all; MAWICA_DEPLOY_ENV=production keeps every purchase gate closed), per-secret Key Vault grants, GitHub's narrow deploy permissions, and the health/error alerts. Deployed only with owner approval through infra/production/prod.sh. The B12 operator path (operator identity, caj-mawica-prd-ops job, deletion-registry storage) is deployed only with deployAdminJob=true (prod.sh ops-what-if / ops-deploy)."
   },
   "parameters": {
     "location": {
@@ -144,6 +144,13 @@
         "description": "Card-delivery email (owner decision). Sign-in codes are separate and always on."
       }
     },
+    "betaAllowlistReady": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "When true, the web app reads MAWICA_BETA_ALLOWLIST from Key Vault secret beta-tester-allowlist. When false the variable is unset and production registration stays closed."
+      }
+    },
     "minReplicas": {
       "type": "int",
       "defaultValue": 1,
@@ -161,6 +168,29 @@
       "defaultValue": "",
       "metadata": {
         "description": "Health/error alert recipient (prompted by prod.sh). Empty: no alerts are created."
+      }
+    },
+    "deployAdminJob": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "B12 operator path: identity id-mawica-prd-ops, the manual job caj-mawica-prd-ops (operator CLI, scripts/ops.mts) and the deletion-registry storage account. false (default): nothing of it is deployed or changed, so prod.sh app-what-if / web / roles / migrate behave exactly as before. Only prod.sh ops-what-if / ops-deploy set it to true."
+      }
+    },
+    "jobsImage": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "<acr>.azurecr.io/mawica/jobs@sha256:<digest> (Dockerfile target jobs; built by deploy-production.yml). Used only with deployAdminJob=true."
+      }
+    },
+    "registryImmutabilityDays": {
+      "type": "int",
+      "defaultValue": 365,
+      "minValue": 1,
+      "maxValue": 3650,
+      "metadata": {
+        "description": "Time-based retention (WORM) of the deletion-registry container, from each blob's creation. Deployed UNLOCKED (can still be shortened or removed); locking is a separate, irreversible owner step (runbook)."
       }
     }
   },
@@ -230,6 +260,10 @@
       {
         "identity": "id-mawica-prd-app",
         "secret": "resend-api-key"
+      },
+      {
+        "identity": "id-mawica-prd-app",
+        "secret": "beta-tester-allowlist"
       }
     ],
     "ghIdName": "id-mawica-prd-github",
@@ -258,7 +292,30 @@
     ],
     "aiName": "appi-mawica-prd",
     "lawName": "log-mawica-prd",
-    "appIdName": "id-mawica-prd-app"
+    "appIdName": "id-mawica-prd-app",
+    "opsJob": "caj-mawica-prd-ops",
+    "opsIdName": "id-mawica-prd-ops",
+    "opsId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mawica-prd-ops')]",
+    "regName": "[concat('stmawicaprdreg', variables('suffix'))]",
+    "regContainer": "deletion-registry",
+    "regBlobUrl": "[concat('https://', variables('regName'), '.blob.core.windows.net/', variables('regContainer'), '/registry.jsonl')]",
+    "blobContributor": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+    "vnetName": "vnet-mawica-prd",
+    "acaSubnetId": "[resourceId('Microsoft.Network/virtualNetworks/subnets', 'vnet-mawica-prd', 'snet-aca')]",
+    "opsSecretGrants": [
+      {
+        "identity": "id-mawica-prd-ops",
+        "secret": "database-app-url"
+      },
+      {
+        "identity": "id-mawica-prd-ops",
+        "secret": "welcome-pepper"
+      },
+      {
+        "identity": "id-mawica-prd-ops",
+        "secret": "rate-limit-salt"
+      }
+    ]
   },
   "resources": [
     {
@@ -586,7 +643,7 @@
           ],
           "activeRevisionsMode": "Single",
           "ingress": "[union(createObject('external', true(), 'targetPort', 8080, 'transport', 'auto', 'allowInsecure', false()), if(empty(parameters('customDomainName')), createObject(), createObject('customDomains', variables('customDomains'))), if(empty(parameters('ingressAllowCidrs')), createObject(), createObject('ipSecurityRestrictions', variables('ipRules'))))]",
-          "secrets": "[concat(createArray(createObject('name', 'database-app-url', 'keyVaultUrl', variables('kvSecret').app, 'identity', variables('appId')), createObject('name', 'better-auth-secret', 'keyVaultUrl', concat(variables('kvUri'), 'better-auth-secret'), 'identity', variables('appId')), createObject('name', 'welcome-pepper', 'keyVaultUrl', concat(variables('kvUri'), 'welcome-pepper'), 'identity', variables('appId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('appId'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'resend-api-key', 'keyVaultUrl', concat(variables('kvUri'), 'resend-api-key'), 'identity', variables('appId'))), createArray()))]"
+          "secrets": "[concat(createArray(createObject('name', 'database-app-url', 'keyVaultUrl', variables('kvSecret').app, 'identity', variables('appId')), createObject('name', 'better-auth-secret', 'keyVaultUrl', concat(variables('kvUri'), 'better-auth-secret'), 'identity', variables('appId')), createObject('name', 'welcome-pepper', 'keyVaultUrl', concat(variables('kvUri'), 'welcome-pepper'), 'identity', variables('appId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('appId'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'resend-api-key', 'keyVaultUrl', concat(variables('kvUri'), 'resend-api-key'), 'identity', variables('appId'))), createArray()), if(parameters('betaAllowlistReady'), createArray(createObject('name', 'beta-tester-allowlist', 'keyVaultUrl', concat(variables('kvUri'), 'beta-tester-allowlist'), 'identity', variables('appId'))), createArray()))]"
         },
         "template": {
           "containers": [
@@ -597,7 +654,7 @@
                 "cpu": 0.5,
                 "memory": "1Gi"
               },
-              "env": "[concat(createArray(createObject('name', 'NODE_ENV', 'value', 'production'), createObject('name', 'HOSTNAME', 'value', '0.0.0.0'), createObject('name', 'PORT', 'value', '8080'), createObject('name', 'DATABASE_URL', 'secretRef', 'database-app-url'), createObject('name', 'DATABASE_POOL_MAX', 'value', '5'), createObject('name', 'BETTER_AUTH_SECRET', 'secretRef', 'better-auth-secret'), createObject('name', 'WELCOME_PEPPER', 'secretRef', 'welcome-pepper'), createObject('name', 'RATE_LIMIT_SALT', 'secretRef', 'rate-limit-salt')), createArray(createObject('name', 'NEXT_PUBLIC_SITE_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl'))), createObject('name', 'BETTER_AUTH_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl')))), createArray(createObject('name', 'MAWICA_DEPLOY_ENV', 'value', 'production'), createObject('name', 'TRUSTED_PROXY_HOPS', 'value', '1'), createObject('name', 'EMAIL_PROVIDER', 'value', parameters('emailProvider')), createObject('name', 'MAWICA_DISABLE_EXTERNAL_EMAIL', 'value', parameters('disableExternalEmail')), createObject('name', 'EMAIL_DELIVERY_ENABLED', 'value', parameters('emailDeliveryEnabled'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'EMAIL_FROM_AUTH', 'value', parameters('emailFromAuth')), createObject('name', 'RESEND_API_KEY', 'secretRef', 'resend-api-key')), createArray()), if(empty(parameters('authTrustedOrigins')), createArray(), createArray(createObject('name', 'AUTH_TRUSTED_ORIGINS', 'value', parameters('authTrustedOrigins')))))]",
+              "env": "[concat(createArray(createObject('name', 'NODE_ENV', 'value', 'production'), createObject('name', 'HOSTNAME', 'value', '0.0.0.0'), createObject('name', 'PORT', 'value', '8080'), createObject('name', 'DATABASE_URL', 'secretRef', 'database-app-url'), createObject('name', 'DATABASE_POOL_MAX', 'value', '5'), createObject('name', 'BETTER_AUTH_SECRET', 'secretRef', 'better-auth-secret'), createObject('name', 'WELCOME_PEPPER', 'secretRef', 'welcome-pepper'), createObject('name', 'RATE_LIMIT_SALT', 'secretRef', 'rate-limit-salt')), createArray(createObject('name', 'NEXT_PUBLIC_SITE_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl'))), createObject('name', 'BETTER_AUTH_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl')))), createArray(createObject('name', 'MAWICA_DEPLOY_ENV', 'value', 'production'), createObject('name', 'TRUSTED_PROXY_HOPS', 'value', '1'), createObject('name', 'EMAIL_PROVIDER', 'value', parameters('emailProvider')), createObject('name', 'MAWICA_DISABLE_EXTERNAL_EMAIL', 'value', parameters('disableExternalEmail')), createObject('name', 'EMAIL_DELIVERY_ENABLED', 'value', parameters('emailDeliveryEnabled'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'EMAIL_FROM_AUTH', 'value', parameters('emailFromAuth')), createObject('name', 'RESEND_API_KEY', 'secretRef', 'resend-api-key')), createArray()), if(empty(parameters('authTrustedOrigins')), createArray(), createArray(createObject('name', 'AUTH_TRUSTED_ORIGINS', 'value', parameters('authTrustedOrigins')))), if(parameters('betaAllowlistReady'), createArray(createObject('name', 'MAWICA_BETA_ALLOWLIST', 'secretRef', 'beta-tester-allowlist')), createArray()))]",
               "probes": [
                 {
                   "type": "Startup",
@@ -890,6 +947,300 @@
           ]
         }
       }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[variables('opsIdName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', variables('acrName')), variables('opsIdName'), variables('acrPull'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "copy": {
+        "name": "opsAcrPull",
+        "count": 1
+      },
+      "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
+      "dependsOn": [
+        "[variables('opsId')]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('acrPull'))]",
+        "principalId": "[reference(variables('opsId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "Operator job: pull images from the Mawica registry only."
+      }
+    },
+    {
+      "copy": {
+        "name": "opsSecretGrants",
+        "count": "[length(variables('opsSecretGrants'))]"
+      },
+      "condition": "[and(parameters('deployAdminJob'), contains(parameters('existingSecrets'), variables('opsSecretGrants')[copyIndex()].secret))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), variables('opsSecretGrants')[copyIndex()].secret), variables('opsSecretGrants')[copyIndex()].identity, variables('kvSecretsUser'))]",
+      "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/', variables('opsSecretGrants')[copyIndex()].secret)]",
+      "dependsOn": [
+        "[variables('opsId')]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('kvSecretsUser'))]",
+        "principalId": "[reference(variables('opsId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "[concat('Operator job: read this one secret only (', variables('opsSecretGrants')[copyIndex()].secret, ').')]"
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "apiVersion": "2024-05-01",
+      "name": "[concat(variables('vnetName'), '/snet-aca')]",
+      "properties": {
+        "addressPrefix": "10.50.0.0/27",
+        "delegations": [
+          {
+            "name": "aca",
+            "properties": {
+              "serviceName": "Microsoft.App/environments"
+            }
+          }
+        ],
+        "serviceEndpoints": [
+          {
+            "service": "Microsoft.Storage",
+            "locations": [
+              "[parameters('location')]"
+            ]
+          }
+        ]
+      },
+      "metadata": {
+        "description": "The Container Apps environment subnet exactly as main.json defines it (address prefix, delegation), plus a Microsoft.Storage service endpoint so the deletion-registry storage firewall can allow this subnet only."
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-05-01",
+      "name": "[variables('regName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "kind": "StorageV2",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnetName'), 'snet-aca')]"
+      ],
+      "properties": {
+        "accessTier": "Hot",
+        "allowBlobPublicAccess": false,
+        "allowSharedKeyAccess": false,
+        "defaultToOAuthAuthentication": true,
+        "allowCrossTenantReplication": false,
+        "minimumTlsVersion": "TLS1_2",
+        "supportsHttpsTrafficOnly": true,
+        "publicNetworkAccess": "Enabled",
+        "networkAcls": {
+          "defaultAction": "Deny",
+          "bypass": "None",
+          "ipRules": [],
+          "virtualNetworkRules": [
+            {
+              "id": "[variables('acaSubnetId')]",
+              "action": "Allow"
+            }
+          ]
+        },
+        "encryption": {
+          "keySource": "Microsoft.Storage",
+          "services": {
+            "blob": {
+              "enabled": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.Storage/storageAccounts/blobServices",
+      "apiVersion": "2023-05-01",
+      "name": "[concat(variables('regName'), '/default')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('regName'))]"
+      ],
+      "properties": {
+        "deleteRetentionPolicy": {
+          "enabled": true,
+          "days": 30
+        },
+        "containerDeleteRetentionPolicy": {
+          "enabled": true,
+          "days": 30
+        }
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+      "apiVersion": "2023-05-01",
+      "name": "[concat(variables('regName'), '/default/', variables('regContainer'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('regName'), 'default')]"
+      ],
+      "properties": {
+        "publicAccess": "None"
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers/immutabilityPolicies",
+      "apiVersion": "2023-05-01",
+      "name": "[concat(variables('regName'), '/default/', variables('regContainer'), '/default')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('regName'), 'default', variables('regContainer'))]"
+      ],
+      "properties": {
+        "immutabilityPeriodSinceCreationInDays": "[parameters('registryImmutabilityDays')]",
+        "allowProtectedAppendWrites": true
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('regName'), 'default', variables('regContainer')), variables('opsIdName'), variables('blobContributor'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "copy": {
+        "name": "opsRegistryWriter",
+        "count": 1
+      },
+      "scope": "[concat('Microsoft.Storage/storageAccounts/', variables('regName'), '/blobServices/default/containers/', variables('regContainer'))]",
+      "dependsOn": [
+        "[variables('opsId')]",
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('regName'), 'default', variables('regContainer'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('blobContributor'))]",
+        "principalId": "[reference(variables('opsId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "Operator job: append to and read the deletion registry (this container only; the WORM policy forbids changing or deleting entries)."
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.App/jobs",
+      "apiVersion": "2024-03-01",
+      "name": "[variables('opsJob')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[variables('opsId')]": {}
+        }
+      },
+      "dependsOn": [
+        "opsSecretGrants",
+        "opsAcrPull",
+        "opsRegistryWriter"
+      ],
+      "properties": {
+        "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "registries": [
+            {
+              "server": "[variables('acrServer')]",
+              "identity": "[variables('opsId')]"
+            }
+          ],
+          "triggerType": "Manual",
+          "replicaTimeout": 1800,
+          "replicaRetryLimit": 0,
+          "manualTriggerConfig": {
+            "parallelism": 1,
+            "replicaCompletionCount": 1
+          },
+          "secrets": [
+            {
+              "name": "database-app-url",
+              "keyVaultUrl": "[variables('kvSecret').app]",
+              "identity": "[variables('opsId')]"
+            },
+            {
+              "name": "welcome-pepper",
+              "keyVaultUrl": "[concat(variables('kvUri'), 'welcome-pepper')]",
+              "identity": "[variables('opsId')]"
+            },
+            {
+              "name": "rate-limit-salt",
+              "keyVaultUrl": "[concat(variables('kvUri'), 'rate-limit-salt')]",
+              "identity": "[variables('opsId')]"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "ops",
+              "image": "[parameters('jobsImage')]",
+              "resources": {
+                "cpu": 0.5,
+                "memory": "1Gi"
+              },
+              "command": [
+                "node_modules/.bin/tsx",
+                "--conditions=react-server",
+                "scripts/ops.mts"
+              ],
+              "args": [
+                "help"
+              ],
+              "env": [
+                {
+                  "name": "NODE_ENV",
+                  "value": "production"
+                },
+                {
+                  "name": "MAWICA_DEPLOY_ENV",
+                  "value": "production"
+                },
+                {
+                  "name": "DATABASE_URL",
+                  "secretRef": "database-app-url"
+                },
+                {
+                  "name": "DATABASE_POOL_MAX",
+                  "value": "2"
+                },
+                {
+                  "name": "WELCOME_PEPPER",
+                  "secretRef": "welcome-pepper"
+                },
+                {
+                  "name": "RATE_LIMIT_SALT",
+                  "secretRef": "rate-limit-salt"
+                },
+                {
+                  "name": "MAWICA_DELETION_REGISTRY_BLOB_URL",
+                  "value": "[variables('regBlobUrl')]"
+                },
+                {
+                  "name": "AZURE_CLIENT_ID",
+                  "value": "[reference(variables('opsId'), '2023-01-31').clientId]"
+                }
+              ]
+            }
+          ]
+        }
+      }
     }
   ],
   "outputs": {
@@ -904,6 +1255,14 @@
     "migrateJob": {
       "type": "string",
       "value": "[variables('migrateJob')]"
+    },
+    "opsJob": {
+      "type": "string",
+      "value": "[if(parameters('deployAdminJob'), variables('opsJob'), '')]"
+    },
+    "deletionRegistryBlobUrl": {
+      "type": "string",
+      "value": "[if(parameters('deployAdminJob'), variables('regBlobUrl'), '')]"
     }
   }
 }

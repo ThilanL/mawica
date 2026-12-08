@@ -273,3 +273,87 @@ describe("auth email security review (mocked ACS)", () => {
     expect(existsSync(file)).toBe(false);
   });
 });
+
+describe("closed beta allowlist (real route and database)", () => {
+  beforeEach(async () => { vi.resetModules(); await db.$executeRaw`DELETE FROM "RateLimit" WHERE key LIKE 'email-send:%'`; });
+  afterEach(() => vi.unstubAllEnvs());
+
+  const verify = async (email: string, otp: string, ip: string) => {
+    const { POST } = await import("@/app/api/auth/[...all]/route");
+    return POST(new Request("http://localhost:3000/api/auth/sign-in/email-otp", { method: "POST", headers: { "content-type": "application/json", origin: "http://localhost:3000", "x-forwarded-for": ip }, body: JSON.stringify({ email, otp }) }));
+  };
+  const codeFrom = (file: string) => JSON.parse(readFileSync(file, "utf8").trim().split("\n").at(-1)!).otp as string;
+  const cookieFrom = (res: Response) => res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+
+  it("lets an invited address register and gives an uninvited address the same response with no code and no account", async () => {
+    const invited = fresh();
+    const other = fresh();
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "ae-")), "o.jsonl");
+    vi.stubEnv("MAIL_LOCAL_OUTBOX", file);
+    vi.stubEnv("MAWICA_BETA_ALLOWLIST", invited.email);
+    const [yes, no] = [await post(invited.email, invited.ip), await post(other.email, other.ip)];
+    expect([yes.status, no.status]).toEqual([200, 200]);
+    expect(await yes.text()).toBe(await no.text());
+    expect(await stored(invited.email)).toBe(1);
+    expect(await stored(other.email)).toBe(0);
+    expect(await db.user.count({ where: { email: other.email } })).toBe(0);
+    const signed = await verify(invited.email, codeFrom(file), invited.ip);
+    expect(signed.status).toBe(200);
+    expect(await db.user.count({ where: { email: invited.email } })).toBe(1);
+  });
+
+  it("refuses a code that was issued before the address was removed, and creates no session", async () => {
+    const person = fresh();
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "ae-")), "o.jsonl");
+    vi.stubEnv("MAIL_LOCAL_OUTBOX", file);
+    expect((await post(person.email, person.ip)).status).toBe(200);
+    vi.stubEnv("MAWICA_BETA_ALLOWLIST", "kept@example.test");
+    const res = await verify(person.email, codeFrom(file), person.ip);
+    expect(res.status).toBe(400);
+    expect(await db.user.count({ where: { email: person.email } })).toBe(0);
+    expect(await db.session.count({ where: { user: { email: person.email } } })).toBe(0);
+  });
+
+  it("a session from before removal cannot publish or upload a photograph", async () => {
+    const person = fresh();
+    const file = path.join(mkdtempSync(path.join(tmpdir(), "ae-")), "o.jsonl");
+    vi.stubEnv("MAIL_LOCAL_OUTBOX", file);
+    vi.stubEnv("MAWICA_BETA_ALLOWLIST", person.email);
+    expect((await post(person.email, person.ip)).status).toBe(200);
+    const signed = await verify(person.email, codeFrom(file), person.ip);
+    expect(signed.status).toBe(200);
+    const cookie = cookieFrom(signed);
+    expect(cookie).toContain("session_token=");
+    vi.stubEnv("MAWICA_BETA_ALLOWLIST", "kept@example.test");
+    const { getRequestUser } = await import("@/modules/auth/session");
+    expect(await getRequestUser(new Request("http://localhost:3000/api/account/session", { headers: { cookie } }))).toBeNull();
+    const { ALL_TEMPLATE_KEYS } = await import("@/modules/templates/registry");
+    const { MUSIC_TRACK_IDS } = await import("@/modules/music/catalogue");
+    const { POST: publish } = await import("@/app/api/cards/route");
+    const published = await publish(new Request("http://localhost:3000/api/cards", {
+      method: "POST",
+      headers: { cookie, origin: "http://localhost:3000", "content-type": "application/json", "idempotency-key": "beta-removed-session-0001" },
+      body: JSON.stringify({ templateKey: ALL_TEMPLATE_KEYS[0], recipientName: "A", senderName: "B", message: "Hello", musicTrackId: MUSIC_TRACK_IDS[0] }),
+    }));
+    expect(published.status).toBe(401);
+    const { POST: upload } = await import("@/app/api/media/route");
+    const uploaded = await upload(new Request("http://localhost:3000/api/media", {
+      method: "POST",
+      headers: { cookie, origin: "http://localhost:3000", "content-type": "image/jpeg" },
+      body: new Uint8Array([0xff, 0xd8, 0xff]),
+    }));
+    expect(uploaded.status).toBe(401);
+    expect(await db.card.count({ where: { owner: { email: person.email } } })).toBe(0);
+  });
+
+  it("production with a missing or malformed list fails closed", async () => {
+    const person = fresh();
+    vi.stubEnv("MAWICA_DEPLOY_ENV", "production");
+    vi.stubEnv("MAWICA_BETA_ALLOWLIST", "not-an-email");
+    expect((await post(person.email, person.ip)).status).toBe(503);
+    expect(await stored(person.email)).toBe(0);
+    delete process.env.MAWICA_BETA_ALLOWLIST;
+    expect((await post(person.email, person.ip)).status).toBe(503);
+    expect(await db.user.count({ where: { email: person.email } })).toBe(0);
+  });
+});

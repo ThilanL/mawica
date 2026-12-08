@@ -6,6 +6,7 @@ import { getRequestUser } from "@/modules/auth/session";
 import { trackEmailSend } from "@/modules/email/send-signal";
 import { clientIp, hashFor } from "@/modules/security/client-hash";
 import { hit } from "@/modules/security/rate-limit";
+import { betaRegistration } from "@/modules/beta/allowlist";
 
 const handlers = toNextJsHandler(auth);
 
@@ -18,7 +19,8 @@ const ALLOWED = {
   POST: new Set(["/email-otp/send-verification-otp", "/sign-in/email-otp", "/sign-out"]),
 } as const;
 const MAX_BODY = 2048;
-const ELIGIBILITY_REQUIRED = "Please confirm you're 13 or older (with a parent's or guardian's agreement if you're under 18) and that you agree to the Terms and Privacy Policy.";
+const ELIGIBILITY_REQUIRED = "Please confirm you're 18 or older and that you agree to the Terms and Privacy Policy.";
+const INVITE_CLOSED = { error: "We couldn't send a sign-in code right now. Please try again in a few minutes." };
 
 const json = (body: unknown, status: number, extra: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store", ...extra } });
@@ -63,8 +65,7 @@ async function handle(req: Request, method: "GET" | "POST") {
     if (!email) return json({ error: "Enter a valid email address." }, 400);
     if (path === "/email-otp/send-verification-otp") {
       if (body.type !== "sign-in") return json({ error: "Not found" }, 404);
-      // Eligibility (Terms): 13 or older, with a parent's or guardian's agreement if under 18, and agreement to the Terms and Privacy
-      // Policy. The sign-in form requires the tick before it asks for a code; refused here too, before any rate-limit hit or email.
+      // Adults only while the children's privacy review is open. The form requires the tick; refused here too, before any rate-limit hit or email.
       if (body.eligibilityConfirmed !== true) return json({ error: ELIGIBILITY_REQUIRED, code: "ELIGIBILITY_REQUIRED" }, 400);
       const [byEmail, byIp, global] = await Promise.all([
         hit(hashFor("otp-send-email", email), LIMITS.sendPerEmail.limit, LIMITS.sendPerEmail.window),
@@ -73,11 +74,18 @@ async function handle(req: Request, method: "GET" | "POST") {
       ]);
       const blocked = [byEmail, byIp, global].find((r) => !r.allowed);
       if (blocked) return tooMany(blocked.retryAfterSeconds);
+      const invite = betaRegistration(email);
+      if (invite === "closed") return json(INVITE_CLOSED, 503, { "Retry-After": "60" });
+      // Same success as a real send, and no code is stored, so the response does not reveal who is invited.
+      if (invite === "deny") return json({ success: true }, 200);
       outgoing = JSON.stringify({ email, type: "sign-in" });
     } else {
       const r = await hit(hashFor("otp-verify-email", email), LIMITS.verifyPerEmail.limit, LIMITS.verifyPerEmail.window);
       if (!r.allowed) return tooMany(r.retryAfterSeconds);
       if (typeof body.otp !== "string" || !/^\d{6}$/.test(body.otp)) return json({ message: "Invalid OTP", code: "INVALID_OTP" }, 400);
+      const invite = betaRegistration(email);
+      if (invite === "closed") return json(INVITE_CLOSED, 503, { "Retry-After": "60" });
+      if (invite === "deny") return json({ message: "Invalid OTP", code: "INVALID_OTP" }, 400);
       outgoing = JSON.stringify({ email, otp: body.otp });
     }
   }

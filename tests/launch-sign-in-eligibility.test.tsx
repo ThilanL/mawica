@@ -3,8 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { SignInForm } from "@/components/auth/SignInForm";
 
-// Minimum age 13; 13-17 need a parent's or guardian's agreement. The sign-in form asks before a code is sent (the auth route refuses
-// a send without it: tests/auth-email.test.ts). Text-only checks.
+// Adults only during the beta. The sign-in form asks before a code is sent (the auth route refuses a send without it).
 describe("sign-in eligibility confirmation", () => {
   it("shows a required, unticked eligibility and agreement checkbox, and the send button starts disabled", () => {
     const html = renderToStaticMarkup(<SignInForm />);
@@ -12,7 +11,7 @@ describe("sign-in eligibility confirmation", () => {
     expect(box).toMatch(/type="checkbox"/);
     expect(box).toMatch(/required=""/);
     expect(box).not.toMatch(/checked/);
-    expect(html).toContain("I’m 13 or older (if under 18, a parent or guardian has agreed), and I agree to the ");
+    expect(html).toContain("I’m 18 or older, and I agree to the ");
     expect(html).toContain('href="/terms"');
     expect(html).toContain('href="/privacy"');
     expect(html).toMatch(/<button type="submit" disabled=""[^>]*>Send me a code<\/button>/);

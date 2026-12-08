@@ -30,7 +30,7 @@ const field =
 export function SignInForm() {
   const [step, setStep] = useState<Step>("email");
   const [email, setEmail] = useState("");
-  /** Eligibility and agreement (minimum age 13; under 18 needs a parent's or guardian's agreement). Required before a code is sent. */
+  /** Eligibility and agreement (18 or older during the beta). Required before a code is sent. */
   const [eligible, setEligible] = useState(false);
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -83,12 +83,12 @@ export function SignInForm() {
           <div>
             <label htmlFor="email" className="text-sm font-semibold text-ivory/90">Email address</label>
             <input ref={emailRef} id="email" name="email" type="email" autoComplete="email" inputMode="email" required maxLength={254} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" aria-describedby="email-hint" aria-invalid={!!error} className={`${field} mt-2`} />
-            <p id="email-hint" className="mt-2 text-sm text-ivory/70">We&rsquo;ll email you a one-time code. No password to remember.</p>
+            <p id="email-hint" className="mt-2 text-sm text-ivory/70">We&rsquo;ll email a one-time code when this address is invited to the beta. No password to remember.</p>
           </div>
           <div className="flex items-start gap-3">
             <input id="eligible" name="eligible" type="checkbox" required checked={eligible} onChange={(e) => { setEligible(e.target.checked); setError(""); }} className="mt-1 size-5 shrink-0 accent-rose" />
             <label htmlFor="eligible" className="text-sm leading-relaxed text-ivory/85">
-              I&rsquo;m 13 or older (if under 18, a parent or guardian has agreed), and I agree to the <Link href="/terms" className="underline underline-offset-4">Terms</Link> and <Link href="/privacy" className="underline underline-offset-4">Privacy Policy</Link>.
+              I&rsquo;m 18 or older, and I agree to the <Link href="/terms" className="underline underline-offset-4">Terms</Link> and <Link href="/privacy" className="underline underline-offset-4">Privacy Policy</Link>.
             </label>
           </div>
           <Status error={error} notice="" />

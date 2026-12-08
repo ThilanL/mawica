@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": { "description": "Mawica closed beta: approved tester emails, written by prod.sh beta-allowlist. secureString: not kept in deployment history. Read by id-mawica-prd-app only." },
+  "parameters": { "betaAllowlist": { "type": "secureString", "minLength": 6 } },
+  "variables": { "kvName": "[concat('kv-mawica-prd-', take(uniqueString(resourceGroup().id), 5))]" },
+  "resources": [
+    { "type": "Microsoft.KeyVault/vaults/secrets", "apiVersion": "2023-07-01", "name": "[concat(variables('kvName'), '/beta-tester-allowlist')]",
+      "properties": { "contentType": "Closed-beta registration allowlist (comma-separated emails)", "value": "[parameters('betaAllowlist')]" } }
+  ]
+}

@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { BETA_NOINDEX } from "./src/modules/beta/indexing";
 
 const CSP = [
   "default-src 'self'",
@@ -32,16 +33,16 @@ const nextConfig: NextConfig = {
           { key: "X-Frame-Options", value: "DENY" },
           // xr-spatial-tracking: Android "View in AR" (WebXR immersive-ar) on our own pages only. Camera stays off for page scripts (WebXR does not need it).
           { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), xr-spatial-tracking=(self)" },
-          // Production (indexable) builds: one year (soft-launch readiness B6). Staging/preview builds (MAWICA_NOINDEX=1) keep one day.
-          // No includeSubDomains: staging and mail subdomains are managed separately.
+          // Closed beta and a future public build: one year (soft-launch readiness B6). Staging builds (MAWICA_NOINDEX=1) keep one day.
+          // No includeSubDomains: staging and mail subdomains are managed separately. The beta does not shorten HSTS.
           { key: "Strict-Transport-Security", value: process.env.MAWICA_NOINDEX === "1" ? "max-age=86400" : "max-age=31536000" },
           { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
           // CSP (B6). Partial prerendering rules out nonces (Next CSP guide), so scripts allow 'unsafe-inline' and everything else is
           // locked down: same-origin only, no plugins, no framing, no foreign forms or base URIs. blob:/data: cover photo previews, the AR
           // (USDZ/GLB) exports and three.js textures. Development needs eval and the HMR websocket, so the policy is production-only.
           ...(process.env.NODE_ENV === "production" ? [{ key: "Content-Security-Policy", value: CSP }] : []),
-          // Staging/preview builds only (MAWICA_NOINDEX=1 at build time): every response, including card pages, is noindex.
-          ...(process.env.MAWICA_NOINDEX === "1" ? [{ key: "X-Robots-Tag", value: "noindex, nofollow" }] : []),
+          // Closed beta, and staging builds (MAWICA_NOINDEX=1): every response, including card pages, is noindex.
+          ...(process.env.MAWICA_NOINDEX === "1" || BETA_NOINDEX ? [{ key: "X-Robots-Tag", value: "noindex, nofollow" }] : []),
         ],
       },
       // Generic AR models (no personal data). USDZ needs its registered type for iOS; neither file type is in the default static MIME map.

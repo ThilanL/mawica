@@ -40,7 +40,7 @@ describe("AR-1a: AR model and files", () => {
   });
   it("the public AR files are generic: no personal greeting text can be in them", () => {
     const files = readdirSync(path.join(root, "public/ar"));
-    expect(files.sort()).toEqual(["christmas-tree-still.glb", "christmas-tree-still.usdz", "christmas-tree.glb", "christmas-tree.usdz", "snow-globe-still.glb", "snow-globe-still.usdz", "snow-globe-still.usdz.json", "snow-globe.glb", "snow-globe.usdz", "snow-globe.usdz.json", "special-gift-still.glb", "special-gift-still.usdz", "special-gift.glb", "special-gift.usdz"]);
+    expect(files.sort()).toEqual(["christmas-tree-still.glb", "christmas-tree-still.usdz", "christmas-tree.glb", "christmas-tree.usdz", "snow-globe-CREDITS.md", "snow-globe-still.glb", "snow-globe-still.usdz", "snow-globe-still.usdz.json", "snow-globe.glb", "snow-globe.usdz", "snow-globe.usdz.json", "special-gift-still.glb", "special-gift-still.usdz", "special-gift.glb", "special-gift.usdz"]);
     for (const f of files) {
       const bytes = readFileSync(path.join(root, "public/ar", f));
       expect(bytes.length, f).toBeLessThan((f.startsWith("snow-globe") ? 7 : f.startsWith("christmas-tree") ? 4 : 3) * 1024 * 1024); // size budget per file (the tree has ~100 animated nodes; the snow globe is a full miniature scene)

@@ -30,8 +30,9 @@ export default function TermsPage() {
       <section>
         <h2>2. Who can use Mawica</h2>
         <ul>
-          <li>You must be at least 13 years old to create an account or publish a card.</li>
-          <li>If you are 13 to 17, you may use {company.name} only with the agreement of a parent or guardian, who should read these terms with you.</li>
+          <li>This is a private beta for invited adults. You must be at least 18 years old to create an account or publish a card. The checkbox is your own declaration; Mawica does not check a date of birth.</li>
+          <li>An account can be created only for an email address we have invited. Anyone with the link can open a published card without an account.</li>
+          <li>Do not publish a card about a child, or upload a photograph of a child, while our children&rsquo;s privacy review is still open.</li>
           <li>You must not use {company.name} if the law that applies to you does not allow it.</li>
         </ul>
       </section>
@@ -39,8 +40,9 @@ export default function TermsPage() {
       <section>
         <h2>3. Your account</h2>
         <p>
-          Anyone can open the card designer and preview a card without an account. To publish a card you need an account. You sign in with your
-          email address: we email you a six-digit code that works for 5 minutes. {company.name} does not use passwords.
+          Anyone can open the card designer and preview a card without an account. To publish a card you need an invited account. You sign in with
+          your email address: we email you a six-digit code that works for 5 minutes. {company.name} does not use passwords. Paid plans,
+          Premium Pass purchases, scheduled delivery and automatic delivery emails are not offered in this beta.
         </p>
         <ul>
           <li>Use an email address that belongs to you and that you can access.</li>

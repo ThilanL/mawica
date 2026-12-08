@@ -23,14 +23,15 @@ export default function PrivacyPage() {
         <OperatorIdentity />
         <p>
           This policy explains what personal information we collect when you use {company.name}, why we collect it, who we share it with, how long
-          we keep it and the choices you have. For privacy questions or requests, email <Mail to={company.privacyEmail} />.
+          we keep it and the choices you have. For support, privacy and account-deletion requests, email <Mail to={company.privacyEmail} />.
+          We do not publish a residential address.
         </p>
       </section>
 
       <section>
         <h2>2. The short version</h2>
         <ul>
-          <li>You can preview cards without an account. To publish a card you need an account, which uses your email address.</li>
+          <li>This is a private beta for invited adults aged 18 or over. You can preview cards without an account. Publishing needs an invited account.</li>
           <li>A published card can be opened by anyone who has its link or QR code.</li>
           <li>We use one cookie, only to keep you signed in. We have no advertising, no analytics and no third-party tracking scripts.</li>
           <li>Our website, database and logs are hosted by Microsoft Azure in Australia. Sign-in code emails are sent by Resend, a provider based in the United States.</li>
@@ -188,9 +189,9 @@ export default function PrivacyPage() {
       <section>
         <h2>12. Children</h2>
         <p>
-          You must be at least 13 to have an account or publish a card. If you are 13 to 17, you need a parent or guardian&rsquo;s agreement to
-          use {company.name}. If you believe a child under 13 has created an account, or a parent or guardian did not agree, contact us at{" "}
-          <Mail to={company.privacyEmail} /> and we will delete the account.
+          This beta is for adults. You must be at least 18 to have an account or publish a card. We do not knowingly offer accounts to
+          children. Please do not upload a photograph of a child, or publish a card about a child, while our children&rsquo;s privacy review
+          is still open. If you believe a child has created an account, contact us at <Mail to={company.privacyEmail} /> and we will delete it.
         </p>
       </section>
 
