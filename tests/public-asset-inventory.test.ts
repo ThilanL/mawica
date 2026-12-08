@@ -44,14 +44,8 @@ for (const f of sources) {
   }
 }
 
-/** Referenced in source but deliberately not shipped, because the feature that would load them is switched off (asserted below). */
+/** Referenced in source but deliberately not shipped (unmounted legacy hero stills). Approved video, music and CTA files must not be listed here. */
 const SWITCHED_OFF = new Set([
-  // Music off pending rights evidence (every catalogue track inactive).
-  "/music/rise-and-shine.mp3", "/music/snowflakes-and-lights.mp3", "/music/snowlight-on-the-sleigh-path.mp3",
-  // Hero video off pending rights evidence; Birthday and Wedding scenes hidden.
-  "/art/hero/videos/christmas.mp4", "/art/hero/videos/birthday.mp4", "/art/hero/videos/wedding.mp4",
-  "/art/hero/videos/birthday-poster.webp", "/art/hero/videos/wedding-poster.webp",
-  // Legacy hero config, used only by the unmounted HeroArtwork/HeroBackdrop and the (production-404) lab.
   "/art/hero/snow-globe-mawica.webp", "/art/hero/snow-globe-mawica-sm.webp", "/art/hero/christmas-bg-desktop.webp", "/art/hero/christmas-bg-mobile.webp",
 ]);
 
@@ -80,11 +74,15 @@ describe("public asset inventory", () => {
     expect(referenced).toEqual([]);
     for (const p of SWITCHED_OFF) expect(excluded(`public${p}`), p).toBe(true); // keep the list honest
   });
-  it("the switched-off features really are off", () => {
-    expect(listActiveMusicTracks()).toEqual([]);
-    expect(HERO_VIDEO_ENABLED).toBe(false);
-    for (const c of celebrations) expect(excluded(`public${c.poster}`), c.poster).toBe(false);
-    expect(allCelebrations.filter((c) => SWITCHED_OFF.has(c.poster)).every((c) => !c.launch)).toBe(true);
+  it("approved media ships, and hidden scenes stay hidden without dropping their files", () => {
+    expect(listActiveMusicTracks().map((t) => t.id)).toEqual(["rise-and-shine", "snowflakes-and-lights", "snowlight-on-the-sleigh-path"]);
+    expect(HERO_VIDEO_ENABLED).toBe(true);
+    expect(celebrations.map((c) => c.id)).toEqual(["christmas"]);
+    for (const c of allCelebrations) {
+      expect(excluded(`public${c.video}`), c.video).toBe(false);
+      expect(excluded(`public${c.poster}`), c.poster).toBe(false);
+    }
+    expect(allCelebrations.filter((c) => c.id !== "christmas").every((c) => !c.launch)).toBe(true);
     for (const a of [finalCtaArt.desktop.src, finalCtaArt.mobile.src]) expect(excluded(`public${a}`), a).toBe(false);
     const importers = sources.filter((f) => /from "@\/components\/landing\/Hero(Artwork|Backdrop)"|from "\.\/Hero(Artwork|Backdrop)"/.test(readFileSync(f, "utf8")));
     expect(importers).toEqual([]);

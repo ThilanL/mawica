@@ -260,7 +260,7 @@ export function CinematicHero() {
   }, [reduced]);
 
   const active = celebrations[index];
-  const showVideo = HERO_VIDEO_ENABLED && !reduced && !videoFailed && mediaEnabled; // poster-only while video rights are pending
+  const showVideo = HERO_VIDEO_ENABLED && !reduced && !videoFailed && mediaEnabled;
 
   return (
     <section

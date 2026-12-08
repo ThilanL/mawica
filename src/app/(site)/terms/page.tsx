@@ -157,7 +157,7 @@ export default function TermsPage() {
       </section>
 
       <section>
-        {/* OWNER-PENDING: card music rights (public/music/README.md: confirm the generating service's licence) before naming music here. */}
+        {/* Owner declared Suno Pro/Premier commercial rights on 8 Dec 2026. Invoices and the Suno terms copy are not filed. See MAWICA-ASSET-LICENSING-REGISTER.md section 11. */}
         <h2>11. Our intellectual property</h2>
         <p>
           The {company.name} name and logo, card designs, artwork, animations, 3D models we created, website and software belong to us or to our
