@@ -18,6 +18,7 @@ Common prefix: run from a clean checkout of the approved commit, with `AZURE_CON
 - Production refuses to send codes in public mode without both keys.
 - `prod.sh` refuses `REGISTRATION=public` except in the official launch run (`PUBLIC=yes`, which needs `ALERTS=yes`), and without both keys.
 - `TURNSTILE_SITE_KEY=none` removes the site key, and with it both Turnstile variables (an empty value keeps the live key).
+- `TURNSTILE=off` sets `TURNSTILE_ENABLED=0`: no widget, no siteverify, and public registration no longer requires Turnstile. `TURNSTILE=on` sets it back to `1`. When unset, the live value is carried forward (default on). Turnstile is **deferred at launch** (owner decision, 10 Dec 2026): see [turnstile-deferral.md](turnstile-deferral.md).
 
 ## T1: create the Turnstile widget (owner, Cloudflare dashboard, free)
 

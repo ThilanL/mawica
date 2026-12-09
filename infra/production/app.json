@@ -193,6 +193,12 @@
       "allowedValues": ["0", "1"],
       "metadata": { "description": "OL-30 restore lock (MAWICA_RESTORE_LOCK=1 on the web app): no sessions, no dispatch and no public card content. 1 for a web app on a restored database until the deletion registry is replayed and reconciled (operator-runbook.md, restore procedure); prod.sh carries the live value forward." }
     },
+    "turnstileEnabled": {
+      "type": "string",
+      "defaultValue": "1",
+      "allowedValues": ["1", "0"],
+      "metadata": { "description": "TURNSTILE_ENABLED on the web app. 1 (default): the Turnstile bot check runs whenever it is configured, and public registration requires it (fail closed). 0: Turnstile is deferred by owner decision: no widget and no siteverify; every other sign-in control stays. prod.sh carries the live value forward; TURNSTILE=on|off changes it." }
+    },
     "turnstileSiteKey": {
       "type": "string",
       "defaultValue": "",
@@ -707,7 +713,7 @@
                 "cpu": 0.5,
                 "memory": "1Gi"
               },
-              "env": "[concat(createArray(createObject('name', 'NODE_ENV', 'value', 'production'), createObject('name', 'HOSTNAME', 'value', '0.0.0.0'), createObject('name', 'PORT', 'value', '8080'), createObject('name', 'DATABASE_URL', 'secretRef', 'database-app-url'), createObject('name', 'DATABASE_POOL_MAX', 'value', '5'), createObject('name', 'BETTER_AUTH_SECRET', 'secretRef', 'better-auth-secret'), createObject('name', 'WELCOME_PEPPER', 'secretRef', 'welcome-pepper'), createObject('name', 'RATE_LIMIT_SALT', 'secretRef', 'rate-limit-salt')), createArray(createObject('name', 'NEXT_PUBLIC_SITE_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl'))), createObject('name', 'BETTER_AUTH_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl')))), createArray(createObject('name', 'MAWICA_DEPLOY_ENV', 'value', 'production'), createObject('name', 'TRUSTED_PROXY_HOPS', 'value', '1'), createObject('name', 'EMAIL_PROVIDER', 'value', parameters('emailProvider')), createObject('name', 'MAWICA_DISABLE_EXTERNAL_EMAIL', 'value', parameters('disableExternalEmail')), createObject('name', 'EMAIL_DELIVERY_ENABLED', 'value', parameters('emailDeliveryEnabled'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'EMAIL_FROM_AUTH', 'value', parameters('emailFromAuth')), createObject('name', 'RESEND_API_KEY', 'secretRef', 'resend-api-key')), createArray()), if(or(empty(parameters('moderationNotifyEmail')), not(equals(parameters('emailProvider'), 'resend'))), createArray(), createArray(createObject('name', 'MODERATION_NOTIFY_EMAIL', 'value', parameters('moderationNotifyEmail')))), if(empty(parameters('authTrustedOrigins')), createArray(), createArray(createObject('name', 'AUTH_TRUSTED_ORIGINS', 'value', parameters('authTrustedOrigins')))), if(parameters('betaAllowlistReady'), createArray(createObject('name', 'MAWICA_BETA_ALLOWLIST', 'secretRef', 'beta-tester-allowlist')), createArray()), createArray(createObject('name', 'MAWICA_REGISTRATION_MODE', 'value', parameters('registrationMode')), createObject('name', 'MAWICA_RELEASE', 'value', parameters('releaseMode'))), if(and(contains(parameters('existingSecrets'), 'turnstile-secret-key'), not(empty(parameters('turnstileSiteKey')))), createArray(createObject('name', 'TURNSTILE_SITE_KEY', 'value', parameters('turnstileSiteKey')), createObject('name', 'TURNSTILE_SECRET_KEY', 'secretRef', 'turnstile-secret-key')), createArray()), if(equals(parameters('restoreLock'), '1'), createArray(createObject('name', 'MAWICA_RESTORE_LOCK', 'value', '1')), createArray()))]",
+              "env": "[concat(createArray(createObject('name', 'NODE_ENV', 'value', 'production'), createObject('name', 'HOSTNAME', 'value', '0.0.0.0'), createObject('name', 'PORT', 'value', '8080'), createObject('name', 'DATABASE_URL', 'secretRef', 'database-app-url'), createObject('name', 'DATABASE_POOL_MAX', 'value', '5'), createObject('name', 'BETTER_AUTH_SECRET', 'secretRef', 'better-auth-secret'), createObject('name', 'WELCOME_PEPPER', 'secretRef', 'welcome-pepper'), createObject('name', 'RATE_LIMIT_SALT', 'secretRef', 'rate-limit-salt')), createArray(createObject('name', 'NEXT_PUBLIC_SITE_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl'))), createObject('name', 'BETTER_AUTH_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl')))), createArray(createObject('name', 'MAWICA_DEPLOY_ENV', 'value', 'production'), createObject('name', 'TRUSTED_PROXY_HOPS', 'value', '1'), createObject('name', 'EMAIL_PROVIDER', 'value', parameters('emailProvider')), createObject('name', 'MAWICA_DISABLE_EXTERNAL_EMAIL', 'value', parameters('disableExternalEmail')), createObject('name', 'EMAIL_DELIVERY_ENABLED', 'value', parameters('emailDeliveryEnabled'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'EMAIL_FROM_AUTH', 'value', parameters('emailFromAuth')), createObject('name', 'RESEND_API_KEY', 'secretRef', 'resend-api-key')), createArray()), if(or(empty(parameters('moderationNotifyEmail')), not(equals(parameters('emailProvider'), 'resend'))), createArray(), createArray(createObject('name', 'MODERATION_NOTIFY_EMAIL', 'value', parameters('moderationNotifyEmail')))), if(empty(parameters('authTrustedOrigins')), createArray(), createArray(createObject('name', 'AUTH_TRUSTED_ORIGINS', 'value', parameters('authTrustedOrigins')))), if(parameters('betaAllowlistReady'), createArray(createObject('name', 'MAWICA_BETA_ALLOWLIST', 'secretRef', 'beta-tester-allowlist')), createArray()), createArray(createObject('name', 'MAWICA_REGISTRATION_MODE', 'value', parameters('registrationMode')), createObject('name', 'MAWICA_RELEASE', 'value', parameters('releaseMode')), createObject('name', 'TURNSTILE_ENABLED', 'value', parameters('turnstileEnabled'))), if(and(contains(parameters('existingSecrets'), 'turnstile-secret-key'), not(empty(parameters('turnstileSiteKey')))), createArray(createObject('name', 'TURNSTILE_SITE_KEY', 'value', parameters('turnstileSiteKey')), createObject('name', 'TURNSTILE_SECRET_KEY', 'secretRef', 'turnstile-secret-key')), createArray()), if(equals(parameters('restoreLock'), '1'), createArray(createObject('name', 'MAWICA_RESTORE_LOCK', 'value', '1')), createArray()))]",
               "probes": [
                 {
                   "type": "Startup",
@@ -947,6 +953,46 @@
               "timeAggregation": "Count",
               "operator": "GreaterThan",
               "threshold": 10,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              }
+            }
+          ]
+        },
+        "actions": {
+          "actionGroups": [
+            "[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-prd')]"
+          ]
+        }
+      }
+    },
+    {
+      "condition": "[not(empty(parameters('alertEmail')))]",
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-auth-abuse",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-prd')]"
+      ],
+      "properties": {
+        "description": "Abnormal sign-in activity in 15 minutes: more than 30 sign-in code emails, any email send refused by the global email cap (cost protection), or more than 50 failed Turnstile checks. Counts fixed log codes only (no addresses).",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[resourceId('Microsoft.OperationalInsights/workspaces', variables('lawName'))]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "union isfuzzy=true ContainerAppConsoleLogs_CL, (datatable(TimeGenerated:datetime, Log_s:string, Reason_s:string)[]) | where column_ifexists('ContainerAppName_s', '') == 'ca-mawica-prd' and (Log_s has '\"event\":\"email.send\"' or Log_s has '\"event\":\"turnstile.verify\"') | summarize codes=countif(Log_s has '\"purpose\":\"auth-code\"'), capped=countif(Log_s has '\"outcome\":\"rate_limited\"'), challengeFails=countif(Log_s has '\"event\":\"turnstile.verify\"' and Log_s has '\"outcome\":\"fail\"') | where codes > 30 or capped > 0 or challengeFails > 50",
+              "timeAggregation": "Count",
+              "operator": "GreaterThan",
+              "threshold": 0,
               "failingPeriods": {
                 "numberOfEvaluationPeriods": 1,
                 "minFailingPeriodsToAlert": 1
