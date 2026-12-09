@@ -395,14 +395,16 @@ export async function reapplyDeletionsFromRegistry(registry: DeletionRegistry, n
     await db.$transaction(async (tx) => {
       const [w] = await tx.$queryRaw<{ closedAt: Date | null }[]>`SELECT "closedAt" FROM "CreditAccount" WHERE id = ${e.accountId}::uuid FOR UPDATE`;
       const [u] = await tx.$queryRaw<{ id: string }[]>`SELECT id::text FROM "user" WHERE id = ${e.userId}::uuid`;
-      if (!w) return; // the wallet predates nothing we know of: nothing to reapply
+      // OL-30: a snapshot can hold the user row without its wallet (the wallet is created right after sign-up, or lazily): the personal
+      // data is still removed; only the wallet-bound steps (closing, the marker, subscriptions) need the wallet.
+      if (!w && !u) return; // neither exists in this snapshot: nothing to reapply
       const [marker] = await tx.$queryRaw<{ n: bigint }[]>`SELECT COUNT(*) AS n FROM "AccountDeletion" WHERE "accountId" = ${e.accountId}::uuid AND status <> 'REQUESTED'`;
-      if (w.closedAt && !u && Number(marker.n) > 0) return; // already consistent
+      if (w?.closedAt && !u && Number(marker.n) > 0) return; // already consistent
       await tx.$executeRaw`UPDATE "CreditAccount" SET "closedAt" = ${now} WHERE id = ${e.accountId}::uuid AND "closedAt" IS NULL`;
       await tx.session.deleteMany({ where: { userId: e.userId } });
       await cancelAllForOwner(tx, e.userId, now);
       if (u) await removePersonalData(tx, e.userId, now, deps.media ?? postgresMediaStore);
-      if (Number(marker.n) === 0) {
+      if (w && Number(marker.n) === 0) {
         await tx.$executeRaw`
           INSERT INTO "AccountDeletion" ("accountId","userId",reference,status,"requestKey","forfeitureAcknowledged",summary,"requestedAt","identityConfirmedAt","restrictedAt","dataRemovedAt","completedAt","registeredAt","updatedAt")
           VALUES (${e.accountId}::uuid, ${e.userId}::uuid, ${e.reference}, 'COMPLETED', ${`restore_${e.reference}`}, true, '{"reapplied":true}'::jsonb, ${new Date(e.at)}, ${new Date(e.at)}, ${now}, ${now}, ${now}, ${now}, ${now})`; // no ON CONFLICT: an unexpected clash stops the restore (fail-safe)

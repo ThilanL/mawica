@@ -1,8 +1,10 @@
 import QRCode from "qrcode";
 import { env } from "@/lib/env";
 import { getPublishedCard } from "@/modules/cards/service";
+import { restoreLockActive, restoreLockedResponse } from "@/modules/account/restore-lock";
 
 export async function GET(request: Request, ctx: { params: Promise<{ slug: string }> }) {
+  if (restoreLockActive()) return restoreLockedResponse(); // OL-30
   const { slug } = await ctx.params;
   const card = await getPublishedCard(slug);
   if (!card) return new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
