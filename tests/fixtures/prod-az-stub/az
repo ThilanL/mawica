@@ -87,6 +87,10 @@ elif has("deployment", "group", "create"):
                           "revision": revision, "env": env, "reg": param("registrationMode", "invite"), "rel": param("releaseMode", "beta"),
                           "tsk": tsk if "TURNSTILE_SITE_KEY" in env else None, "alert": bool(param("alertEmail")),
                           "lock": next((x.split("=", 1)[1] for x in a if x.startswith("restoreLock=")), None)}
+            # Revision safety: a non-empty liveRevision keeps that revision at 100% (Multiple mode); empty = the new revision serves.
+            pinned = next((x.split("=", 1)[1] for x in a if x.startswith("liveRevision=")), "")
+            st["app"]["serving"] = pinned or f"ca-mawica-prd--{revision:07d}"
+            st.setdefault("live_revision_params", []).append(pinned)
         if st.get("inject_rule") and "app" in st:  # something outside prod.sh added a rule (must be caught)
             st["app"]["cidrs"] = st["app"]["cidrs"] + [{"name": "rogue", "cidr": "0.0.0.0/0"}]
             st["app"]["rules"] += 1
@@ -136,6 +140,11 @@ elif has("monitor", "log-analytics", "query"):
     raw = (starts[-1].get("args") or "")[5:]
     argv = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))) if raw else []
     out = "\n".join(["OPS env=production argv=" + json.dumps(argv), "OPS_DONE exit=%d" % st.get("ops_exit", 0)])
+elif has("containerapp", "revision", "show"):  # prod.sh: new revision URL / promote health check
+    if arg("--query") == "properties.fqdn":
+        out = arg("--revision") + ".example.azurecontainerapps.io"
+    else:
+        out = st.get("revision_state", "true\tHealthy\tRunning")
 elif has("containerapp", "ingress", "access-restriction", "remove"):  # BETA=yes / PUBLIC=yes: remove the remaining allow rules
     app = st["app"]
     app["cidrs"] = [c for c in app.get("cidrs", [{"name": "owner", "cidr": "20.53.1.7/32"}] * app["rules"]) if c["name"] != arg("--rule-name")]
@@ -152,6 +161,8 @@ elif has("containerapp", "show"):
             else [{"name": "owner", "ipAddressRange": "20.53.1.7/32", "action": "Allow"}] * live["rules"]
         out = json.dumps({"d": live.get("domain"), "c": live.get("cert"), "s": live.get("site"), "f": live.get("from"), "n": live.get("notify") or None, "r": rules,
                           "t": live.get("tsk"), "m": live.get("reg"), "rel": live.get("rel"), "l": live.get("lock")})
+    elif "ingress.traffic[?weight" in arg("--query"):  # prod.sh: the revision serving 100% (pinned traffic)
+        out = st["app"].get("serving") or f"ca-mawica-prd--{st['app'].get('revision', 1):07d}"
     elif arg("--query").startswith("properties.template.containers[0].env[?name=='MAWICA_RELEASE']"):  # prod.sh deploy_web: release check
         out = st.get("release_override") or st["app"].get("rel", "beta")
     elif "latestRevisionName, properties.latestReadyRevisionName]" in arg("--query"):  # prod.sh deploy_web: wait for the new revision
@@ -168,6 +179,11 @@ elif has("containerapp", "show"):
         n = st["app"].get("revision", 1)
         out = json.dumps({"state": "Succeeded", "revision": f"ca-mawica-prd--{n:07d}", "readyRevision": f"ca-mawica-prd--{n:07d}",
                           "siteUrl": st["app"].get("site"), "ipRules": st["app"]["rules"]})
+elif has("containerapp", "ingress", "traffic", "set"):  # prod.sh promote
+    rev = arg("--revision-weight").split("=")[0]
+    st.setdefault("promotions", []).append(rev)
+    if not st.get("traffic_set_ignored"):
+        st["app"]["serving"] = rev
 else:
     print("stub az: unexpected call: " + " ".join(a[:4]), file=sys.stderr)
     rc = 3

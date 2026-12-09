@@ -199,6 +199,13 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
     siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}" moderationNotifyEmail="$notify"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$secrets" ingressAllowCidrs="$cidrs"
     betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" restoreLock="$rlock" alertEmail="${ALERT_EMAIL:-}")
+  # Revision safety (9 Dec 2026): the app runs in Multiple revision mode with 100% pinned to a named revision. A deployment keeps that
+  # revision at 100% and every earlier revision active (rollback); the new revision starts at 0% until `promote`. Without this the
+  # template's Single mode deactivated every other revision. Empty only before the first web deployment.
+  liverev="$(az containerapp show -g "$RG" -n "$APP" --query "(properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName) || properties.latestReadyRevisionName" -o tsv 2>/dev/null | tr -d '\r' || true)"
+  [[ -z "$liverev" || "$liverev" =~ ^${APP}--[a-z0-9-]{1,40}$ ]] || { echo "STOP: could not identify the live revision ($liverev)" >&2; exit 1; }
+  [[ -z "$liverev" ]] || echo "live revision $liverev keeps 100% of traffic; the new revision starts at 0% (move it with: APPROVED=yes $0 promote <revision>)"
+  APP_ARGS+=(liveRevision="$liverev")
 }
 # The four database secrets written by `roles` (new passwords and the connection URLs built from them).
 DB_SECRETS=(pg-app-password pg-migrate-password database-app-url database-migrate-url)
@@ -275,12 +282,20 @@ deploy_web() { local i ok=0 rules names want live_rel  # plus latest/ready/n bel
     rules="$(az containerapp show -g "$RG" -n "$APP" --query "length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)" -o tsv)"
     [[ "${rules:-0}" == 0 ]] || { echo "STOP: ingress rules remain after the $label open ($rules)" >&2; exit 1; }
     if [[ "${PUBLIC:-}" == yes ]]; then
-      echo "official launch: the website is reachable worldwide and publicly released (release=public; registration=$reg)."
+      if [[ -n "${liverev:-}" && "$latest" != "$liverev" ]]; then   # pinned traffic: the public release serves only after promote
+        echo "official launch prepared: the website is reachable worldwide; revision $latest (release=public; registration=$reg) is at 0% until promoted"
+      else
+        echo "official launch: the website is reachable worldwide and publicly released (release=public; registration=$reg)."
+      fi
     else
       echo "closed beta: the website is reachable worldwide. Registration uses the approved email allowlist. This is not the official launch."
     fi
   fi
-  az containerapp show -g "$RG" -n "$APP" --query "{state:properties.provisioningState, running:properties.runningStatus, revision:properties.latestRevisionName, readyRevision:properties.latestReadyRevisionName, siteUrl:properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], release:properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], url:properties.configuration.ingress.fqdn, domain:properties.configuration.ingress.customDomains[0].name, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)}" -o json; }
+  if [[ -n "${liverev:-}" && "$latest" != "$liverev" ]]; then
+    echo "new revision $latest is ready at 0% traffic; $liverev still serves 100%. Validate it at https://$(az containerapp revision show -g "$RG" -n "$APP" --revision "$latest" --query properties.fqdn -o tsv | tr -d '\r')"
+    echo "then: APPROVED=yes $0 promote $latest      (roll back afterwards with: APPROVED=yes $0 promote $liverev)"
+  fi
+  az containerapp show -g "$RG" -n "$APP" --query "{state:properties.provisioningState, running:properties.runningStatus, traffic:properties.configuration.ingress.traffic, revision:properties.latestRevisionName, readyRevision:properties.latestReadyRevisionName, siteUrl:properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], release:properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], url:properties.configuration.ingress.fqdn, domain:properties.configuration.ingress.customDomains[0].name, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)}" -o json; }
 mirror_postgres() { local a; a="$(acr)"; az acr repository show -n "$a" --image mirror/postgres:17 -o none 2>/dev/null || az acr import -n "$a" --source docker.io/library/postgres:17 --image mirror/postgres:17 -o none; }
 # After the passwords are in Key Vault: re-deploy the jobs WITHOUT new passwords until the new secret grants are effective (up to ~10
 # minutes), then run the role job, which sets the PostgreSQL passwords from Key Vault. Safe to repeat.
@@ -429,6 +444,19 @@ PY
       --query properties.provisioningState -o tsv || { rm -f "$tmp"; exit 1; }
     rm -f "$tmp"
     echo "stored beta-tester-allowlist (the addresses were not printed). The next APPROVED web deployment wires it. BETA=yes is a separate later run." ;;
+  promote)
+    # Moves 100% of traffic to ONE ready, healthy revision (the new one after `web`, or the previous one to roll back). Every other
+    # revision stays active at 0% (deactivating one is a separate, approved step).
+    [[ "${APPROVED:-}" == yes ]] || { echo "STOP: re-run with APPROVED=yes once the owner has approved moving production traffic" >&2; exit 1; }
+    [[ "$TAG" =~ ^${APP}--[a-z0-9-]{1,40}$ ]] || { echo "usage: APPROVED=yes $0 promote ${APP}--<suffix>" >&2; exit 2; }
+    s="$(az containerapp revision show -g "$RG" -n "$APP" --revision "$TAG" --query "[properties.active, properties.healthState, properties.runningState]" -o tsv 2>/dev/null | tr -d '\r' | tr '\n\t' '  ')"
+    read -r act health run _ <<< "$s"
+    [[ "$act" == true && "$health" == Healthy && "$run" == Running* ]] || { echo "STOP: $TAG is not active, Healthy and Running (active=${act:-?} health=${health:-?} running=${run:-?}); traffic unchanged" >&2; exit 1; }
+    prev="$(az containerapp show -g "$RG" -n "$APP" --query "(properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName) || properties.latestReadyRevisionName" -o tsv | tr -d '\r')"
+    az containerapp ingress traffic set -g "$RG" -n "$APP" --revision-weight "$TAG=100" -o none
+    now="$(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName" -o tsv | tr -d '\r')"
+    [[ "$now" == "$TAG" ]] || { echo "STOP: traffic did not move to $TAG (now: ${now:-?}); check: az containerapp ingress traffic show -g $RG -n $APP" >&2; exit 1; }
+    echo "promoted: $TAG serves 100% (previous: ${prev:-?}, still active at 0%). Roll back: APPROVED=yes $0 promote ${prev:-<revision>}" ;;
   app-what-if)
     need_tag; [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params
     # Full ARM template validation first (what-if alone does not reject e.g. a dependsOn on a resource outside the template; PR #38).
@@ -497,5 +525,5 @@ PY
     rc=0; run_ops "$@" || rc=$?; exit "$rc" ;;
   status)
     az containerapp show -g "$RG" -n "$APP" --query "{revision:properties.latestRevisionName, release:properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`), domain:properties.configuration.ingress.customDomains[0].name}" -o table ;;
-  *) echo "usage: $0 preflight|what-if|create|email-secret|turnstile-secret|beta-allowlist|app-what-if|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy [tag] | ops [tag] -- <args>" >&2; exit 2 ;;
+  *) echo "usage: $0 preflight|what-if|create|email-secret|turnstile-secret|beta-allowlist|app-what-if|promote <revision>|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy [tag] | ops [tag] -- <args>" >&2; exit 2 ;;
 esac
