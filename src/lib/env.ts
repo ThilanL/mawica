@@ -60,6 +60,11 @@ const schema = z.object({
   /** Cloudflare Turnstile (modules/security/turnstile.ts). The site key is public; the secret is server-only (Key Vault). */
   TURNSTILE_SITE_KEY: z.string().optional(),
   TURNSTILE_SECRET_KEY: z.string().optional(),
+  /**
+   * Server-only switch: exactly "0" turns Turnstile off (deferred at launch; docs/launch/turnstile-deferral.md). Not an enum on purpose:
+   * any other value, including a typo, keeps the check ON rather than crashing the app.
+   */
+  TURNSTILE_ENABLED: z.string().optional(),
   /** "1" forces the bot check even outside production public mode (staging rehearsal). */
   MAWICA_TURNSTILE_REQUIRED: z.enum(["0", "1"]).optional(),
 });

@@ -81,6 +81,7 @@ async function handle(req: Request, method: "GET" | "POST") {
       const blocked = [byEmail, byIp, bySubnet, global].find((r) => !r.allowed);
       if (blocked) return tooMany(blocked.retryAfterSeconds);
       // Bot check (public registration): after the cheap limits, before any email. Required but unconfigured = nothing is sent.
+      // TURNSTILE_ENABLED=0 (server setting only) gives "disabled": the check is skipped and every other control above and below still applies.
       const challenge = await checkTurnstile(body.turnstileToken, ip);
       if (challenge === "unavailable") return json(INVITE_CLOSED, 503, { "Retry-After": "60" });
       if (challenge === "fail") return json(CHALLENGE_FAILED, 400);

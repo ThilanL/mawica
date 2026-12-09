@@ -80,7 +80,7 @@ describe("production workload (infra/production/app.json): free-only", () => {
 
   it("alerts: health availability test, server-error spike and restarts, only when an alert address is given", () => {
     const alerts = app.resources.filter((r) => /actionGroups|webtests|metricAlerts|scheduledQueryRules/.test(r.type));
-    expect(alerts.map((r) => r.name).sort()).toEqual(["ag-mawica-prd", "alert-mawica-prd-health-down", "alert-mawica-prd-restarts", "alert-mawica-prd-server-errors", "webtest-mawica-prd-health"]);
+    expect(alerts.map((r) => r.name).sort()).toEqual(["ag-mawica-prd", "alert-mawica-prd-auth-abuse", "alert-mawica-prd-health-down", "alert-mawica-prd-restarts", "alert-mawica-prd-server-errors", "webtest-mawica-prd-health"]);
     for (const r of alerts) expect(r.condition).toMatch(/^\[(and\()?not\(empty\(parameters\('alertEmail'\)\)\)/); // availability: public ingress only (below)
     expect(JSON.stringify(alerts)).toContain('\\"scope\\":\\"server_error\\"');
   });
@@ -419,7 +419,7 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
     // The actual schema of ContainerAppConsoleLogs_CL in production before the web app ever logged (7 December 2026): no ContainerAppName_s.
     const freshConsole = new Set("TenantId SourceSystem MG ManagementGroupName TimeGenerated Computer RawData _timestamp_d Category time_t ContainerName_s ContainerImage_s EnvironmentName_s ContainerJobName_s Stream_s ContainerGroupName_s ContainerGroupId_g ContainerId_g Log_s Type _ResourceId".split(" "));
     const rules = app.resources.filter((r) => r.type === "Microsoft.Insights/scheduledQueryRules") as (Res & { properties: { criteria: { allOf: { query: string }[] } } })[];
-    expect(rules.map((r) => r.name).sort()).toEqual(["alert-mawica-prd-restarts", "alert-mawica-prd-server-errors"]);
+    expect(rules.map((r) => r.name).sort()).toEqual(["alert-mawica-prd-auth-abuse", "alert-mawica-prd-restarts", "alert-mawica-prd-server-errors"]);
     for (const r of rules) for (const { query } of r.properties.criteria.allOf) {
       expect(query).toMatch(/^union isfuzzy=true ContainerApp(Console|System)Logs_CL, \(datatable\(/); // a missing table is not an error
       const bare = query.replace(/column_ifexists\('[A-Za-z_]+', ''\)/g, "").replace(/datatable\([^)]*\)/g, "");
@@ -427,13 +427,16 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
       expect(query).toContain("column_ifexists('ContainerAppName_s', '') == 'ca-mawica-prd'");
     }
     expect(JSON.stringify(rules)).toContain('\\"scope\\":\\"server_error\\"'); // server-error requirement kept
+    // Turnstile deferral (10 Dec 2026): abnormal sign-in activity alerts on fixed log codes only (sign-in code volume, the global email cap, challenge failures)
+    const abuse = JSON.stringify(rules.find((r) => r.name === "alert-mawica-prd-auth-abuse"));
+    for (const s of ['\\"purpose\\":\\"auth-code\\"', '\\"outcome\\":\\"rate_limited\\"', '\\"event\\":\\"turnstile.verify\\"', "codes > 30", "capped > 0"]) expect(abuse).toContain(s);
   });
 
   it("the availability test and its alert exist only once ingress is public (403 from Azure probes while private)", () => {
     for (const n of ["webtest-mawica-prd-health", "alert-mawica-prd-health-down"]) {
       expect(app.resources.find((r) => r.name === n)?.condition).toBe("[and(not(empty(parameters('alertEmail'))), empty(parameters('ingressAllowCidrs')))]");
     }
-    for (const n of ["ag-mawica-prd", "alert-mawica-prd-restarts", "alert-mawica-prd-server-errors"]) {
+    for (const n of ["ag-mawica-prd", "alert-mawica-prd-auth-abuse", "alert-mawica-prd-restarts", "alert-mawica-prd-server-errors"]) {
       expect(app.resources.find((r) => r.name === n)?.condition).toBe("[not(empty(parameters('alertEmail')))]");
     }
   });
@@ -778,7 +781,7 @@ describe("PUBLIC=yes: the official launch run (OL-05), release setting (OL-03) a
   const SITE_KEY = "0x4AAAAAAAtestSiteKey00";
   const SECRETS = ["database-url", "better-auth-secret", "welcome-pepper", "rate-limit-salt", "resend-api-key", "pg-app-password", "pg-migrate-password",
     "database-app-url", "database-migrate-url", "beta-tester-allowlist", "turnstile-secret-key"];
-  type App = { rules: number; cidrs: { name: string; cidr: string }[]; state: string; from: string; revision: number; env: string[]; reg: string; rel: string; tsk: string | null; alert: boolean };
+  type App = { rules: number; cidrs: { name: string; cidr: string }[]; state: string; from: string; revision: number; env: string[]; reg: string; rel: string; tsk: string | null; alert: boolean; te?: string };
   type St = { secrets: string[]; grant_delay: number; arm_incremental?: boolean; app?: App; deployments?: unknown[]; previews?: unknown[]; removed_rules?: string[]; last_web_cidrs?: unknown; release_override?: string };
   // The live app today: the closed beta (worldwide, invite-only, Turnstile wired, beta release), revision 3.
   const closedBeta = (extra: Partial<App> = {}): St => ({ secrets: SECRETS, grant_delay: -5, arm_incremental: true,
@@ -905,5 +908,41 @@ describe("PUBLIC=yes: the official launch run (OL-05), release setting (OL-03) a
     expect(pub.out).toContain("STOP: REGISTRATION=public needs the Turnstile secret");
     // app.json: both variables sit behind the one condition on the site key (and the secret)
     expect(read("infra/production/app.json")).toContain("if(and(contains(parameters('existingSecrets'), 'turnstile-secret-key'), not(empty(parameters('turnstileSiteKey')))), createArray(createObject('name', 'TURNSTILE_SITE_KEY', 'value', parameters('turnstileSiteKey')), createObject('name', 'TURNSTILE_SECRET_KEY', 'secretRef', 'turnstile-secret-key')), createArray())");
+  });
+
+  it("TURNSTILE=off|on sets TURNSTILE_ENABLED (default on, carried forward); public registration may run without Turnstile only when it is off", () => {
+    // default: on, and the template always sets the variable
+    const dflt = prod("web", closedBeta(), { APPROVED: "yes", BETA: "yes" });
+    expect(dflt.status, dflt.out).toBe(0);
+    expect(dflt.st.app?.te).toBe("1");
+    expect(dflt.out).toContain("Turnstile: on (TURNSTILE_ENABLED=1).");
+    // off: an explicit, owner-run setting; the keys stay wired for a later reactivation
+    const off = prod("web", closedBeta(), { APPROVED: "yes", BETA: "yes", TURNSTILE: "off" });
+    expect(off.status, off.out).toBe(0);
+    expect(off.st.app?.te).toBe("0");
+    expect(off.st.app?.env).toEqual(expect.arrayContaining(["TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"]));
+    expect(off.out).toContain("Turnstile: OFF (TURNSTILE_ENABLED=0");
+    // carried forward: an unrelated run keeps it off; TURNSTILE=on turns it back on
+    const kept = prod("web", { ...off.st, deployments: [] }, { APPROVED: "yes", BETA: "yes" });
+    expect(kept.st.app?.te).toBe("0");
+    const back = prod("web", { ...off.st, deployments: [] }, { APPROVED: "yes", BETA: "yes", TURNSTILE: "on" });
+    expect(back.st.app?.te).toBe("1");
+    // anything else is refused
+    const bad = prod("web", closedBeta(), { APPROVED: "yes", BETA: "yes", TURNSTILE: "maybe" });
+    expect(bad.status).toBe(1);
+    expect(bad.out).toContain("STOP: TURNSTILE must be on or off");
+    // public registration without a configured Turnstile: refused while on, allowed (and announced) when deferred
+    const pubOn = prod("web", ownerOnly(), { ...LAUNCH, TURNSTILE_SITE_KEY: "none" });
+    expect(pubOn.status).toBe(1);
+    expect(pubOn.out).toContain("or TURNSTILE=off (owner-approved deferral)");
+    const pubOff = prod("web", ownerOnly(), { ...LAUNCH, TURNSTILE_SITE_KEY: "none", TURNSTILE: "off" });
+    expect(pubOff.status, pubOff.out).toBe(0);
+    expect(pubOff.st.app?.te).toBe("0");
+    expect(pubOff.st.app?.reg).toBe("public");
+    expect(pubOff.out).toContain("Turnstile is DEFERRED (off)");
+    // app.json: one parameter, "1" by default, only "1" or "0", always present on the web container
+    const app = JSON.parse(read("infra/production/app.json"));
+    expect(app.parameters.turnstileEnabled).toMatchObject({ type: "string", defaultValue: "1", allowedValues: ["1", "0"] });
+    expect(read("infra/production/app.json")).toContain("createObject('name', 'TURNSTILE_ENABLED', 'value', parameters('turnstileEnabled'))");
   });
 });
