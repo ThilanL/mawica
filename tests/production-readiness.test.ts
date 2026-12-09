@@ -308,7 +308,7 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
     expect(r.status).toBe(0);
     expect(r.st.last_web_cidrs).toEqual([{ name: "owner", cidr: "20.53.1.7/32" }]);
     expect(r.st.deployments?.every((d) => !d.passwords)).toBe(true);
-    // a Failed app that somehow has no rule: refused before any deployment unless LAUNCH=yes
+    // a Failed app that somehow has no rule: refused before any deployment unless BETA=yes or PUBLIC=yes
     const none = run("web", { ...partial, app: { rules: 0, state: "Failed", from: "no-reply@mail.mawica.com" } } as State, { APPROVED: "yes", OWNER_CIDR: "" });
     expect(none.status).toBe(1);
     expect(none.out).toContain("STOP: no ingress restriction would apply");
@@ -469,7 +469,7 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
       expect(py([listFile(good), "0.0.0.0/0", "2026-12-07"]).status).toBe(1); // the owner rule is checked here too
     });
 
-    it("adds the DigiCert ranges next to the owner rule; never public, never without the owner, never with LAUNCH", () => {
+    it("adds the DigiCert ranges next to the owner rule; never public, never without the owner, never with BETA, PUBLIC or the retired LAUNCH", () => {
       const r = run("web", ready(), { ...env, CERT_VALIDATION: "yes" });
       expect(r.status, r.out).toBe(0);
       const rules = r.st.last_web_cidrs as Rule[];
@@ -477,7 +477,7 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
       expect(rules.slice(1).map((x) => x.cidr)).toEqual(list.cidrs);
       expect(r.out).toContain("certificate-validation mode");
       expect(r.out).toContain("NOT public");
-      for (const extra of [{ LAUNCH: "yes" }, { OWNER_CIDR: "" }, { OWNER_CIDR: "0.0.0.0/0" }] as Record<string, string>[]) {
+      for (const extra of [{ LAUNCH: "yes" }, { BETA: "yes" }, { PUBLIC: "yes", ALERTS: "yes" }, { OWNER_CIDR: "" }, { OWNER_CIDR: "0.0.0.0/0" }] as Record<string, string>[]) {
         const x = run("web", ready(), { ...env, CERT_VALIDATION: "yes", ...extra });
         expect(x.status, JSON.stringify(extra)).toBe(1);
         expect(x.st.deployments, JSON.stringify(extra)).toBeUndefined();
@@ -667,5 +667,138 @@ describe("B12 operator path: templates and prod.sh ops modes (local only; the az
     expect(wf).toContain('docker build --target jobs -t "$ACR_LOGIN/mawica/jobs:$tag" .');
     expect(wf).toContain("for img in web migrate jobs; do");
     expect(wf).not.toMatch(/caj-mawica-prd-ops/); // the workflow never starts or updates the operator job
+  });
+});
+
+describe("PUBLIC=yes: the official launch run (OL-05), release setting (OL-03) and TURNSTILE_SITE_KEY=none (OL-31); az stand-in, no Azure", () => {
+  const STUB = resolve(ROOT, "tests/fixtures/prod-az-stub");
+  const TTY = resolve(ROOT, "tests/fixtures/tty-run.py");
+  const SITE_KEY = "0x4AAAAAAAtestSiteKey00";
+  const SECRETS = ["database-url", "better-auth-secret", "welcome-pepper", "rate-limit-salt", "resend-api-key", "pg-app-password", "pg-migrate-password",
+    "database-app-url", "database-migrate-url", "beta-tester-allowlist", "turnstile-secret-key"];
+  type App = { rules: number; cidrs: { name: string; cidr: string }[]; state: string; from: string; revision: number; env: string[]; reg: string; rel: string; tsk: string | null; alert: boolean };
+  type St = { secrets: string[]; grant_delay: number; arm_incremental?: boolean; app?: App; deployments?: unknown[]; previews?: unknown[]; removed_rules?: string[]; last_web_cidrs?: unknown; release_override?: string };
+  // The live app today: the closed beta (worldwide, invite-only, Turnstile wired, beta release), revision 3.
+  const closedBeta = (extra: Partial<App> = {}): St => ({ secrets: SECRETS, grant_delay: -5, arm_incremental: true,
+    app: { rules: 0, cidrs: [], state: "Succeeded", from: "no-reply@mail.mawica.com", revision: 3, reg: "invite", rel: "beta", tsk: SITE_KEY,
+      env: ["MAWICA_REGISTRATION_MODE", "MAWICA_RELEASE", "TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY", "MAWICA_BETA_ALLOWLIST"], alert: false, ...extra } });
+  const ownerOnly = (): St => closedBeta({ rules: 1, cidrs: [{ name: "owner", cidr: "20.53.1.7/32" }] });
+  /** Runs prod.sh against the stand-in. ALERTS=yes runs it under a pseudo-terminal that types a placeholder alert address. */
+  const prod = (mode: string, initial: St, extra: Record<string, string> = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "prod-public-"));
+    const state = join(dir, "state.json");
+    writeFileSync(state, JSON.stringify(initial));
+    const cmd = [resolve(ROOT, "infra/production/prod.sh"), mode, "ce9f4ca7c0bd"];
+    const env = { ...process.env, PATH: `${STUB}:${process.env.PATH}`, HOME: dir, STUB_STATE: state, AZURE_CONFIG_DIR: join(dir, "az"),
+      PROD_SUBSCRIPTION: "11111111-2222-3333-4444-555555555555", OWNER_CIDR: "", EMAIL_FROM_AUTH: "no-reply@mail.mawica.com", TTY_INPUT: "alerts@example.test", ...extra };
+    const r = extra.ALERTS === "yes" ? spawnSync("python3", ["-I", TTY, "bash", ...cmd], { encoding: "utf8", env }) : spawnSync("bash", cmd, { encoding: "utf8", input: "", env });
+    return { status: r.status, out: `${r.stdout}${r.stderr}`, st: JSON.parse(readFileSync(state, "utf8")) as St };
+  };
+  const LAUNCH = { APPROVED: "yes", PUBLIC: "yes", ALERTS: "yes", REGISTRATION: "public" };
+
+  it("app.json: one release parameter, beta by default, wired as MAWICA_RELEASE next to the registration mode", () => {
+    const p = (app.parameters as Record<string, { defaultValue?: unknown; allowedValues?: unknown }>).releaseMode;
+    expect(p.defaultValue).toBe("beta");
+    expect(p.allowedValues).toEqual(["beta", "public"]);
+    expect(read("infra/production/app.json")).toContain("createObject('name', 'MAWICA_RELEASE', 'value', parameters('releaseMode'))");
+  });
+
+  it("the launch run removes every IP rule after the new revision is ready, sets release=public and opens registration", () => {
+    const r = prod("web", ownerOnly(), LAUNCH);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("OFFICIAL LAUNCH (PUBLIC=yes)");
+    expect(r.st.last_web_cidrs).toEqual([]);
+    expect(r.st.removed_rules).toEqual(["owner"]);
+    expect(r.st.app).toMatchObject({ rules: 0, rel: "public", reg: "public", tsk: SITE_KEY, alert: true });
+    expect(r.out).toMatch(/revision ca-mawica-prd--0000004 is ready; removing the remaining ingress allow rules[\s\S]*official launch: the website is reachable worldwide and publicly released \(release=public; registration=public\)/);
+    expect(r.out).not.toContain("alerts@example.test\n{"); // the address is typed at the prompt, never printed in the summary
+  });
+
+  it("app-what-if previews the launch with the same guards (validation + what-if, no deployment)", () => {
+    const r = prod("app-what-if", closedBeta(), { PUBLIC: "yes", ALERTS: "yes", REGISTRATION: "public" });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("ARM template validation: passed");
+    expect(r.st.previews).toHaveLength(2);
+    expect(r.st.deployments).toBeUndefined();
+    const refused = prod("app-what-if", closedBeta(), { PUBLIC: "yes", REGISTRATION: "public" });
+    expect(refused.status).toBe(1);
+    expect(refused.out).toContain("STOP: PUBLIC=yes needs ALERTS=yes");
+    expect(refused.st.previews).toBeUndefined();
+  });
+
+  it("PUBLIC=yes requires ALERTS=yes and is exclusive with BETA and CERT_VALIDATION; LAUNCH=yes is retired", () => {
+    const cases: [Record<string, string>, string][] = [
+      [{ APPROVED: "yes", PUBLIC: "yes" }, "STOP: PUBLIC=yes needs ALERTS=yes"],
+      [{ ...LAUNCH, BETA: "yes" }, "STOP: BETA=yes and PUBLIC=yes are exclusive"],
+      [{ ...LAUNCH, CERT_VALIDATION: "yes", OWNER_CIDR: "20.53.1.7/32" }, "STOP: CERT_VALIDATION=yes and PUBLIC=yes are exclusive"],
+      [{ APPROVED: "yes", LAUNCH: "yes", ALERTS: "yes" }, "STOP: LAUNCH=yes is retired"],
+    ];
+    for (const [env, msg] of cases) {
+      const r = prod("web", ownerOnly(), env);
+      expect(r.status, JSON.stringify(env)).toBe(1);
+      expect(r.out, JSON.stringify(env)).toContain(msg);
+      expect(r.st.deployments, JSON.stringify(env)).toBeUndefined();
+      expect(r.st.removed_rules, JSON.stringify(env)).toBeUndefined();
+    }
+  });
+
+  it("REGISTRATION=public is accepted only with PUBLIC=yes (not with BETA=yes, not owner-only)", () => {
+    for (const env of [{ APPROVED: "yes", BETA: "yes", REGISTRATION: "public" }, { APPROVED: "yes", OWNER_CIDR: "20.53.1.7/32", REGISTRATION: "public" }] as Record<string, string>[]) {
+      const r = prod("web", closedBeta(), env);
+      expect(r.status, JSON.stringify(env)).toBe(1);
+      expect(r.out).toContain("STOP: REGISTRATION=public is allowed only with PUBLIC=yes");
+      expect(r.st.deployments).toBeUndefined();
+    }
+  });
+
+  it("after the launch a run without PUBLIC=yes cannot carry public registration forward; with REGISTRATION=invite it rolls back to beta", () => {
+    const launched = prod("web", ownerOnly(), LAUNCH).st;
+    const carried = prod("web", { ...launched, deployments: [] }, { APPROVED: "yes", BETA: "yes" });
+    expect(carried.status).toBe(1);
+    expect(carried.out).toContain("the live app has public registration");
+    expect(carried.st.app?.rel).toBe("public"); // nothing deployed
+    const back = prod("web", { ...launched, deployments: [] }, { APPROVED: "yes", BETA: "yes", REGISTRATION: "invite" });
+    expect(back.status, back.out).toBe(0);
+    expect(back.out).toContain("note: the live app is publicly released; this run returns it to the beta release");
+    expect(back.st.app).toMatchObject({ rel: "beta", reg: "invite", rules: 0 });
+    // re-running the launch keeps it public (every later web run after the launch is PUBLIC=yes)
+    const again = prod("web", { ...launched, deployments: [] }, { APPROVED: "yes", PUBLIC: "yes", ALERTS: "yes" });
+    expect(again.status, again.out).toBe(0);
+    expect(again.st.app).toMatchObject({ rel: "public", reg: "public" });
+  });
+
+  it("every other mode deploys the beta release (the release is never carried forward)", () => {
+    for (const env of [{ APPROVED: "yes", BETA: "yes" }, { APPROVED: "yes", OWNER_CIDR: "20.53.1.7/32" }] as Record<string, string>[]) {
+      const r = prod("web", closedBeta({ rel: "beta" }), env);
+      expect(r.status, r.out).toBe(0);
+      expect(r.st.app?.rel, JSON.stringify(env)).toBe("beta");
+    }
+  });
+
+  it("stops if the running revision does not have the release that was deployed", () => {
+    const r = prod("web", { ...ownerOnly(), release_override: "beta" }, LAUNCH);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("STOP: the app runs release 'beta', not the deployed 'public'");
+    expect(r.st.removed_rules).toBeUndefined(); // nothing opened
+  });
+
+  it("TURNSTILE_SITE_KEY=none removes the key, and with it both Turnstile variables; an empty value still carries the live key forward", () => {
+    const kept = prod("web", closedBeta(), { APPROVED: "yes", BETA: "yes", TURNSTILE_SITE_KEY: "" });
+    expect(kept.status, kept.out).toBe(0);
+    expect(kept.st.app?.env).toEqual(expect.arrayContaining(["TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"]));
+    const cleared = prod("web", closedBeta(), { APPROVED: "yes", BETA: "yes", TURNSTILE_SITE_KEY: "none" });
+    expect(cleared.status, cleared.out).toBe(0);
+    expect(cleared.st.app?.env).not.toContain("TURNSTILE_SITE_KEY");
+    expect(cleared.st.app?.env).not.toContain("TURNSTILE_SECRET_KEY");
+    expect(cleared.st.app?.tsk).toBeNull();
+    // the next run carries the removal forward (nothing to bring back)
+    const next = prod("web", { ...cleared.st, deployments: [] }, { APPROVED: "yes", BETA: "yes" });
+    expect(next.st.app?.env).not.toContain("TURNSTILE_SITE_KEY");
+    // public registration cannot run without Turnstile
+    const pub = prod("web", ownerOnly(), { ...LAUNCH, TURNSTILE_SITE_KEY: "none" });
+    expect(pub.status).toBe(1);
+    expect(pub.out).toContain("STOP: REGISTRATION=public needs the Turnstile secret");
+    // app.json: both variables sit behind the one condition on the site key (and the secret)
+    expect(read("infra/production/app.json")).toContain("if(and(contains(parameters('existingSecrets'), 'turnstile-secret-key'), not(empty(parameters('turnstileSiteKey')))), createArray(createObject('name', 'TURNSTILE_SITE_KEY', 'value', parameters('turnstileSiteKey')), createObject('name', 'TURNSTILE_SECRET_KEY', 'secretRef', 'turnstile-secret-key')), createArray())");
   });
 });
