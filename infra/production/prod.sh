@@ -21,6 +21,9 @@
 #     Turnstile secret + site key and is allowed only with PUBLIC=yes, unless Turnstile is deferred: TURNSTILE=off sets
 #     TURNSTILE_ENABLED=0 (no widget, no siteverify; owner decision 10 Dec 2026, docs/launch/turnstile-deferral.md) and TURNSTILE=on sets
 #     it back to 1. Carried forward from the live app when unset (default on).
+#     EMAIL=off is the emergency stop for ALL outbound email, sign-in codes included (MAWICA_DISABLE_EXTERNAL_EMAIL=1: no code is sent,
+#     every code request answers 503); EMAIL=on restores it. Carried forward from the live app when unset (default on). Takes effect when
+#     the new revision is promoted (docs/launch/turnstile-deferral.md, "Emergency stop").
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh status                app revision, URL, ingress rule count, custom domain
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops-what-if <tag>     B12 operator path: ARM validation + preview with deployAdminJob=true
 #                                                                          (operator identity, caj-mawica-prd-ops, deletion-registry storage);
@@ -97,11 +100,11 @@ secrets_json() { local v; v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault
   python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$v/secrets?api-version=2023-07-01" \
     || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
 app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
-  local live dom cert web mig pgi secrets ready tsk ts_ready tsw apps rlock notify   # cidrs, rel and reg stay global: deploy_web checks and reports them
+  local live dom cert web mig pgi secrets ready tsk ts_ready tsw eoff apps rlock notify   # cidrs, rel and reg stay global: deploy_web checks and reports them
   from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
-  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0], te: properties.template.containers[0].env[?name=='TURNSTILE_ENABLED'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0], te: properties.template.containers[0].env[?name=='TURNSTILE_ENABLED'].value | [0], x: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0]}" -o json 2>/dev/null || echo '{}')"
   # OL-30 restore lock (MAWICA_RESTORE_LOCK=1: no sessions, no dispatch, no public card content). Carried forward from the live app unless
   # RESTORE_LOCK=0|1 is set, so no later run can clear it by omission; an unreadable live app needs an explicit value.
   if [[ -z "${RESTORE_LOCK:-}" && "$live" == '{}' ]]; then   # no live settings: fine before the first web deployment, never otherwise
@@ -194,6 +197,13 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
   esac
   if [[ "$tsw" == 0 ]]; then echo "Turnstile: OFF (TURNSTILE_ENABLED=0, deferred by owner decision; TURNSTILE=on turns it back on). All other sign-in limits stay."
   else echo "Turnstile: on (TURNSTILE_ENABLED=1)."; fi
+  # Emergency email stop (MAWICA_DISABLE_EXTERNAL_EMAIL): EMAIL=off|on, else the live value, else on.
+  case "${EMAIL:-}" in
+    on) eoff=0 ;; off) eoff=1 ;;
+    "") eoff="$(printf '%s' "$live" | python3 -I -c 'import json,sys; print("1" if (json.load(sys.stdin).get("x") or "").strip() == "1" else "0")')" ;;
+    *) echo "STOP: EMAIL must be on or off" >&2; exit 1 ;;
+  esac
+  [[ "$eoff" == 0 ]] || echo "EMAIL: OFF (MAWICA_DISABLE_EXTERNAL_EMAIL=1): no sign-in codes or other email are sent once this revision serves; EMAIL=on restores it."
   if [[ "$reg" == public ]]; then
     if [[ "${PUBLIC:-}" != yes ]]; then
       [[ -n "${REGISTRATION:-}" ]] || echo "the live app has public registration: re-run with PUBLIC=yes ALERTS=yes, or REGISTRATION=invite to close it" >&2
@@ -212,7 +222,7 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
     rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
     siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}" moderationNotifyEmail="$notify"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$secrets" ingressAllowCidrs="$cidrs"
-    betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" turnstileEnabled="$tsw" restoreLock="$rlock" alertEmail="${ALERT_EMAIL:-}")
+    betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" turnstileEnabled="$tsw" disableExternalEmail="$eoff" restoreLock="$rlock" alertEmail="${ALERT_EMAIL:-}")
   # Revision safety (9 Dec 2026): the app runs in Multiple revision mode with 100% pinned to a named revision. A deployment keeps that
   # revision at 100% and every earlier revision active (rollback); the new revision starts at 0% until `promote`. Without this the
   # template's Single mode deactivated every other revision. Empty only before the first web deployment.

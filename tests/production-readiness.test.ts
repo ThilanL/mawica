@@ -781,7 +781,7 @@ describe("PUBLIC=yes: the official launch run (OL-05), release setting (OL-03) a
   const SITE_KEY = "0x4AAAAAAAtestSiteKey00";
   const SECRETS = ["database-url", "better-auth-secret", "welcome-pepper", "rate-limit-salt", "resend-api-key", "pg-app-password", "pg-migrate-password",
     "database-app-url", "database-migrate-url", "beta-tester-allowlist", "turnstile-secret-key"];
-  type App = { rules: number; cidrs: { name: string; cidr: string }[]; state: string; from: string; revision: number; env: string[]; reg: string; rel: string; tsk: string | null; alert: boolean; te?: string };
+  type App = { rules: number; cidrs: { name: string; cidr: string }[]; state: string; from: string; revision: number; env: string[]; reg: string; rel: string; tsk: string | null; alert: boolean; te?: string; x?: string };
   type St = { secrets: string[]; grant_delay: number; arm_incremental?: boolean; app?: App; deployments?: unknown[]; previews?: unknown[]; removed_rules?: string[]; last_web_cidrs?: unknown; release_override?: string };
   // The live app today: the closed beta (worldwide, invite-only, Turnstile wired, beta release), revision 3.
   const closedBeta = (extra: Partial<App> = {}): St => ({ secrets: SECRETS, grant_delay: -5, arm_incremental: true,
@@ -944,5 +944,22 @@ describe("PUBLIC=yes: the official launch run (OL-05), release setting (OL-03) a
     const app = JSON.parse(read("infra/production/app.json"));
     expect(app.parameters.turnstileEnabled).toMatchObject({ type: "string", defaultValue: "1", allowedValues: ["1", "0"] });
     expect(read("infra/production/app.json")).toContain("createObject('name', 'TURNSTILE_ENABLED', 'value', parameters('turnstileEnabled'))");
+  });
+
+  it("EMAIL=off is the emergency stop for all outbound email (MAWICA_DISABLE_EXTERNAL_EMAIL=1), carried forward until EMAIL=on", () => {
+    const dflt = prod("web", closedBeta(), { APPROVED: "yes", BETA: "yes" });
+    expect(dflt.status, dflt.out).toBe(0);
+    expect(dflt.st.app?.x).toBe("0");
+    const off = prod("web", closedBeta(), { APPROVED: "yes", BETA: "yes", EMAIL: "off" });
+    expect(off.status, off.out).toBe(0);
+    expect(off.st.app?.x).toBe("1");
+    expect(off.out).toContain("EMAIL: OFF (MAWICA_DISABLE_EXTERNAL_EMAIL=1)");
+    const kept = prod("web", { ...off.st, deployments: [] }, { APPROVED: "yes", BETA: "yes" });
+    expect(kept.st.app?.x).toBe("1");
+    const back = prod("web", { ...off.st, deployments: [] }, { APPROVED: "yes", BETA: "yes", EMAIL: "on" });
+    expect(back.st.app?.x).toBe("0");
+    const bad = prod("web", closedBeta(), { APPROVED: "yes", BETA: "yes", EMAIL: "maybe" });
+    expect(bad.status).toBe(1);
+    expect(bad.out).toContain("STOP: EMAIL must be on or off");
   });
 });

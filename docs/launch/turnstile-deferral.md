@@ -33,7 +33,7 @@ Cloudflare Turnstile is deferred for the free-first public release. It returns a
 | Welcome-credit abuse | wallet | one welcome credit per mailbox identity: `+tags` dropped, Gmail dots and googlemail folded; a tombstone survives account deletion |
 | Card creation and publishing | `/api/cards` | per-client attempt limit and per-user publish limit; media uploads limited per user per hour and day, and per IP per day |
 | Moderation and reporting | `/api/cards/[slug]/report`, ops CLI | rate-limited reports, a notice to `hello@mawica.com`, operator `reports list` and suspend |
-| Emergency stop | `prod.sh` | `REGISTRATION=invite` closes public registration (allowlist only). (The app also refuses every new code if the mode setting is ever invalid.) Rollback with `promote <previous revision>` takes seconds |
+| Emergency stop | `prod.sh` | **`EMAIL=off` stops ALL outbound email, sign-in codes included** (`MAWICA_DISABLE_EXTERNAL_EMAIL=1`: every code request answers 503 and no code is stored; tested in `tests/auth-email.test.ts`). `REGISTRATION=invite` closes public registration (allowlist only). (The app also refuses every new code if the mode setting is ever invalid.) Rollback with `promote <previous revision>` takes seconds |
 | **Abnormal sign-in alert (new in this PR)** | `app.json` `alert-mawica-prd-auth-abuse` (with `ALERTS=yes`) | in 15 minutes: more than 30 sign-in code emails, **any** refusal by the global email cap, or more than 50 failed Turnstile checks; email to the alert address |
 
 ### Residual risk without Turnstile (owner to accept)
@@ -41,6 +41,21 @@ Cloudflare Turnstile is deferred for the free-first public release. It returns a
 - **Automated sign-up abuse within the limits.** A bot rotating addresses and networks can request codes until the global caps bite: 80 emails an hour, so about 1,900 a day at most. That bounds the email cost, but legitimate users would see "try again" while the cap is exhausted. The new alert fires on the first refusal; the response is to roll back or close registration (`REGISTRATION=invite`).
 - **Fake accounts need a working mailbox.** An account exists only after the 6-digit code is entered. The welcome credit is limited to one per mailbox identity, and nothing purchasable exists (payments, subscriptions and scheduled delivery stay off).
 - Nothing in the free-first release makes mass account creation profitable; the main cost is email volume, which is capped.
+
+## Emergency stop procedure (owner; about 5 minutes)
+
+1. Create a new revision with email off, at 0%. It is the same image, with no rebuild.
+   ```bash
+   APPROVED=yes EMAIL=off <the usual settings> infra/production/prod.sh web <live tag>
+   ```
+2. Promote that revision; from then on no code or other email is sent.
+   ```bash
+   APPROVED=yes infra/production/prod.sh promote <new revision>
+   ```
+   Existing sessions keep working. Sign-in for new sessions pauses.
+3. Restore with `EMAIL=on` (a new revision, then promote it), or promote the previous revision.
+
+Faster, if the abuse is tied to the new release: roll back with `promote <previous revision>`, which takes seconds.
 
 ## Incident record (Stage B, 9 Dec 2026, preserved for post-launch remediation)
 
