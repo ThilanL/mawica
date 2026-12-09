@@ -33,7 +33,7 @@ APPROVED=yes SITE_URL=https://www.mawica.com OWNER_CIDR="$(curl -s https://api.i
 
 - `<tag>`: the launch tag, or `ce9f4ca7c0bd` to also roll back the image.
 - The www binding and certificate are carried forward. Environment variables are unchanged.
-- `prod.sh` refuses to finish if no ingress restriction would apply without `LAUNCH=yes`.
+- `prod.sh` refuses to finish if no ingress restriction would apply without `BETA=yes` or `PUBLIC=yes`. This run returns the release setting to `beta` (noindex, Beta label). If registration is public, add `REGISTRATION=invite` (prod.sh stops otherwise).
 - Then run R3, and set the GitHub variable back:
 
   ```bash
@@ -45,11 +45,11 @@ APPROVED=yes SITE_URL=https://www.mawica.com OWNER_CIDR="$(curl -s https://api.i
 ## R2: previous image, staying public
 
 ```bash
-APPROVED=yes SITE_URL=https://www.mawica.com LAUNCH=yes infra/production/prod.sh web ce9f4ca7c0bd
+APPROVED=yes SITE_URL=https://www.mawica.com PUBLIC=yes ALERTS=yes infra/production/prod.sh web <previous-tag>
 ```
 
-- Omit `ALERTS=yes`; existing alerts are kept (incremental deployment).
-- Note: `ce9f4ca7c0bd` has the **draft legal pages and scheduling**. Only use R2 if the content release is worse than that; otherwise prefer R1.
+- `PUBLIC=yes` needs `ALERTS=yes` (enter the same alert address); the release stays `public`. `<previous-tag>` must be an image with the release setting (built from 9 December 2026 or later): an older image ignores `MAWICA_RELEASE` and serves the beta noindex.
+- Note: `ce9f4ca7c0bd` has the **draft legal pages and scheduling** and predates the release setting, so it is not a public-release rollback target. Prefer R1 if no newer good image exists.
 - No migration is involved, so there is no database rollback.
 
 ## R3: silence the availability alert while private
@@ -60,7 +60,7 @@ The web test gets 403 once the IP rule is back, so `alert-mawica-prd-health-down
 az monitor metrics alert update -g rg-mawica-prod-aue -n alert-mawica-prd-health-down --enabled false --subscription "$PROD_SUBSCRIPTION"
 ```
 
-Re-enable it with `--enabled true` when public again (the next `LAUNCH=yes ALERTS=yes` run also re-applies it). Leave the web test resource in place (about AUD 10/month); deleting it needs separate approval.
+Re-enable it with `--enabled true` when public again (the next `PUBLIC=yes ALERTS=yes` run also re-applies it). Leave the web test resource in place (about AUD 10/month); deleting it needs separate approval.
 
 ## R4: data (never down-migrate, never restore in place)
 

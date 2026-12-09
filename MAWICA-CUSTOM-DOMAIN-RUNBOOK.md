@@ -178,7 +178,7 @@ Keep `PROD_IP_RESTRICTED=1`: the workflow's smoke test then expects **403** from
 
 **7. Private www testing** (§6). Then the apex forwarding (D3) and its checks.
 
-**8. Later, separately approved:** go public (`LAUNCH=yes ALERTS=yes …`). This is not part of this runbook's approval.
+**8. Later, separately approved:** go public (`PUBLIC=yes ALERTS=yes …`; `LAUNCH=yes` is retired). This is not part of this runbook's approval.
 
 ## 6. Private custom-domain test checklist (from the allowed IP; phones on the same Wi-Fi)
 
