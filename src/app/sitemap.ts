@@ -1,8 +1,11 @@
 import type { MetadataRoute } from "next";
-import { isNoindex, SITE_URL } from "@/lib/site";
+import { connection } from "next/server";
+import { SITE_URL } from "@/lib/site";
+import { isNoindex, MARKETING_PATHS } from "@/modules/release";
 
-// Staging (MAWICA_NOINDEX=1) lists nothing.
-export default function sitemap(): MetadataRoute.Sitemap {
+// Read per request (MAWICA_RELEASE is a runtime variable). Closed beta and staging list nothing; the public release lists the marketing pages.
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  await connection();
   if (isNoindex()) return [];
-  return ["/", "/about", "/create", "/privacy", "/terms"].map((p) => ({ url: `${SITE_URL}${p === "/" ? "" : p}`, changeFrequency: p === "/" ? "weekly" : "monthly" }));
+  return MARKETING_PATHS.map((p) => ({ url: `${SITE_URL}${p === "/" ? "" : p}`, changeFrequency: p === "/" ? "weekly" : "monthly" }));
 }

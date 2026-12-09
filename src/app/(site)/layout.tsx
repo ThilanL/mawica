@@ -2,7 +2,9 @@ import type { Metadata, Viewport } from "next";
 import { fontVariables } from "../fonts";
 import { SiteHeader } from "@/components/layout/SiteHeader";
 import { SiteFooter } from "@/components/layout/SiteFooter";
-import { isNoindex, SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/lib/site";
+import { SITE_DESCRIPTION, SITE_NAME, SITE_URL } from "@/lib/site";
+import { ReleaseBadge } from "@/components/layout/ReleaseBadge";
+import { Suspense } from "react";
 import "../globals.css";
 
 
@@ -20,7 +22,8 @@ export const metadata: Metadata = {
   manifest: "/site.webmanifest",
   openGraph: { type: "website", siteName: SITE_NAME, locale: "en_AU", title: "mawica. | Bring your wishes to life", description: SITE_DESCRIPTION, url: "/" },
   twitter: { card: "summary_large_image", title: "mawica. | Bring your wishes to life", description: SITE_DESCRIPTION },
-  ...(isNoindex() ? { robots: { index: false, follow: false } } : {}),
+  // Indexing follows the runtime release setting (MAWICA_RELEASE): X-Robots-Tag from src/proxy.ts, robots.txt and the sitemap.
+  // A robots tag here would be fixed at build time, so the marketing pages carry none.
 };
 
 export const viewport: Viewport = { themeColor: "#FFF8F4" };
@@ -35,7 +38,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         >
           Skip to content
         </a>
-        <SiteHeader />
+        <SiteHeader badge={<Suspense fallback={null}><ReleaseBadge /></Suspense>} />
         <main id="main" className="flex-1">{children}</main>
         <SiteFooter />
       </body>

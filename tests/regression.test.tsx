@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { SnowGlobeScene } from "@/components/cards/scenes/SnowGlobeScene";
 import { ChristmasTreeScene } from "@/components/cards/scenes/ChristmasTreeScene";
 import { SpecialGiftScene } from "@/components/cards/scenes/SpecialGiftScene";
@@ -19,6 +19,8 @@ const scenes = {
 const root = path.resolve(__dirname, "..");
 const css = readFileSync(path.join(root, "src/app/globals.css"), "utf8");
 const read = (p: string) => readFileSync(path.join(root, p), "utf8");
+
+vi.mock("next/server", async (importActual) => ({ ...(await importActual<typeof import("next/server")>()), connection: async () => undefined })); // robots/sitemap await connection() (request time only)
 
 describe("reduced-motion regression (CSS contract)", () => {
   const reducedBlocks = [...css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/g)].map((m) => m[1]).join("\n");
@@ -77,12 +79,12 @@ describe("recipient page is delivered complete (no streamed placeholder)", () =>
 });
 
 describe("indexing policy and public metadata", () => {
-  it("the closed beta is kept out of search results, including card pages", () => {
-    const r = robots();
+  it("the closed beta is kept out of search results, including card pages", async () => {
+    const r = await robots();
     const rule = Array.isArray(r.rules) ? r.rules[0] : r.rules;
     expect(rule.disallow).toBe("/");
     expect(r.sitemap).toBeUndefined();
-    expect(sitemap()).toEqual([]);
+    expect(await sitemap()).toEqual([]);
   });
   it("card pages are noindex/nofollow with generic, non-personal metadata", () => {
     const layout = read("src/app/(card)/layout.tsx");
