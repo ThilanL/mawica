@@ -258,3 +258,34 @@ describe("sign-in form rendering", () => {
     expect(readFileSync("src/components/auth/TurnstileWidget.tsx", "utf8")).toContain('const ACTION = "send-code"');
   });
 });
+
+describe("production wiring for registration and Turnstile (app.json, prod.sh)", () => {
+  const app = JSON.parse(readFileSync("infra/production/app.json", "utf8"));
+  const sh = readFileSync("infra/production/prod.sh", "utf8");
+  const secretTpl = JSON.parse(readFileSync("infra/production/turnstile-secret.json", "utf8"));
+  const webApp = JSON.stringify(app.resources);
+
+  it("registration defaults to invite and accepts only invite or public; the site key defaults to empty", () => {
+    expect(app.parameters.registrationMode).toMatchObject({ defaultValue: "invite", allowedValues: ["invite", "public"] });
+    expect(app.parameters.turnstileSiteKey.defaultValue).toBe("");
+    expect(webApp).toContain("createObject('name', 'MAWICA_REGISTRATION_MODE', 'value', parameters('registrationMode'))");
+  });
+
+  it("the Turnstile secret comes from Key Vault, is read by the web app identity only, and is wired only with a site key", () => {
+    expect(app.variables.secretGrants.filter((g: { secret: string }) => g.secret === "turnstile-secret-key")).toEqual([{ identity: "id-mawica-prd-app", secret: "turnstile-secret-key" }]);
+    expect(webApp).toContain("if(contains(parameters('existingSecrets'), 'turnstile-secret-key'), createArray(createObject('name', 'turnstile-secret-key'");
+    expect(webApp).toContain("if(and(contains(parameters('existingSecrets'), 'turnstile-secret-key'), not(empty(parameters('turnstileSiteKey')))), createArray(createObject('name', 'TURNSTILE_SITE_KEY', 'value', parameters('turnstileSiteKey')), createObject('name', 'TURNSTILE_SECRET_KEY', 'secretRef', 'turnstile-secret-key'))");
+    expect(secretTpl.parameters.turnstileSecretKey.type).toBe("secureString");
+    expect(JSON.stringify(secretTpl)).not.toMatch(/outputs/);
+  });
+
+  it("prod.sh: hidden prompt for the secret, carry-forward of the live mode, and public only with Turnstile and public ingress", () => {
+    expect(sh).toContain('read -r -s -p "Cloudflare Turnstile SECRET key (hidden): " k');
+    expect(sh).toContain("ROTATE_TURNSTILE=yes to replace");
+    expect(sh).toContain(`reg="\${REGISTRATION:-$(printf '%s' "$live"`);
+    expect(sh).toContain('[[ "$reg" == invite || "$reg" == public ]] || { echo "STOP: REGISTRATION must be invite or public"');
+    expect(sh).toContain('[[ "${LAUNCH:-}" == yes || "${BETA:-}" == yes ]] || { echo "STOP: REGISTRATION=public needs public ingress');
+    expect(sh).toContain('[[ "$ts_ready" == true && -n "$tsk" ]] || { echo "STOP: REGISTRATION=public needs the Turnstile secret');
+    expect(sh).toContain('registrationMode="$reg" turnstileSiteKey="$tsk"');
+  });
+});

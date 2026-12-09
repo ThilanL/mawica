@@ -15,6 +15,9 @@
 #                                                                          role job (re-applies grants; read-only schema inventory in its log)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh web <tag>             create/update the web app (owner-only ingress until BETA=yes)
 #   BETA_ALLOWLIST_FILE=<path> infra/production/prod.sh beta-allowlist   store the approved tester emails in Key Vault (values are not printed)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh turnstile-secret      OWNER: Cloudflare Turnstile SECRET key (hidden prompt) -> Key Vault
+#     web/app-what-if also take TURNSTILE_SITE_KEY=<public site key> and REGISTRATION=invite|public (both carried forward from the live
+#     app when unset). REGISTRATION=public needs the Turnstile secret + site key and public ingress (BETA=yes or LAUNCH=yes).
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh status                app revision, URL, ingress rule count, custom domain
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops-what-if <tag>     B12 operator path: ARM validation + preview with deployAdminJob=true
 #                                                                          (operator identity, caj-mawica-prd-ops, deletion-registry storage);
@@ -83,11 +86,11 @@ secrets_json() { local v; v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault
   python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$v/secrets?api-version=2023-07-01" \
     || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
 app_params() { # Sets APP_ARGS, $from and $beta_ready. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
-  local live dom cert web mig pgi secrets ready   # cidrs stays global: deploy_web checks the live rules against it
+  local live dom cert web mig pgi secrets ready reg tsk ts_ready   # cidrs stays global: deploy_web checks the live rules against it
   from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
-  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0]}" -o json 2>/dev/null || echo '{}')"
   # Runtime site URL (auth base URL, cookies, CSRF origins, share links, QR codes). Carried forward from the live app unless SITE_URL is
   # set, so a later `web` run can never silently move a launched site back to the Azure default host. The Azure default host is
   # represented by an empty value (app.json derives it). SEO URLs are fixed at build time from PROD_URL (src/lib/site.ts).
@@ -134,11 +137,24 @@ app_params() { # Sets APP_ARGS, $from and $beta_ready. Carries the live custom d
   secrets="$(secrets_json)"
   ready="$(printf '%s' "$secrets" | python3 -I -c 'import json,sys; print("true" if "beta-tester-allowlist" in json.load(sys.stdin) else "false")')"
   beta_ready="$ready"
+  # Registration (WP-3/WP-4). Carried forward from the live app unless set, so an unrelated `web` run never opens or closes registration.
+  # Public registration is an explicit REGISTRATION=public: it needs public ingress, the Turnstile secret in Key Vault and a site key
+  # (the app itself also refuses to send codes in public mode without Turnstile).
+  reg="${REGISTRATION:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("m") or "invite")')}"
+  tsk="${TURNSTILE_SITE_KEY:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("t") or "")')}"
+  [[ "$reg" == invite || "$reg" == public ]] || { echo "STOP: REGISTRATION must be invite or public" >&2; exit 1; }
+  [[ -z "$tsk" || "$tsk" =~ ^[0-9]x[A-Za-z0-9_-]{10,64}$ ]] || { echo "STOP: TURNSTILE_SITE_KEY does not look like a Turnstile site key" >&2; exit 1; }
+  ts_ready="$(printf '%s' "$secrets" | python3 -I -c 'import json,sys; print("true" if "turnstile-secret-key" in json.load(sys.stdin) else "false")')"
+  if [[ "$reg" == public ]]; then
+    [[ "${LAUNCH:-}" == yes || "${BETA:-}" == yes ]] || { echo "STOP: REGISTRATION=public needs public ingress (BETA=yes or LAUNCH=yes)" >&2; exit 1; }
+    [[ "$ts_ready" == true && -n "$tsk" ]] || { echo "STOP: REGISTRATION=public needs the Turnstile secret ($0 turnstile-secret) and TURNSTILE_SITE_KEY" >&2; exit 1; }
+    echo "public registration: anyone may register (Turnstile bot check on). This is not the full official launch (indexing is separate)."
+  fi
   APP_ARGS=(--template-file "$HERE/app.json" --parameters webImage="$web" migrateImage="$mig" rolesImage="$pgi"
     rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
     siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$secrets" ingressAllowCidrs="$cidrs"
-    betaAllowlistReady="$ready" alertEmail="${ALERT_EMAIL:-}")
+    betaAllowlistReady="$ready" registrationMode="$reg" turnstileSiteKey="$tsk" alertEmail="${ALERT_EMAIL:-}")
 }
 # The four database secrets written by `roles` (new passwords and the connection URLs built from them).
 DB_SECRETS=(pg-app-password pg-migrate-password database-app-url database-migrate-url)
@@ -322,6 +338,17 @@ print("PostgreSQL B1ms available in australiaeast:", "yes" if ok else "NO")'
       --parameters "@"<(printf '%s' "$k" | python3 -I -c 'import json,sys; print(json.dumps({"parameters":{"resendApiKey":{"value":sys.stdin.read()}}}))') \
       --query properties.provisioningState -o tsv
     unset k ;;
+  turnstile-secret)
+    v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG (create first)" >&2; exit 1; }
+    if secrets_json | grep -q '"turnstile-secret-key"' && [[ "${ROTATE_TURNSTILE:-}" != yes ]]; then echo "STOP: turnstile-secret-key exists (ROTATE_TURNSTILE=yes to replace)" >&2; exit 1; fi
+    [[ -t 0 ]] || { echo "STOP: run interactively" >&2; exit 1; }
+    read -r -s -p "Cloudflare Turnstile SECRET key (hidden): " k; echo
+    printf '%s' "$k" | python3 -I -c 'import re,sys; sys.exit(0 if re.fullmatch(r"[0-9]x[A-Za-z0-9_-]{20,64}", sys.stdin.read()) else 1)' || { unset k; echo "STOP: not a Turnstile secret key; nothing stored" >&2; exit 1; }
+    az deployment group create -g "$RG" -n mawica-production-turnstile --template-file "$HERE/turnstile-secret.json" \
+      --parameters "@"<(printf '%s' "$k" | python3 -I -c 'import json,sys; print(json.dumps({"parameters":{"turnstileSecretKey":{"value":sys.stdin.read()}}}))') \
+      --query properties.provisioningState -o tsv
+    unset k
+    echo "stored turnstile-secret-key (not printed). The next APPROVED web deployment wires it (with TURNSTILE_SITE_KEY)." ;;
   beta-allowlist)
     v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG (create first)" >&2; exit 1; }
     [[ -n "${BETA_ALLOWLIST_FILE:-}" && -f "$BETA_ALLOWLIST_FILE" ]] || { echo "STOP: set BETA_ALLOWLIST_FILE to a local file of comma-separated email addresses. Do not commit that file." >&2; exit 1; }
@@ -411,5 +438,5 @@ PY
     rc=0; run_ops "$@" || rc=$?; exit "$rc" ;;
   status)
     az containerapp show -g "$RG" -n "$APP" --query "{revision:properties.latestRevisionName, url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`), domain:properties.configuration.ingress.customDomains[0].name}" -o table ;;
-  *) echo "usage: $0 preflight|what-if|create|email-secret|beta-allowlist|app-what-if|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy [tag] | ops [tag] -- <args>" >&2; exit 2 ;;
+  *) echo "usage: $0 preflight|what-if|create|email-secret|turnstile-secret|beta-allowlist|app-what-if|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy [tag] | ops [tag] -- <args>" >&2; exit 2 ;;
 esac

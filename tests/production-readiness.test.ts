@@ -74,6 +74,7 @@ describe("production workload (infra/production/app.json): free-only", () => {
       { identity: "id-mawica-prd-dbroles", secret: "pg-migrate-password" }, { identity: "id-mawica-prd-migrate", secret: "database-migrate-url" },
       { identity: "id-mawica-prd-app", secret: "resend-api-key" },
       { identity: "id-mawica-prd-app", secret: "beta-tester-allowlist" },
+      { identity: "id-mawica-prd-app", secret: "turnstile-secret-key" },
     ]);
   });
 
