@@ -13,11 +13,12 @@
 #                                                                          NO new passwords (idempotent; Key Vault stays the source of truth)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh migrate <tag>         run `prisma migrate deploy` (migration job inside the VNet), then the
 #                                                                          role job (re-applies grants; read-only schema inventory in its log)
-#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh web <tag>             create/update the web app (owner-only ingress until BETA=yes)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh web <tag>             create/update the web app (owner-only ingress until BETA=yes or PUBLIC=yes)
 #   BETA_ALLOWLIST_FILE=<path> infra/production/prod.sh beta-allowlist   store the approved tester emails in Key Vault (values are not printed)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh turnstile-secret      OWNER: Cloudflare Turnstile SECRET key (hidden prompt) -> Key Vault
-#     web/app-what-if also take TURNSTILE_SITE_KEY=<public site key> and REGISTRATION=invite|public (both carried forward from the live
-#     app when unset). REGISTRATION=public needs the Turnstile secret + site key and public ingress (BETA=yes or LAUNCH=yes).
+#     web/app-what-if also take TURNSTILE_SITE_KEY=<public site key>|none and REGISTRATION=invite|public (both carried forward from the
+#     live app when unset; TURNSTILE_SITE_KEY=none removes the key, and with it both Turnstile variables). REGISTRATION=public needs the
+#     Turnstile secret + site key and is allowed only with PUBLIC=yes.
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh status                app revision, URL, ingress rule count, custom domain
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops-what-if <tag>     B12 operator path: ARM validation + preview with deployAdminJob=true
 #                                                                          (operator identity, caj-mawica-prd-ops, deletion-registry storage);
@@ -39,9 +40,12 @@
 #   RESTORE_LOCK=0|1 (OL-30: carried forward from the live app; 1 = no sessions, dispatch or public card content; restore procedure)
 #   MODERATION_NOTIFY_EMAIL=<address> (OL-06 new-report notice, e.g. hello@mawica.com; not a secret; =none turns it off)
 #   OWNER_CIDR=<a.b.c.d/32> (pre-launch access; never committed)   BETA=yes (closed beta: worldwide site, not the official launch; needs the allowlist secret)
-#   LAUNCH=yes is the later official public launch and must not be used for this beta.   ALERTS=yes (prompt for
+#   PUBLIC=yes is the official launch run (and every web run after it): removes all IP rules (as BETA), needs ALERTS=yes, sets the release
+#   setting to public (MAWICA_RELEASE: indexable marketing pages, sitemap, no Beta label; src/modules/release) and is the only mode that
+#   accepts REGISTRATION=public. Any run without PUBLIC=yes deploys the beta release (rollback). LAUNCH=yes is retired (use PUBLIC=yes).
+#   BETA, PUBLIC and CERT_VALIDATION are mutually exclusive.   ALERTS=yes (prompt for
 #   the alert address and create the health/error alerts)   CUSTOM_DOMAIN / CUSTOM_DOMAIN_CERT_ID (bind www after `az containerapp hostname`).
-#   CERT_VALIDATION=yes (with OWNER_CIDR; never with LAUNCH): TEMPORARY extra Allow rules for DigiCert's published domain-validation
+#   CERT_VALIDATION=yes (with OWNER_CIDR; never with BETA or PUBLIC): TEMPORARY extra Allow rules for DigiCert's published domain-validation
 #   ranges (cert-validation-cidrs.json) so the www managed certificate can be issued while the site stays private; the next run
 #   without it removes them. The list must have been re-checked against DigiCert's page within 30 days (CERT_VALIDATION_TODAY: tests only).
 set -euo pipefail
@@ -90,12 +94,12 @@ print(json.dumps({"parameters":{"pgAdminPassword":{"value":pw},"betterAuthSecret
 secrets_json() { local v; v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG" >&2; exit 1; }
   python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$v/secrets?api-version=2023-07-01" \
     || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
-app_params() { # Sets APP_ARGS, $from and $beta_ready. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
-  local live dom cert web mig pgi secrets ready reg tsk ts_ready apps rlock notify   # cidrs stays global: deploy_web checks the live rules against it
+app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
+  local live dom cert web mig pgi secrets ready tsk ts_ready apps rlock notify   # cidrs, rel and reg stay global: deploy_web checks and reports them
   from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
-  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0]}" -o json 2>/dev/null || echo '{}')"
   # OL-30 restore lock (MAWICA_RESTORE_LOCK=1: no sessions, no dispatch, no public card content). Carried forward from the live app unless
   # RESTORE_LOCK=0|1 is set, so no later run can clear it by omission; an unreadable live app needs an explicit value.
   if [[ -z "${RESTORE_LOCK:-}" && "$live" == '{}' ]]; then   # no live settings: fine before the first web deployment, never otherwise
@@ -123,17 +127,28 @@ app_params() { # Sets APP_ARGS, $from and $beta_ready. Carries the live custom d
   cert="${CUSTOM_DOMAIN_CERT_ID:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("c") or "")')}"
   # Temporary certificate-validation mode (Option A, owner decision 7 December 2026): the Container Apps managed certificate is issued
   # only if DigiCert's validation servers can reach the app, so CERT_VALIDATION=yes adds their published ranges (cert-validation-cidrs.json)
-  # as extra Allow rules NEXT TO the owner rule. It needs an explicit OWNER_CIDR, can never be combined with LAUNCH=yes, and any later
-  # run without CERT_VALIDATION=yes drops the certval-* rules again (back to owner-only). Every range is checked (public IPv4, narrow).
-  [[ "${CERT_VALIDATION:-}" != yes || "${LAUNCH:-}" != yes ]] || { echo "STOP: CERT_VALIDATION=yes and LAUNCH=yes are exclusive (validation mode keeps the app private)" >&2; exit 1; }
+  # as extra Allow rules NEXT TO the owner rule. It needs an explicit OWNER_CIDR, can never be combined with BETA=yes or PUBLIC=yes, and any
+  # later run without CERT_VALIDATION=yes drops the certval-* rules again (back to owner-only). Every range is checked (public IPv4, narrow).
+  # LAUNCH=yes (the old launch switch) emptied the rule list but, ARM being incremental, could leave the owner rule in place; PUBLIC=yes
+  # replaces it (removes the rules after the new revision is ready, as BETA=yes does, and sets the public release).
+  [[ "${LAUNCH:-}" != yes ]] || { echo "STOP: LAUNCH=yes is retired; the official launch is PUBLIC=yes ALERTS=yes (see docs/launch/MAWICA-OFFICIAL-LAUNCH-MASTER-PLAN.md)" >&2; exit 1; }
+  [[ "${CERT_VALIDATION:-}" != yes || "${PUBLIC:-}" != yes ]] || { echo "STOP: CERT_VALIDATION=yes and PUBLIC=yes are exclusive (validation mode keeps the app private)" >&2; exit 1; }
   # Closed beta (not the official launch). BETA=yes opens the website worldwide. Registration still requires MAWICA_BETA_ALLOWLIST.
-  [[ "${BETA:-}" != yes || "${LAUNCH:-}" != yes ]] || { echo "STOP: BETA=yes and LAUNCH=yes are exclusive. BETA is the closed beta, not the official launch." >&2; exit 1; }
+  [[ "${BETA:-}" != yes || "${PUBLIC:-}" != yes ]] || { echo "STOP: BETA=yes and PUBLIC=yes are exclusive. BETA is the closed beta, PUBLIC the official launch." >&2; exit 1; }
   [[ "${CERT_VALIDATION:-}" != yes || "${BETA:-}" != yes ]] || { echo "STOP: CERT_VALIDATION=yes and BETA=yes are exclusive" >&2; exit 1; }
   [[ "${CERT_VALIDATION:-}" != yes || -n "${OWNER_CIDR:-}" ]] || { echo "STOP: CERT_VALIDATION=yes needs OWNER_CIDR (the owner's current public address)" >&2; exit 1; }
+  # The official launch: public ingress with the availability test and health/error alerts (they exist only with an alert address).
+  [[ "${PUBLIC:-}" != yes || "${ALERTS:-}" == yes ]] || { echo "STOP: PUBLIC=yes needs ALERTS=yes (the public site must have its availability test and health/error alerts)" >&2; exit 1; }
+  # The release setting (MAWICA_RELEASE) is never carried forward: public only in a PUBLIC=yes run, so any other run is a rollback to beta.
+  rel=beta; [[ "${PUBLIC:-}" != yes ]] || rel=public
+  if [[ "$rel" == beta && "$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("rel") or "")')" == public ]]; then
+    echo "note: the live app is publicly released; this run returns it to the beta release (noindex, Beta label). Re-run with PUBLIC=yes ALERTS=yes to stay public."
+  fi
   # The runtime URL may move to www only once www.mawica.com is bound with a certificate (sign-in, cookies and links would break otherwise).
   [[ "$site" != https://www.mawica.com || ( "$dom" == www.mawica.com && -n "$cert" ) ]] || { echo "STOP: SITE_URL=https://www.mawica.com needs www.mawica.com bound with its managed certificate first (az containerapp hostname bind)" >&2; exit 1; }
-  if [[ "${LAUNCH:-}" == yes || "${BETA:-}" == yes ]]; then
-    [[ "${BETA:-}" != yes ]] || echo "closed beta: the website will be reachable worldwide. This is not the official launch (LAUNCH stays unset)."
+  if [[ "${PUBLIC:-}" == yes || "${BETA:-}" == yes ]]; then
+    [[ "${BETA:-}" != yes ]] || echo "closed beta: the website will be reachable worldwide. This is not the official launch (PUBLIC stays unset)."
+    [[ "${PUBLIC:-}" != yes ]] || echo "OFFICIAL LAUNCH (PUBLIC=yes): the website will be reachable worldwide and publicly released (indexable marketing pages, sitemap, no Beta label)."
     cidrs='[]'
   elif [[ -n "${OWNER_CIDR:-}" ]]; then
     [[ "$OWNER_CIDR" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/(32|31|30|29|28)$ ]] || { echo "STOP: OWNER_CIDR must be a.b.c.d/32 (narrow)" >&2; exit 1; }
@@ -152,29 +167,38 @@ app_params() { # Sets APP_ARGS, $from and $beta_ready. Carries the live custom d
     cidrs="$(printf '%s' "$live" | python3 -I -c 'import json,sys; r=json.load(sys.stdin).get("r") or []; print(json.dumps([{"name":x["name"],"cidr":x["ipAddressRange"]} for x in r if not x["name"].startswith("certval-")]))')"
     [[ "$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(sum(1 for x in (json.load(sys.stdin).get("r") or []) if x["name"].startswith("certval-")))')" == 0 ]] \
       || echo "note: removing the temporary certificate-validation rules (certval-*); the app goes back to owner-only access"
-    [[ "$cidrs" != '[]' ]] || { echo "STOP: no ingress restriction would apply (set OWNER_CIDR, or BETA=yes for the closed beta)" >&2; exit 1; }
+    [[ "$cidrs" != '[]' ]] || { echo "STOP: no ingress restriction would apply (set OWNER_CIDR, BETA=yes for the closed beta, or PUBLIC=yes ALERTS=yes for the official launch)" >&2; exit 1; }
   fi
   secrets="$(secrets_json)"
   ready="$(printf '%s' "$secrets" | python3 -I -c 'import json,sys; print("true" if "beta-tester-allowlist" in json.load(sys.stdin) else "false")')"
   beta_ready="$ready"
   # Registration (WP-3/WP-4). Carried forward from the live app unless set, so an unrelated `web` run never opens or closes registration.
-  # Public registration is an explicit REGISTRATION=public: it needs public ingress, the Turnstile secret in Key Vault and a site key
-  # (the app itself also refuses to send codes in public mode without Turnstile).
+  # Public registration is an explicit REGISTRATION=public in the official launch run (PUBLIC=yes): it needs the Turnstile secret in Key
+  # Vault and a site key (the app itself also refuses to send codes in public mode without Turnstile). Once registration is public, every
+  # later run must be PUBLIC=yes too, or set REGISTRATION=invite (rollback).
   reg="${REGISTRATION:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("m") or "invite")')}"
-  tsk="${TURNSTILE_SITE_KEY:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("t") or "")')}"
+  # TURNSTILE_SITE_KEY=none clears the key: an empty value would carry the live key forward. Without a key app.json wires neither
+  # TURNSTILE_SITE_KEY nor TURNSTILE_SECRET_KEY.
+  if [[ "${TURNSTILE_SITE_KEY:-}" == none ]]; then tsk=""
+  else tsk="${TURNSTILE_SITE_KEY:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("t") or "")')}"; fi
   [[ "$reg" == invite || "$reg" == public ]] || { echo "STOP: REGISTRATION must be invite or public" >&2; exit 1; }
-  [[ -z "$tsk" || "$tsk" =~ ^[0-9]x[A-Za-z0-9_-]{10,64}$ ]] || { echo "STOP: TURNSTILE_SITE_KEY does not look like a Turnstile site key" >&2; exit 1; }
+  [[ -z "$tsk" || "$tsk" =~ ^[0-9]x[A-Za-z0-9_-]{10,64}$ ]] || { echo "STOP: TURNSTILE_SITE_KEY does not look like a Turnstile site key (or none to remove it)" >&2; exit 1; }
   ts_ready="$(printf '%s' "$secrets" | python3 -I -c 'import json,sys; print("true" if "turnstile-secret-key" in json.load(sys.stdin) else "false")')"
   if [[ "$reg" == public ]]; then
-    [[ "${LAUNCH:-}" == yes || "${BETA:-}" == yes ]] || { echo "STOP: REGISTRATION=public needs public ingress (BETA=yes or LAUNCH=yes)" >&2; exit 1; }
+    if [[ "${PUBLIC:-}" != yes ]]; then
+      [[ -n "${REGISTRATION:-}" ]] || echo "the live app has public registration: re-run with PUBLIC=yes ALERTS=yes, or REGISTRATION=invite to close it" >&2
+      echo "STOP: REGISTRATION=public is allowed only with PUBLIC=yes (the official launch)" >&2; exit 1
+    fi
     [[ "$ts_ready" == true && -n "$tsk" ]] || { echo "STOP: REGISTRATION=public needs the Turnstile secret ($0 turnstile-secret) and TURNSTILE_SITE_KEY" >&2; exit 1; }
-    echo "public registration: anyone may register (Turnstile bot check on). This is not the full official launch (indexing is separate)."
+    echo "public registration: anyone may register (Turnstile bot check on)."
+  elif [[ "${PUBLIC:-}" == yes ]]; then
+    echo "note: PUBLIC=yes with REGISTRATION=invite: the site is publicly released, but only allowlisted addresses can register."
   fi
   APP_ARGS=(--template-file "$HERE/app.json" --parameters webImage="$web" migrateImage="$mig" rolesImage="$pgi"
     rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
     siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}" moderationNotifyEmail="$notify"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$secrets" ingressAllowCidrs="$cidrs"
-    betaAllowlistReady="$ready" registrationMode="$reg" turnstileSiteKey="$tsk" restoreLock="$rlock" alertEmail="${ALERT_EMAIL:-}")
+    betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" restoreLock="$rlock" alertEmail="${ALERT_EMAIL:-}")
 }
 # The four database secrets written by `roles` (new passwords and the connection URLs built from them).
 DB_SECRETS=(pg-app-password pg-migrate-password database-app-url database-migrate-url)
@@ -195,7 +219,7 @@ deploy_jobs() { local rc=0
 # Web deployment, safe to re-run after a partial failure (ARM is incremental: existing identities, secrets, grants and jobs are reused;
 # a Failed container app is updated in place). The only retried error is the registry pull permission not yet being effective for
 # the app's identity (its AcrPull grant is created in the same deployment, before the app). Anything else stops with Azure's message.
-deploy_web() { local i ok=0 rules names want  # plus latest/ready/n below
+deploy_web() { local i ok=0 rules names want live_rel  # plus latest/ready/n below
   for i in 1 2 3 4 5 6; do
     if DEPLOY_ERR="$(az deployment group create -g "$RG" -n mawica-production-app "${APP_ARGS[@]}" deployWebApp=true -o none 2>&1 >/dev/null)"; then ok=1; break; fi
     if [[ "$DEPLOY_ERR" == *"unable to pull image using Managed identity"* && "$i" -lt 6 ]]; then
@@ -209,10 +233,10 @@ deploy_web() { local i ok=0 rules names want  # plus latest/ready/n below
     echo "revision, which runs nothing). After fixing the cause, re-running this same command is safe; no password is generated by web." >&2
     exit 1
   fi
-  # Never leave a pre-launch app public by accident. BETA=yes checks the rules only after the new revision is ready.
-  if [[ "${BETA:-}" != yes ]]; then
+  # Never leave a pre-launch app public by accident. BETA=yes and PUBLIC=yes check the rules only after the new revision is ready.
+  if [[ "${BETA:-}" != yes && "${PUBLIC:-}" != yes ]]; then
     rules="$(az containerapp show -g "$RG" -n "$APP" --query "length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)" -o tsv)"
-    [[ "${LAUNCH:-}" == yes || "${rules:-0}" -ge 1 ]] || { echo "STOP: the app has NO ingress restriction and LAUNCH is not yes; investigate now" >&2; exit 1; }
+    [[ "${rules:-0}" -ge 1 ]] || { echo "STOP: the app has NO ingress restriction and this is neither BETA=yes nor PUBLIC=yes; investigate now" >&2; exit 1; }
     # The live rule names must be exactly what was deployed: validation rules only in validation mode, and always next to the owner rule.
     names="$(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.ipSecurityRestrictions[].name" -o tsv | tr -d '\r' | sort | tr '\n' ' ')"
     want="$(printf '%s' "$cidrs" | python3 -I -c 'import json,sys; print(" ".join(sorted(x["name"] for x in json.load(sys.stdin))))')"
@@ -235,20 +259,28 @@ deploy_web() { local i ok=0 rules names want  # plus latest/ready/n below
     echo "Check: az containerapp revision list -g $RG -n $APP --all -o table (and its system logs). Nothing was rolled back." >&2
     exit 1
   fi
+  # The release setting the new revision actually runs with (MAWICA_RELEASE): exactly what this run deployed, never left over.
+  live_rel="$(az containerapp show -g "$RG" -n "$APP" --query "properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0]" -o tsv | tr -d '\r')"
+  [[ "$live_rel" == "$rel" ]] || { echo "STOP: the app runs release '${live_rel:-unset}', not the deployed '$rel'; investigate now" >&2; exit 1; }
   # An empty ingressAllowCidrs omits the property, so ARM incremental mode can leave the owner rule in place. Remove it only after
-  # this revision is the one serving, and only for the closed beta.
-  if [[ "${BETA:-}" == yes ]]; then
-    echo "closed beta: revision $latest is ready; removing the remaining ingress allow rules"
+  # this revision is the one serving, and only for the closed beta or the official launch.
+  if [[ "${BETA:-}" == yes || "${PUBLIC:-}" == yes ]]; then
+    local label="closed beta"; [[ "${PUBLIC:-}" != yes ]] || label="official launch"
+    echo "$label: revision $latest is ready; removing the remaining ingress allow rules"
     while read -r name; do
       [[ -n "$name" ]] || continue
       az containerapp ingress access-restriction remove -g "$RG" -n "$APP" --rule-name "$name" -o none \
         || { echo "STOP: could not remove ingress rule $name. The site is still restricted; nothing else was opened." >&2; exit 1; }
     done < <(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.ipSecurityRestrictions[].name" -o tsv | tr -d '\r')
     rules="$(az containerapp show -g "$RG" -n "$APP" --query "length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)" -o tsv)"
-    [[ "${rules:-0}" == 0 ]] || { echo "STOP: ingress rules remain after the closed-beta open ($rules)" >&2; exit 1; }
-    echo "closed beta: the website is reachable worldwide. Registration uses the approved email allowlist. This is not the official launch."
+    [[ "${rules:-0}" == 0 ]] || { echo "STOP: ingress rules remain after the $label open ($rules)" >&2; exit 1; }
+    if [[ "${PUBLIC:-}" == yes ]]; then
+      echo "official launch: the website is reachable worldwide and publicly released (release=public; registration=$reg)."
+    else
+      echo "closed beta: the website is reachable worldwide. Registration uses the approved email allowlist. This is not the official launch."
+    fi
   fi
-  az containerapp show -g "$RG" -n "$APP" --query "{state:properties.provisioningState, running:properties.runningStatus, revision:properties.latestRevisionName, readyRevision:properties.latestReadyRevisionName, siteUrl:properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], url:properties.configuration.ingress.fqdn, domain:properties.configuration.ingress.customDomains[0].name, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)}" -o json; }
+  az containerapp show -g "$RG" -n "$APP" --query "{state:properties.provisioningState, running:properties.runningStatus, revision:properties.latestRevisionName, readyRevision:properties.latestReadyRevisionName, siteUrl:properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], release:properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], url:properties.configuration.ingress.fqdn, domain:properties.configuration.ingress.customDomains[0].name, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`)}" -o json; }
 mirror_postgres() { local a; a="$(acr)"; az acr repository show -n "$a" --image mirror/postgres:17 -o none 2>/dev/null || az acr import -n "$a" --source docker.io/library/postgres:17 --image mirror/postgres:17 -o none; }
 # After the passwords are in Key Vault: re-deploy the jobs WITHOUT new passwords until the new secret grants are effective (up to ~10
 # minutes), then run the role job, which sets the PostgreSQL passwords from Key Vault. Safe to repeat.
@@ -464,6 +496,6 @@ PY
     set -- "${@:2}"
     rc=0; run_ops "$@" || rc=$?; exit "$rc" ;;
   status)
-    az containerapp show -g "$RG" -n "$APP" --query "{revision:properties.latestRevisionName, url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`), domain:properties.configuration.ingress.customDomains[0].name}" -o table ;;
+    az containerapp show -g "$RG" -n "$APP" --query "{revision:properties.latestRevisionName, release:properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`), domain:properties.configuration.ingress.customDomains[0].name}" -o table ;;
   *) echo "usage: $0 preflight|what-if|create|email-secret|turnstile-secret|beta-allowlist|app-what-if|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy [tag] | ops [tag] -- <args>" >&2; exit 2 ;;
 esac

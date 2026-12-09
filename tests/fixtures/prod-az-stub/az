@@ -21,6 +21,10 @@ def arg(flag):
     return a[a.index(flag) + 1] if flag in a else ""
 
 
+def param(name, default=""):
+    return next((x.split("=", 1)[1] for x in a if x.startswith(name + "=")), default)
+
+
 out, rc = "", 0
 if has("account", "show"):
     out = SUB + "\n" + TENANT if "[id, tenantId]" in a else SUB
@@ -66,15 +70,23 @@ elif has("deployment", "group", "create"):
         else:
             prev = st.get("app") or {}
             revision = prev.get("revision", 0) + 1
-            st["app"] = {"rules": len(cidrs) if not st.get("drop_ip_rules") else 0, "state": "Succeeded",
-                          "cidrs": cidrs if not st.get("drop_ip_rules") else [],
+            # The web container's environment as app.json builds it (registration, release, Turnstile, allowlist): names only, no values.
+            tsk, existing = param("turnstileSiteKey"), param("existingSecrets", "[]")
+            env = ["MAWICA_REGISTRATION_MODE", "MAWICA_RELEASE"]
+            env += ["TURNSTILE_SITE_KEY", "TURNSTILE_SECRET_KEY"] if "turnstile-secret-key" in existing and tsk else []
+            env += ["MAWICA_BETA_ALLOWLIST"] if param("betaAllowlistReady") == "true" else []
+            # ARM incremental mode: an empty rule list omits the property, so the live rules stay (prod.sh removes them afterwards).
+            live_cidrs = prev.get("cidrs", []) if not cidrs and st.get("arm_incremental") else cidrs
+            st["app"] = {"rules": len(live_cidrs) if not st.get("drop_ip_rules") else 0, "state": "Succeeded",
+                          "cidrs": live_cidrs if not st.get("drop_ip_rules") else [],
                           "from": next((x.split("=", 1)[1] for x in a if x.startswith("emailFromAuth=")), ""),
                           "notify": next((x.split("=", 1)[1] for x in a if x.startswith("moderationNotifyEmail=")), ""),
                           "site": next((x.split("=", 1)[1] for x in a if x.startswith("siteUrl=")), "") or None,
                           "domain": next((x.split("=", 1)[1] for x in a if x.startswith("customDomainName=")), "") or prev.get("domain"),
                           "cert": next((x.split("=", 1)[1] for x in a if x.startswith("customDomainCertificateId=")), "") or prev.get("cert"),
-                          "lock": next((x.split("=", 1)[1] for x in a if x.startswith("restoreLock=")), None),
-                          "revision": revision}
+                          "revision": revision, "env": env, "reg": param("registrationMode", "invite"), "rel": param("releaseMode", "beta"),
+                          "tsk": tsk if "TURNSTILE_SITE_KEY" in env else None, "alert": bool(param("alertEmail")),
+                          "lock": next((x.split("=", 1)[1] for x in a if x.startswith("restoreLock=")), None)}
         if st.get("inject_rule") and "app" in st:  # something outside prod.sh added a rule (must be caught)
             st["app"]["cidrs"] = st["app"]["cidrs"] + [{"name": "rogue", "cidr": "0.0.0.0/0"}]
             st["app"]["rules"] += 1
@@ -124,6 +136,11 @@ elif has("monitor", "log-analytics", "query"):
     raw = (starts[-1].get("args") or "")[5:]
     argv = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))) if raw else []
     out = "\n".join(["OPS env=production argv=" + json.dumps(argv), "OPS_DONE exit=%d" % st.get("ops_exit", 0)])
+elif has("containerapp", "ingress", "access-restriction", "remove"):  # BETA=yes / PUBLIC=yes: remove the remaining allow rules
+    app = st["app"]
+    app["cidrs"] = [c for c in app.get("cidrs", [{"name": "owner", "cidr": "20.53.1.7/32"}] * app["rules"]) if c["name"] != arg("--rule-name")]
+    app["rules"] = len(app["cidrs"])
+    st.setdefault("removed_rules", []).append(arg("--rule-name"))
 elif has("containerapp", "list"):  # prod.sh app_params: does the web app exist (restore-lock carry-forward)
     out = "ca-mawica-prd" if "app" in st else ""
 elif has("containerapp", "show"):
@@ -133,7 +150,10 @@ elif has("containerapp", "show"):
         live = st["app"]
         rules = [{"name": c["name"], "ipAddressRange": c["cidr"], "action": "Allow"} for c in live["cidrs"]] if "cidrs" in live \
             else [{"name": "owner", "ipAddressRange": "20.53.1.7/32", "action": "Allow"}] * live["rules"]
-        out = json.dumps({"d": live.get("domain"), "c": live.get("cert"), "s": live.get("site"), "f": live.get("from"), "n": live.get("notify") or None, "r": rules, "l": live.get("lock")})
+        out = json.dumps({"d": live.get("domain"), "c": live.get("cert"), "s": live.get("site"), "f": live.get("from"), "n": live.get("notify") or None, "r": rules,
+                          "t": live.get("tsk"), "m": live.get("reg"), "rel": live.get("rel"), "l": live.get("lock")})
+    elif arg("--query").startswith("properties.template.containers[0].env[?name=='MAWICA_RELEASE']"):  # prod.sh deploy_web: release check
+        out = st.get("release_override") or st["app"].get("rel", "beta")
     elif "latestRevisionName, properties.latestReadyRevisionName]" in arg("--query"):  # prod.sh deploy_web: wait for the new revision
         n = st["app"].get("revision", 1)
         lag = st.get("ready_lag", 0)  # polls before the newest revision becomes ready

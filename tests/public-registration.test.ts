@@ -284,8 +284,8 @@ describe("production wiring for registration and Turnstile (app.json, prod.sh)",
     expect(sh).toContain("ROTATE_TURNSTILE=yes to replace");
     expect(sh).toContain(`reg="\${REGISTRATION:-$(printf '%s' "$live"`);
     expect(sh).toContain('[[ "$reg" == invite || "$reg" == public ]] || { echo "STOP: REGISTRATION must be invite or public"');
-    expect(sh).toContain('[[ "${LAUNCH:-}" == yes || "${BETA:-}" == yes ]] || { echo "STOP: REGISTRATION=public needs public ingress');
+    expect(sh).toContain('echo "STOP: REGISTRATION=public is allowed only with PUBLIC=yes (the official launch)"'); // OL-05: only the launch run
     expect(sh).toContain('[[ "$ts_ready" == true && -n "$tsk" ]] || { echo "STOP: REGISTRATION=public needs the Turnstile secret');
-    expect(sh).toContain('registrationMode="$reg" turnstileSiteKey="$tsk"');
+    expect(sh).toContain('registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk"');
   });
 });

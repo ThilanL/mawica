@@ -1,9 +1,13 @@
 import type { MetadataRoute } from "next";
-import { isNoindex, SITE_URL } from "@/lib/site";
+import { connection } from "next/server";
+import { SITE_URL } from "@/lib/site";
+import { isNoindex, PRIVATE_PATHS } from "@/modules/release";
 
-// Closed beta and staging (MAWICA_NOINDEX=1): disallow everything and advertise no sitemap.
-// A later public build, with the beta flag off, allows public pages and keeps cards and the API out of the index.
-export default function robots(): MetadataRoute.Robots {
+// Read per request: the release setting (MAWICA_RELEASE) is a runtime variable, so robots.txt follows the deployed release, not the build.
+// Closed beta and staging: disallow everything and advertise no sitemap. Public release: the marketing pages (and the assets they need to
+// render) are crawlable; cards, account, sign-in, the lab and the API are not.
+export default async function robots(): Promise<MetadataRoute.Robots> {
+  await connection();
   if (isNoindex()) return { rules: [{ userAgent: "*", disallow: "/" }] };
-  return { rules: [{ userAgent: "*", allow: "/", disallow: ["/c/", "/api/", "/lab/", "/account", "/sign-in"] }], sitemap: `${SITE_URL}/sitemap.xml` };
+  return { rules: [{ userAgent: "*", allow: "/", disallow: PRIVATE_PATHS.map((p) => (p === "/c" ? "/c/" : p)) }], sitemap: `${SITE_URL}/sitemap.xml` };
 }

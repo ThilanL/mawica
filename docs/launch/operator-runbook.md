@@ -28,17 +28,26 @@ Rollback of the website, if the beta image misbehaves, is a new `web` deployment
 
 ## Tester addresses
 
-The allowlist is a Key Vault secret, `beta-tester-allowlist`. It is not in git. The running app reads it when a revision starts, so changing the list does not need a new image build.
+The allowlist is a Key Vault secret, `beta-tester-allowlist`. It is not in git. The running app reads it when a revision starts, so changing the list does not need a new image build, but it does need a new revision **that receives traffic**.
 
-Keep the addresses in a local file that is not committed. Include the owner's address. To add or remove someone, edit that file and replace the secret, then start a new revision of the image that is already deployed:
+Keep the addresses in a local file that is not committed. Include the owner's address. To add or remove someone, edit that file and replace the secret:
 
 ```bash
 BETA_ALLOWLIST_FILE=/path/to/testers.txt PROD_SUBSCRIPTION=<id> infra/production/prod.sh beta-allowlist
-REV="$(az containerapp show -g rg-mawica-prod-aue -n ca-mawica-prd --query properties.latestReadyRevisionName -o tsv)"
-az containerapp revision copy -g rg-mawica-prod-aue -n ca-mawica-prd --revision "$REV"
 ```
 
-The copy keeps the current ingress rules. An address removed from the list can no longer send or use a sign-in code, and an existing session for that address can no longer publish or upload a photograph. Cards that are already public stay available to anyone with the link.
+Nothing changes for users yet. The app runs in **Multiple** revision mode with 100% of traffic pinned to a named revision (9 December 2026: `ca-mawica-prd--media51be`). A new revision, for example from `az containerapp revision copy`, starts with **0%** traffic, so the serving revision keeps the old list. Do not use `revision copy` for this.
+
+The change takes effect with the **next approved `prod.sh web` run** (same image tag and the same mode flags as the live app, for example `BETA=yes`). That run creates a new revision, which reads the new secret, and `prod.sh` waits until it is the ready revision before it reports. Check before and after with read-only commands:
+
+```bash
+az containerapp show -g rg-mawica-prod-aue -n ca-mawica-prd --query "{mode:properties.configuration.activeRevisionsMode, traffic:properties.configuration.ingress.traffic}" -o json
+az containerapp revision list -g rg-mawica-prod-aue -n ca-mawica-prd -o table
+```
+
+Moving traffic to another revision by hand (`az containerapp ingress traffic set`) is a production change: only after an owner-reviewed plan, never as a shortcut for the allowlist.
+
+An address removed from the list can no longer send or use a sign-in code once the new revision serves, and an existing session for that address can no longer publish or upload a photograph. Cards that are already public stay available to anyone with the link.
 
 ## Restore procedure (database restore; OL-30)
 
