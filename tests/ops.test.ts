@@ -84,6 +84,14 @@ describe("guards (before any database connection)", () => {
     expect(decodeArgv([`@b64:${Buffer.from(JSON.stringify(args)).toString("base64url")}`])).toEqual(args);
     expect(() => decodeArgv(["@b64:%%%"])).toThrow(OpsRefusal);
   });
+  it("help through the exact production payload prints the usage and OPS_DONE exit=0 (prod.sh waits for that line)", async () => {
+    // The payload prod.sh produced for `ops -- help` in the failed execution caj-mawica-prd-ops-2tpoyez (9 Dec 2026).
+    const r = await ops(["@b64:WyItLWVudiIsICJwcm9kdWN0aW9uIiwgIi0tb3BlcmF0b3IiLCAib3duZXIiLCAiaGVscCJd"], T0, { ...ENV, MAWICA_DEPLOY_ENV: "production" });
+    expect(r.code).toBe(0);
+    expect(r.text).toContain("Mawica operator CLI");
+    expect(r.text.trim().split("\n").at(-1)).toBe("OPS_DONE exit=0");
+  });
+
   it("refusals exit non-zero before touching the database", async () => {
     expect((await ops(["reports", "list"])).code).toBe(2); // no --env
     expect((await ops(["--env", "production", "reports", "list"])).code).toBe(2);

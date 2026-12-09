@@ -281,14 +281,19 @@ ops_args_b64() { local op="${OPERATOR:-owner}" a out=() addr
 }
 # Starts one execution, waits (bounded by the job's 30-minute replica timeout) and prints its console log from Log Analytics. Exit code:
 # the CLI's own (OPS_DONE exit=N), or 1 when the execution failed or its log could not be read.
-run_ops() { local b64 img ex st ws log code
+run_ops() { local b64 img ex st ws log code cur ovr
   b64="$(ops_args_b64 "$@")" || exit 1
   [[ "$b64" == @b64:* ]] || exit 1
-  if [[ -n "$TAG" ]]; then img="$(digest_ref mawica/jobs "$TAG")"
-  else img="$(az containerapp job show -g "$RG" -n "$OPS_JOB" --query "properties.template.containers[0].image" -o tsv)"; fi
-  [[ "$img" == *.azurecr.io/mawica/jobs@sha256:* ]] || { echo "STOP: $OPS_JOB not found or not on a mawica/jobs image (run ops-deploy first)" >&2; exit 1; }
+  # The job's own container definition (command, env with Key Vault secretRefs, resources). An execution override REPLACES the whole
+  # container: `az containerapp job start --image/--args` sends only image and args, which drops the command (the image's node entrypoint
+  # then ran `node @b64:...`, MODULE_NOT_FOUND, 9 Dec 2026) and the environment. So the override is the full definition with only the image
+  # (when a tag is given) and the args replaced. It holds no secret values (secrets are secretRef names).
+  cur="$(az containerapp job show -g "$RG" -n "$OPS_JOB" --query "properties.template.containers[0]" -o json 2>/dev/null || true)"
+  if [[ -n "$TAG" ]]; then img="$(digest_ref mawica/jobs "$TAG")"; else img=""; fi
   az extension show -n log-analytics -o none 2>/dev/null || { echo "STOP: the Azure CLI extension log-analytics is needed to read the job log: az extension add -n log-analytics" >&2; exit 1; }
-  ex="$(az containerapp job start -g "$RG" -n "$OPS_JOB" --container-name ops --image "$img" --args "$b64" --query name -o tsv)"
+  ovr="$(mktemp)"
+  python3 -I "$HERE/ops_override.py" "$b64" "$img" > "$ovr" <<<"${cur:-null}" || { rm -f "$ovr"; echo "STOP: $OPS_JOB not found or not the operator CLI on a mawica/jobs image (run ops-deploy first)" >&2; exit 1; }
+  ex="$(az containerapp job start -g "$RG" -n "$OPS_JOB" --yaml "$ovr" --query name -o tsv)"; rm -f "$ovr"
   [[ -n "$ex" ]] || { echo "STOP: the execution did not start" >&2; exit 1; }
   echo "operator execution started: $ex"
   for _ in $(seq 1 190); do st="$(az containerapp job execution show -g "$RG" -n "$OPS_JOB" --job-execution-name "$ex" --query properties.status -o tsv || true)"; [[ "$st" == Succeeded || "$st" == Failed ]] && break; sleep 10; done

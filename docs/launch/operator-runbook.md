@@ -18,6 +18,8 @@ PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- retention report
 
 `OPERATOR=<handle>` (letters, digits, `.`, `_`, `-`; never an email) names the operator in the audit log; the default is `owner`.
 
+`prod.sh ops` starts each execution with the job's full container definition (command, environment with Key Vault references, resources) and replaces only the arguments; Azure replaces the whole container on an execution override. Before this fix only image and arguments were sent, and the first run on 9 December 2026 failed with `Cannot find module '/app/@b64:…'`. On the jobs image deployed on 9 December (`51be59343695`), `help` prints no `OPS_DONE` line, so `prod.sh` waits about 10 minutes for the log and then reports from the execution status. Later jobs images print `OPS_DONE exit=0` after help.
+
 Repeat the printed command with `--execute --confirm <token>` only after the dry run matches the request. A report about a child, a threat, or intimate imagery is removed the same day it is seen. Other reports are reviewed on the next business day. hello@mawica.com is checked every day during the beta.
 
 Self-service deletion stays off. A tester emails hello@mawica.com from the account address and asks for the account to be deleted. The operator runs the dry run, then the confirmed delete, and replies when it has finished.
