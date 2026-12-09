@@ -524,7 +524,7 @@ describe("B12 operator path: templates and prod.sh ops modes (local only; the az
   const job = ops.find((r) => r.type === "Microsoft.App/jobs") as R & { properties: { configuration: Record<string, unknown> & { secrets: { name: string; keyVaultUrl: string }[] }; template: { containers: { image: string; command: string[]; resources: unknown; env: { name: string; value?: string; secretRef?: string }[] }[] } } };
   const STUB = resolve(ROOT, "tests/fixtures/prod-az-stub");
   const SECRETS = ["database-url", "better-auth-secret", "welcome-pepper", "rate-limit-salt", "resend-api-key", "pg-app-password", "pg-migrate-password", "database-app-url", "database-migrate-url"];
-  type St = { secrets: string[]; grant_delay?: number; previews?: { kind: string; admin: boolean; web: string | null; jobsImage: string | null }[]; ops_deployments?: { web: string; passwords: boolean; jobsImage: string }[]; ops_starts?: { args: string; image: string; container: string }[]; ops_exit?: number; la_extension?: boolean; deployments?: unknown[] };
+  type St = { secrets: string[]; grant_delay?: number; previews?: { kind: string; admin: boolean; web: string | null; jobsImage: string | null }[]; ops_deployments?: { web: string; passwords: boolean; jobsImage: string }[]; ops_starts?: { args: string; image: string; container: string; command?: string[]; env?: string[]; resources?: unknown }[]; ops_container?: unknown; ops_exit?: number; la_extension?: boolean; deployments?: unknown[] };
   const prod = (args: string[], initial: Partial<St> = {}, extra: Record<string, string> = {}) => {
     const dir = mkdtempSync(join(tmpdir(), "prod-ops-"));
     const state = join(dir, "state.json");
@@ -615,12 +615,28 @@ describe("B12 operator path: templates and prod.sh ops modes (local only; the az
     expect(r.st.ops_starts).toHaveLength(1);
     expect(decode(r.st.ops_starts![0].args)).toEqual(["--env", "production", "--operator", "tl", "reports", "list", "--status", "all"]);
     expect(r.st.ops_starts![0]).toMatchObject({ container: "ops", image: expect.stringMatching(/mawica\/jobs@sha256:b{64}$/) });
+    // Regression (9 Dec 2026, execution caj-mawica-prd-ops-2tpoyez): the override replaces the whole container, so it must carry the
+    // job's command, env (secretRefs) and resources; with args only, the node entrypoint ran `node @b64:...` (MODULE_NOT_FOUND).
+    expect(r.st.ops_starts![0]).toMatchObject({ command: ["node_modules/.bin/tsx", "--conditions=react-server", "scripts/ops.mts"], env: ["MAWICA_DEPLOY_ENV", "DATABASE_URL"], resources: { cpu: 0.5, memory: "1Gi" } });
     expect(r.out).toContain("OPS_DONE exit=0");
     const tagged = prod(["ops", "ce9f4ca7c0bd", "--", "retention", "report"], { ops_exit: 4 });
     expect(tagged.status).toBe(4);
     expect(tagged.st.ops_starts![0].image).toMatch(/^acrmawicaprdtest0\.azurecr\.io\/mawica\/jobs@sha256:a{64}$/);
     const destructive = prod(["ops", "--", "card", "remove", "--card", "abcdef12", "--reason", "spam", "--execute", "--confirm", "abcdef12"]);
     expect(decode(destructive.st.ops_starts![0].args).slice(4)).toEqual(["card", "remove", "--card", "abcdef12", "--reason", "spam", "--execute", "--confirm", "abcdef12"]);
+  });
+
+  it("ops refuses to start when the deployed job is not the operator CLI on a mawica/jobs digest (the override would run something else)", () => {
+    for (const ops_container of [
+      { name: "ops", image: "acrmawicaprdtest0.azurecr.io/mawica/jobs@sha256:" + "b".repeat(64), command: ["node", "server.js"], env: [{ name: "MAWICA_DEPLOY_ENV" }] },
+      { name: "ops", image: "acrmawicaprdtest0.azurecr.io/mawica/web:latest", command: ["node_modules/.bin/tsx", "--conditions=react-server", "scripts/ops.mts"], env: [{ name: "MAWICA_DEPLOY_ENV" }] },
+      { name: "ops", image: "acrmawicaprdtest0.azurecr.io/mawica/jobs@sha256:" + "b".repeat(64), command: ["node_modules/.bin/tsx", "--conditions=react-server", "scripts/ops.mts"], env: [] },
+    ]) {
+      const r = prod(["ops", "--", "help"], { ops_container });
+      expect(r.status).toBe(1);
+      expect(r.out).toContain("not the operator CLI on a mawica/jobs image");
+      expect(r.st.ops_starts ?? []).toEqual([]);
+    }
   });
 
   it("ops refuses a raw email, --env/--operator overrides, a bad operator handle, a missing '--', and a missing log extension", () => {

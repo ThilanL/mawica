@@ -63,7 +63,8 @@ export async function runOps(rawArgv: string[], env: Record<string, string | und
   let code = 0;
   try {
     const { words, flags } = parseArgs(decodeArgv(rawArgv));
-    if (flags.help || words.length === 0 || words[0] === "help") { out(USAGE); return 0; }
+    // OPS_DONE also after help: prod.sh waits (up to 10 minutes) for this line in the job log.
+    if (flags.help || words.length === 0 || words[0] === "help") { out(USAGE); io.out("OPS_DONE exit=0"); return 0; }
     const opsEnv = assertOpsEnvironment(typeof flags.env === "string" ? flags.env : undefined, env);
     const str = (k: string, re?: RegExp, what?: string): string => {
       const v = flags[k];

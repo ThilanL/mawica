@@ -89,7 +89,14 @@ elif has("containerapp", "job", "start"):
     job = arg("-n")
     st.setdefault("job_starts", []).append(job)
     if job == "caj-mawica-prd-ops":
-        st.setdefault("ops_starts", []).append({"args": arg("--args"), "image": arg("--image"), "container": arg("--container-name")})
+        if "--yaml" not in a or "--args" in a or "--image" in a:
+            print("stub: the operator job must be started with the full container override (--yaml)", file=sys.stderr)
+            sys.exit(2)
+        with open(arg("--yaml")) as f:
+            tpl = json.load(f)
+        c = tpl["containers"][0]
+        st.setdefault("ops_starts", []).append({"args": c["args"][0], "image": c["image"], "container": c["name"], "command": c["command"],
+                                                "env": [e["name"] for e in c.get("env", [])], "resources": c.get("resources")})
     if job == "caj-mawica-prd-dbroles":
         st["role_job_runs"] = st.get("role_job_runs", 0) + 1
     out = job + "-exec1"
@@ -98,7 +105,13 @@ elif has("containerapp", "job", "update"):
 elif has("containerapp", "job", "execution", "show"):
     out = "Succeeded"
 elif has("containerapp", "job", "show"):
-    out = st.get("ops_image", "acrmawicaprdtest0.azurecr.io/mawica/jobs@sha256:" + "b" * 64)
+    img = st.get("ops_image", "acrmawicaprdtest0.azurecr.io/mawica/jobs@sha256:" + "b" * 64)
+    if arg("--query") == "properties.template.containers[0]":  # the deployed operator job (shape as in Azure; no secret values)
+        out = json.dumps(st.get("ops_container", {"name": "ops", "image": img, "command": ["node_modules/.bin/tsx", "--conditions=react-server", "scripts/ops.mts"],
+                                                  "args": ["help"], "env": [{"name": "MAWICA_DEPLOY_ENV", "value": "production"}, {"name": "DATABASE_URL", "secretRef": "database-app-url"}],
+                                                  "resources": {"cpu": 0.5, "memory": "1Gi", "ephemeralStorage": ""}}))
+    else:
+        out = img
 elif has("extension", "show"):
     rc = 0 if st.get("la_extension", True) else 1
 elif has("monitor", "log-analytics", "workspace", "show"):
