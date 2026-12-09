@@ -3,7 +3,8 @@ import { BETA_NOINDEX } from "./src/modules/beta/indexing";
 
 const CSP = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline'",
+  // Cloudflare Turnstile (sign-in bot check): its script and its challenge iframe. Nothing else is loaded from a third party.
+  "script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com",
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "media-src 'self' blob:",
@@ -11,7 +12,7 @@ const CSP = [
   "connect-src 'self' blob: data:",
   "worker-src 'self' blob:",
   "manifest-src 'self'",
-  "frame-src 'none'",
+  "frame-src https://challenges.cloudflare.com",
   "frame-ancestors 'none'",
   "object-src 'none'",
   "base-uri 'self'",

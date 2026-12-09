@@ -7,6 +7,8 @@ import { trackEmailSend } from "@/modules/email/send-signal";
 import { clientIp, hashFor } from "@/modules/security/client-hash";
 import { hit } from "@/modules/security/rate-limit";
 import { betaRegistration } from "@/modules/beta/allowlist";
+import { checkTurnstile } from "@/modules/security/turnstile";
+import { ipPrefix } from "@/modules/security/ip-prefix";
 
 const handlers = toNextJsHandler(auth);
 
@@ -18,9 +20,10 @@ const ALLOWED = {
   GET: new Set(["/ok"]),
   POST: new Set(["/email-otp/send-verification-otp", "/sign-in/email-otp", "/sign-out"]),
 } as const;
-const MAX_BODY = 2048;
+const MAX_BODY = 4096; // email + flags + a Turnstile token (up to 2048 characters)
 const ELIGIBILITY_REQUIRED = "Please confirm you're 18 or older and that you agree to the Terms and Privacy Policy.";
 const INVITE_CLOSED = { error: "We couldn't send a sign-in code right now. Please try again in a few minutes." };
+const CHALLENGE_FAILED = { error: "Please complete the security check and try again.", code: "CHALLENGE_FAILED" };
 
 const json = (body: unknown, status: number, extra: Record<string, string> = {}) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store", ...extra } });
@@ -30,6 +33,8 @@ const tooMany = (retryAfter: number) => json({ error: "Too many attempts. Please
 const LIMITS = {
   sendPerEmail: { limit: 5, window: 3600 },
   sendPerIp: { limit: 20, window: 3600 },
+  /** One /24 (IPv4) or /48 (IPv6) block: address rotation inside a small network shares this bucket. */
+  sendPerSubnet: { limit: 60, window: 3600 },
   sendGlobal: { limit: 1000, window: 3600 },
   verifyPerEmail: { limit: 20, window: 3600 },
 };
@@ -67,13 +72,18 @@ async function handle(req: Request, method: "GET" | "POST") {
       if (body.type !== "sign-in") return json({ error: "Not found" }, 404);
       // Adults only while the children's privacy review is open. The form requires the tick; refused here too, before any rate-limit hit or email.
       if (body.eligibilityConfirmed !== true) return json({ error: ELIGIBILITY_REQUIRED, code: "ELIGIBILITY_REQUIRED" }, 400);
-      const [byEmail, byIp, global] = await Promise.all([
+      const [byEmail, byIp, bySubnet, global] = await Promise.all([
         hit(hashFor("otp-send-email", email), LIMITS.sendPerEmail.limit, LIMITS.sendPerEmail.window),
         hit(hashFor("otp-send-ip", ip), LIMITS.sendPerIp.limit, LIMITS.sendPerIp.window),
+        hit(hashFor("otp-send-subnet", ipPrefix(ip)), LIMITS.sendPerSubnet.limit, LIMITS.sendPerSubnet.window),
         hit("otp-send:global", LIMITS.sendGlobal.limit, LIMITS.sendGlobal.window),
       ]);
-      const blocked = [byEmail, byIp, global].find((r) => !r.allowed);
+      const blocked = [byEmail, byIp, bySubnet, global].find((r) => !r.allowed);
       if (blocked) return tooMany(blocked.retryAfterSeconds);
+      // Bot check (public registration): after the cheap limits, before any email. Required but unconfigured = nothing is sent.
+      const challenge = await checkTurnstile(body.turnstileToken, ip);
+      if (challenge === "unavailable") return json(INVITE_CLOSED, 503, { "Retry-After": "60" });
+      if (challenge === "fail") return json(CHALLENGE_FAILED, 400);
       const invite = betaRegistration(email);
       if (invite === "closed") return json(INVITE_CLOSED, 503, { "Retry-After": "60" });
       // Same success as a real send, and no code is stored, so the response does not reveal who is invited.

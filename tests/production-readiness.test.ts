@@ -74,6 +74,7 @@ describe("production workload (infra/production/app.json): free-only", () => {
       { identity: "id-mawica-prd-dbroles", secret: "pg-migrate-password" }, { identity: "id-mawica-prd-migrate", secret: "database-migrate-url" },
       { identity: "id-mawica-prd-app", secret: "resend-api-key" },
       { identity: "id-mawica-prd-app", secret: "beta-tester-allowlist" },
+      { identity: "id-mawica-prd-app", secret: "turnstile-secret-key" },
     ]);
   });
 
@@ -115,8 +116,11 @@ describe("security headers and error reporting (B5, B6)", () => {
   const cfg = read("next.config.ts");
 
   it("production builds send a locked-down CSP and one-year HSTS; staging keeps one day", () => {
-    for (const d of ["default-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-src 'none'"]) expect(cfg).toContain(`"${d}"`);
-    expect(cfg).not.toMatch(/script-src[^"]*https?:/); // no third-party script origins
+    for (const d of ["default-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-src https://challenges.cloudflare.com"]) expect(cfg).toContain(`"${d}"`);
+    // The only third-party origin is Cloudflare Turnstile (sign-in bot check): exactly one script origin, exactly one frame origin.
+    const origins = (directive: string) => [...(cfg.match(new RegExp(`"${directive} ([^"]*)"`))?.[1] ?? "").matchAll(/https?:\/\/[^\s"]+/g)].map((m) => m[0]);
+    expect(origins("script-src")).toEqual(["https://challenges.cloudflare.com"]);
+    expect(origins("frame-src")).toEqual(["https://challenges.cloudflare.com"]);
     expect(cfg).toContain('process.env.MAWICA_NOINDEX === "1" ? "max-age=86400" : "max-age=31536000"');
     expect(cfg).toContain('process.env.NODE_ENV === "production" ? [{ key: "Content-Security-Policy", value: CSP }] : []');
   });
