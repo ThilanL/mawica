@@ -21,11 +21,11 @@ SELECT format('ALTER ROLE mawica_app WITH LOGIN NOCREATEDB NOCREATEROLE PASSWORD
 -- need SET on that role, so the admin (break-glass, already able to reset its password) is given SET, without INHERIT.
 GRANT mawica_migrator TO CURRENT_USER WITH INHERIT FALSE, SET TRUE;
 
--- Safety nets for the runtime role: bounded statements, no stuck transactions, few connections (B1ms allows ~50).
+-- Safety nets for the runtime role: bounded statements, no stuck transactions, few connections. B1ms: max_connections 50, 10 reserved for superusers, so 40 for roles; app 25 + migrator 5 = 30 leaves headroom for the admin and Azure. Web worst case: maxReplicas 3 x DATABASE_POOL_MAX 5 = 15, a 0% rollback revision 5, the operator job 2 = 22 (F-DB1, 9 Dec 2026).
 ALTER ROLE mawica_app SET statement_timeout = '30s';
 ALTER ROLE mawica_app SET idle_in_transaction_session_timeout = '60s';
 ALTER ROLE mawica_app SET timezone = 'UTC';
-ALTER ROLE mawica_app CONNECTION LIMIT 15;
+ALTER ROLE mawica_app CONNECTION LIMIT 25;
 ALTER ROLE mawica_migrator SET timezone = 'UTC';
 ALTER ROLE mawica_migrator CONNECTION LIMIT 5;
 
