@@ -80,11 +80,13 @@ elif has("deployment", "group", "create"):
             st["app"] = {"rules": len(live_cidrs) if not st.get("drop_ip_rules") else 0, "state": "Succeeded",
                           "cidrs": live_cidrs if not st.get("drop_ip_rules") else [],
                           "from": next((x.split("=", 1)[1] for x in a if x.startswith("emailFromAuth=")), ""),
+                          "notify": next((x.split("=", 1)[1] for x in a if x.startswith("moderationNotifyEmail=")), ""),
                           "site": next((x.split("=", 1)[1] for x in a if x.startswith("siteUrl=")), "") or None,
                           "domain": next((x.split("=", 1)[1] for x in a if x.startswith("customDomainName=")), "") or prev.get("domain"),
                           "cert": next((x.split("=", 1)[1] for x in a if x.startswith("customDomainCertificateId=")), "") or prev.get("cert"),
                           "revision": revision, "env": env, "reg": param("registrationMode", "invite"), "rel": param("releaseMode", "beta"),
-                          "tsk": tsk if "TURNSTILE_SITE_KEY" in env else None, "alert": bool(param("alertEmail"))}
+                          "tsk": tsk if "TURNSTILE_SITE_KEY" in env else None, "alert": bool(param("alertEmail")),
+                          "lock": next((x.split("=", 1)[1] for x in a if x.startswith("restoreLock=")), None)}
         if st.get("inject_rule") and "app" in st:  # something outside prod.sh added a rule (must be caught)
             st["app"]["cidrs"] = st["app"]["cidrs"] + [{"name": "rogue", "cidr": "0.0.0.0/0"}]
             st["app"]["rules"] += 1
@@ -139,6 +141,8 @@ elif has("containerapp", "ingress", "access-restriction", "remove"):  # BETA=yes
     app["cidrs"] = [c for c in app.get("cidrs", [{"name": "owner", "cidr": "20.53.1.7/32"}] * app["rules"]) if c["name"] != arg("--rule-name")]
     app["rules"] = len(app["cidrs"])
     st.setdefault("removed_rules", []).append(arg("--rule-name"))
+elif has("containerapp", "list"):  # prod.sh app_params: does the web app exist (restore-lock carry-forward)
+    out = "ca-mawica-prd" if "app" in st else ""
 elif has("containerapp", "show"):
     if "app" not in st:
         rc = 1  # no web app yet (first-time setup)
@@ -146,8 +150,8 @@ elif has("containerapp", "show"):
         live = st["app"]
         rules = [{"name": c["name"], "ipAddressRange": c["cidr"], "action": "Allow"} for c in live["cidrs"]] if "cidrs" in live \
             else [{"name": "owner", "ipAddressRange": "20.53.1.7/32", "action": "Allow"}] * live["rules"]
-        out = json.dumps({"d": live.get("domain"), "c": live.get("cert"), "s": live.get("site"), "f": live.get("from"), "r": rules,
-                          "t": live.get("tsk"), "m": live.get("reg"), "rel": live.get("rel")})
+        out = json.dumps({"d": live.get("domain"), "c": live.get("cert"), "s": live.get("site"), "f": live.get("from"), "n": live.get("notify") or None, "r": rules,
+                          "t": live.get("tsk"), "m": live.get("reg"), "rel": live.get("rel"), "l": live.get("lock")})
     elif arg("--query").startswith("properties.template.containers[0].env[?name=='MAWICA_RELEASE']"):  # prod.sh deploy_web: release check
         out = st.get("release_override") or st["app"].get("rel", "beta")
     elif "latestRevisionName, properties.latestReadyRevisionName]" in arg("--query"):  # prod.sh deploy_web: wait for the new revision

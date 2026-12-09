@@ -53,8 +53,8 @@ describe("email config resolution", () => {
 });
 
 describe("purpose policy", () => {
-  it("enables only account sign-in codes", () => {
-    expect(Object.entries(PURPOSE_POLICY).filter(([, p]) => p.enabled).map(([k]) => k)).toEqual(["auth-code"]);
+  it("enables only account sign-in codes and the moderators' new-report notice (OL-06)", () => {
+    expect(Object.entries(PURPOSE_POLICY).filter(([, p]) => p.enabled).map(([k]) => k)).toEqual(["auth-code", "moderation-alert"]);
   });
   it("refuses sender notifications and recipient greetings before touching any transport", async () => {
     const t = new FakeTransport();
@@ -183,10 +183,11 @@ describe("purpose separation (static)", () => {
     for (const f of files.filter((f) => f.startsWith("src/modules/delivery"))) expect(importsOf(f), f).not.toMatch(/modules\/email|@\/modules\/email/);
     for (const f of files.filter((f) => f.startsWith("src/modules/email"))) expect(importsOf(f), f).not.toMatch(/modules\/delivery|modules\/scheduling|modules\/cards/);
   });
-  it("only the auth hook sends mail, and only with the auth-code purpose", () => {
-    const users = files.filter((f) => /@\/modules\/email\/(auth-code|service)/.test(importsOf(f)) && !f.startsWith("src/modules/email"));
-    expect(users).toEqual(["src/lib/auth.ts"]);
+  it("only the auth hook (auth-code) and the report notice (moderation-alert, OL-06) send mail", () => {
+    const users = files.filter((f) => /@\/modules\/email\/(auth-code|service|moderation-alert)/.test(importsOf(f)) && !f.startsWith("src/modules/email"));
+    expect(users.sort()).toEqual(["src/lib/auth.ts", "src/modules/moderation/schedule-report-alert.ts"]);
     expect(read("src/modules/email/auth-code.ts")).toMatch(/\.send\("auth-code"/);
+    expect(read("src/modules/email/moderation-alert.ts")).toMatch(/\.send\("moderation-alert"/);
     expect(files.filter((f) => /["']recipient-greeting["']|["']sender-notification["']/.test(read(f)) && !f.startsWith("src/modules/email")).length).toBe(0);
   });
   it("the recipient email path stays inert and behind the consent gate", async () => {

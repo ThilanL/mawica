@@ -283,6 +283,39 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
     expect(ok.st.deployments?.[0].passwords).toBe(false);
   });
 
+  it("OL-06: MODERATION_NOTIFY_EMAIL is a plain parameter (not a secret), wired only with Resend, carried forward, and =none turns it off", () => {
+    const app = JSON.parse(read("infra/production/app.json"));
+    expect(app.parameters.moderationNotifyEmail).toMatchObject({ type: "string", defaultValue: "" });
+    const tpl = read("infra/production/app.json");
+    expect(tpl).toContain("if(or(empty(parameters('moderationNotifyEmail')), not(equals(parameters('emailProvider'), 'resend'))), createArray(), createArray(createObject('name', 'MODERATION_NOTIFY_EMAIL', 'value', parameters('moderationNotifyEmail'))))");
+    expect(tpl).not.toMatch(/MODERATION_NOTIFY_EMAIL', 'secretRef'/);
+    expect(sh).toContain("n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0]");
+
+    const ready = (): State => ({ secrets: [...base().secrets, ...DB], grant_delay: -5 } as State);
+    const env = { APPROVED: "yes", EMAIL_FROM_AUTH: "no-reply@mail.mawica.com" };
+    const notifyOf = (st: State) => (st.app as { notify?: string } | undefined)?.notify;
+    // default: unset = no notice
+    expect(notifyOf(run("web", ready(), env).st)).toBe("");
+    // set once, then carried forward by a later run that does not mention it
+    const first = run("web", ready(), { ...env, MODERATION_NOTIFY_EMAIL: "hello@mawica.com" });
+    expect(first.status).toBe(0);
+    expect(notifyOf(first.st)).toBe("hello@mawica.com");
+    const again = run("web", { ...first.st, deployments: undefined }, { ...env, MODERATION_NOTIFY_EMAIL: "" });
+    expect(again.status).toBe(0);
+    expect(notifyOf(again.st)).toBe("hello@mawica.com");
+    // explicit off
+    const off = run("web", { ...first.st, deployments: undefined }, { ...env, MODERATION_NOTIFY_EMAIL: "none" });
+    expect(off.status).toBe(0);
+    expect(notifyOf(off.st)).toBe("");
+    // anything but one plain lowercase address stops before any deployment
+    for (const bad of ["Hello@Mawica.com", "a@mawica.com,b@mawica.com", "hello", "hello@mawica", "Ops <hello@mawica.com>"]) {
+      const r = run("web", ready(), { ...env, MODERATION_NOTIFY_EMAIL: bad });
+      expect(r.status, bad).toBe(1);
+      expect(r.out).toContain("STOP: MODERATION_NOTIFY_EMAIL must be one plain lowercase address");
+      expect(r.st.deployments).toBeUndefined();
+    }
+  });
+
   it("web retries only while the app identity's registry pull permission propagates, then confirms the IP restriction", () => {
     const ready = (extra: Partial<State> = {}): State => ({ secrets: [...base().secrets, ...DB], grant_delay: -5, ...extra } as State);
     const env = { APPROVED: "yes", EMAIL_FROM_AUTH: "no-reply@mail.mawica.com" };

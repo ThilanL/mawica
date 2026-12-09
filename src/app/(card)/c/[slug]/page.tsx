@@ -8,6 +8,7 @@ import { CardPlayer } from "@/components/cards/CardPlayer";
 import { ModelCredits } from "@/components/cards/ModelCredits";
 import { ReportCard } from "@/components/cards/ReportCard";
 import { getPublishedCard } from "@/modules/cards/service";
+import { restoreLockActive } from "@/modules/account/restore-lock";
 import { resolveEffectiveMusic } from "@/modules/music/catalogue";
 import { getTemplate, isAnyTemplateKey } from "@/modules/templates/registry";
 
@@ -24,6 +25,7 @@ export const instant = false;
 
 export default async function CardPage({ params }: { params: Promise<{ slug: string }> }) {
   const { slug } = await params;
+  if (restoreLockActive()) notFound(); // OL-30 defence in depth: src/proxy.ts already answers 503 while the restore lock is on
   // Uncached lookup before any Suspense boundary: removed cards give a real 404, never a stale page.
   const card = await getPublishedCard(slug);
   if (!card || !isAnyTemplateKey(card.templateKey)) notFound();

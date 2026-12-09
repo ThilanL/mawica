@@ -30,10 +30,15 @@
 #                                                                          of the deployed one. --email-prompt asks for an address at a hidden
 #                                                                          prompt and sends only its sha256 (a raw --email is refused).
 #                                                                          OPERATOR=<handle> names the operator in the audit log (default: owner).
+#                                                                          RESTORE_LOCK=1 runs it with MAWICA_RESTORE_LOCK=1; with
+#                                                                          RESTORE_DB_SECRET=database-restore-url against a restored server
+#                                                                          (restore procedure: docs/launch/operator-runbook.md)
 #   Runbook: docs/launch/operator-runbook.md
 #
 # Settings for app-what-if / web (environment variables; carried forward from the live app when unset):
 #   SITE_URL=https://www.mawica.com (only once the domain is bound)   EMAIL_FROM_AUTH=<sender@mail.mawica.com>   EMAIL_DELIVERY=0|1
+#   RESTORE_LOCK=0|1 (OL-30: carried forward from the live app; 1 = no sessions, dispatch or public card content; restore procedure)
+#   MODERATION_NOTIFY_EMAIL=<address> (OL-06 new-report notice, e.g. hello@mawica.com; not a secret; =none turns it off)
 #   OWNER_CIDR=<a.b.c.d/32> (pre-launch access; never committed)   BETA=yes (closed beta: worldwide site, not the official launch; needs the allowlist secret)
 #   PUBLIC=yes is the official launch run (and every web run after it): removes all IP rules (as BETA), needs ALERTS=yes, sets the release
 #   setting to public (MAWICA_RELEASE: indexable marketing pages, sitemap, no Beta label; src/modules/release) and is the only mode that
@@ -90,11 +95,20 @@ secrets_json() { local v; v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault
   python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$v/secrets?api-version=2023-07-01" \
     || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
 app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
-  local live dom cert web mig pgi secrets ready tsk ts_ready   # cidrs, rel and reg stay global: deploy_web checks and reports them
+  local live dom cert web mig pgi secrets ready tsk ts_ready apps rlock notify   # cidrs, rel and reg stay global: deploy_web checks and reports them
   from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
-  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  # OL-30 restore lock (MAWICA_RESTORE_LOCK=1: no sessions, no dispatch, no public card content). Carried forward from the live app unless
+  # RESTORE_LOCK=0|1 is set, so no later run can clear it by omission; an unreadable live app needs an explicit value.
+  if [[ -z "${RESTORE_LOCK:-}" && "$live" == '{}' ]]; then   # no live settings: fine before the first web deployment, never otherwise
+    apps="$(az containerapp list -g "$RG" --query "[].name" -o tsv)" || { echo "STOP: could not list the container apps; set RESTORE_LOCK=0 or RESTORE_LOCK=1 explicitly" >&2; exit 1; }
+    ! grep -qx "$APP" <<<"$(tr -d '\r' <<<"$apps")" || { echo "STOP: could not read the live app; set RESTORE_LOCK=0 or RESTORE_LOCK=1 explicitly" >&2; exit 1; }
+  fi
+  rlock="${RESTORE_LOCK:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("l") or "0")')}"
+  [[ "$rlock" == 0 || "$rlock" == 1 ]] || { echo "STOP: RESTORE_LOCK must be 0 or 1" >&2; exit 1; }
+  [[ "$rlock" == 0 ]] || echo "restore lock ON: sessions, dispatch and public card content stay off (clear it only as the restore procedure says: RESTORE_LOCK=0)"
   # Runtime site URL (auth base URL, cookies, CSRF origins, share links, QR codes). Carried forward from the live app unless SITE_URL is
   # set, so a later `web` run can never silently move a launched site back to the Azure default host. The Azure default host is
   # represented by an empty value (app.json derives it). SEO URLs are fixed at build time from PROD_URL (src/lib/site.ts).
@@ -103,6 +117,12 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
   # Sign-in code sender: carried forward from the live app unless EMAIL_FROM_AUTH is set; checked by `web` (resend needs a sender on the
   # verified Resend domain mail.mawica.com, or every sign-in email fails).
   from="${EMAIL_FROM_AUTH:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("f") or "")')}"
+  # OL-06 new-report notice address: carried forward from the live app unless MODERATION_NOTIFY_EMAIL is set; "none" turns it off.
+  # One plain address (configuration, not a secret). Sent through the same Resend sender as sign-in codes.
+  notify="${MODERATION_NOTIFY_EMAIL:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("n") or "")')}"
+  [[ "$notify" != none ]] || notify=""
+  [[ -z "$notify" || "$notify" =~ ^[a-z0-9][a-z0-9._+-]*@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+    || { echo "STOP: MODERATION_NOTIFY_EMAIL must be one plain lowercase address (e.g. hello@mawica.com), or none" >&2; exit 1; }
   dom="${CUSTOM_DOMAIN:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("d") or "")')}"
   cert="${CUSTOM_DOMAIN_CERT_ID:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("c") or "")')}"
   # Temporary certificate-validation mode (Option A, owner decision 7 December 2026): the Container Apps managed certificate is issued
@@ -176,9 +196,9 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
   fi
   APP_ARGS=(--template-file "$HERE/app.json" --parameters webImage="$web" migrateImage="$mig" rolesImage="$pgi"
     rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
-    siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}"
+    siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}" moderationNotifyEmail="$notify"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$secrets" ingressAllowCidrs="$cidrs"
-    betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" alertEmail="${ALERT_EMAIL:-}")
+    betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" restoreLock="$rlock" alertEmail="${ALERT_EMAIL:-}")
 }
 # The four database secrets written by `roles` (new passwords and the connection URLs built from them).
 DB_SECRETS=(pg-app-password pg-migrate-password database-app-url database-migrate-url)
@@ -324,7 +344,9 @@ run_ops() { local b64 img ex st ws log code cur ovr
   if [[ -n "$TAG" ]]; then img="$(digest_ref mawica/jobs "$TAG")"; else img=""; fi
   az extension show -n log-analytics -o none 2>/dev/null || { echo "STOP: the Azure CLI extension log-analytics is needed to read the job log: az extension add -n log-analytics" >&2; exit 1; }
   ovr="$(mktemp)"
-  python3 -I "$HERE/ops_override.py" "$b64" "$img" > "$ovr" <<<"${cur:-null}" || { rm -f "$ovr"; echo "STOP: $OPS_JOB not found or not the operator CLI on a mawica/jobs image (run ops-deploy first)" >&2; exit 1; }
+  # OL-30 restore procedure: RESTORE_LOCK=1 adds MAWICA_RESTORE_LOCK=1 to this execution; RESTORE_DB_SECRET=<job secret> points this
+  # execution's DATABASE_URL at a restored server (a job secret the owner added; operator-runbook.md, restore procedure; needs RESTORE_LOCK=1).
+  python3 -I "$HERE/ops_override.py" "$b64" "$img" "${RESTORE_LOCK:-0}" "${RESTORE_DB_SECRET:-}" > "$ovr" <<<"${cur:-null}" || { rm -f "$ovr"; echo "STOP: $OPS_JOB not found or not the operator CLI on a mawica/jobs image (run ops-deploy first)" >&2; exit 1; }
   ex="$(az containerapp job start -g "$RG" -n "$OPS_JOB" --yaml "$ovr" --query name -o tsv)"; rm -f "$ovr"
   [[ -n "$ex" ]] || { echo "STOP: the execution did not start" >&2; exit 1; }
   echo "operator execution started: $ex"

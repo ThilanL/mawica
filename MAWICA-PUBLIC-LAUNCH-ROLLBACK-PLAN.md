@@ -20,7 +20,7 @@ Use the common prefix from the runbook (`AZURE_CONFIG_DIR=$HOME/.azure-mawica`, 
 | Abuse, a security issue, legal or content problem, or unexpected cost: **must stop public access** | **R1:** back to owner-only | ~5 min |
 | Bug in the new image while public (errors, broken pages) | **R2:** previous image, still public | ~5 min |
 | Bug in the new image and public access must stop | **R1** with the previous tag | ~5 min |
-| Wrong data written / data corruption | **R4:** PITR to a new server, investigate; R1 first | 30–60 min plus investigation |
+| Wrong data written / data corruption | **R4:** PITR to a new server, investigate; R1 first; a cut-over only through the restore procedure (lock, replay, check) | 30–60 min plus investigation |
 | Alert noise after R1 | **R3:** disable the availability alert | 1 min |
 | The www URL itself misbehaves | **R5:** runtime URL rollback (domain runbook §7) | ~2 min |
 | Mail problem | **R6** | 10–60 min |
@@ -65,14 +65,27 @@ Re-enable it with `--enabled true` when public again (the next `PUBLIC=yes ALERT
 ## R4: data (never down-migrate, never restore in place)
 
 1. Run R1 first to stop writes from the public.
-2. Point-in-time restore to a **new** server (time = just before the incident, within 35 days):
+2. Point-in-time restore to a **new** server (time = just before the incident, within 35 days). The name must match
+   `psql-mawica-prd-<1-13 lowercase letters/digits>` (the operator CLI refuses any other server), e.g. `psql-mawica-prd-r<yymmddhhmm>`:
 
    ```bash
-   az postgres flexible-server restore -g rg-mawica-prod-aue --name psql-mawica-prd-restore-<yyyymmddhhmm> --source-server psql-mawica-prd-kg2gr --restore-time <UTC ISO time> --subscription "$PROD_SUBSCRIPTION"
+   az postgres flexible-server restore -g rg-mawica-prod-aue --name psql-mawica-prd-r<yymmddhhmm> --source-server psql-mawica-prd-kg2gr --restore-time <UTC ISO time> --subscription "$PROD_SUBSCRIPTION"
    ```
 
-   This is **chargeable** (a second B1ms) and needs owner approval. It inherits the private network.
-3. Compare the data, then decide on a targeted repair or a cut-over. A cut-over means a Key Vault `database-*-url` change and a new revision, a separate, approved plan. Delete the restore server afterwards (approval).
+   This is **chargeable** (a second B1ms) and needs owner approval. It inherits the private network. Nothing points at it yet.
+3. Compare the data, then decide on a targeted repair or a cut-over. A targeted repair never needs the steps below.
+4. **Cut-over (OL-30): a restored database never serves traffic before the deletion registry is replayed.** The snapshot can hold
+   accounts, cards and photos that were deleted after it was taken; only the WORM deletion registry knows. Follow the
+   **restore procedure** in `docs/launch/operator-runbook.md` exactly, in this order:
+   1. the operator job, pointed at the restored server with `RESTORE_LOCK=1`, runs `restore replay` and `restore check` must print
+      `CLEAN` (exit 0);
+   2. only then the web app is repointed (Key Vault `database-*-url`), with `RESTORE_LOCK=1` (no sessions, no scheduled dispatch, and
+      card pages, QR codes and photos answer a neutral 503);
+   3. `restore check` again (now through the app's own secret), reconcile anything the replay listed, then clear the lock with an
+      explicit `RESTORE_LOCK=0`.
+
+   `prod.sh web` carries the live lock forward, so no unrelated run can clear it. Delete the old or the restore server afterwards only
+   with approval.
 
 ## R5: runtime URL (unlikely after launch)
 
