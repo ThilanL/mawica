@@ -47,6 +47,16 @@ const schema = z.object({
   STRIPE_SECRET_KEY: z.string().optional(),
   /** Stripe webhook signing secret (`whsec_…`; locally from `stripe listen --print-secret`). Missing = webhook endpoint answers 503. */
   STRIPE_WEBHOOK_SECRET: z.string().optional(),
+  /**
+   * Who may register (modules/registration/mode.ts): unset or "invite" = closed beta (MAWICA_BETA_ALLOWLIST), "public" = anyone.
+   * Deliberately NOT an enum here: a typo must not crash the app; the module treats any other value as "refuse everyone".
+   */
+  MAWICA_REGISTRATION_MODE: z.string().optional(),
+  /** Cloudflare Turnstile (modules/security/turnstile.ts). The site key is public; the secret is server-only (Key Vault). */
+  TURNSTILE_SITE_KEY: z.string().optional(),
+  TURNSTILE_SECRET_KEY: z.string().optional(),
+  /** "1" forces the bot check even outside production public mode (staging rehearsal). */
+  MAWICA_TURNSTILE_REQUIRED: z.enum(["0", "1"]).optional(),
 });
 
 const parsed = schema.safeParse(process.env);

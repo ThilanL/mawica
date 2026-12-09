@@ -19,7 +19,7 @@ describe("sign-in eligibility confirmation", () => {
   });
   it("sends the confirmation with the code request and refuses locally without it", () => {
     const src = readFileSync("src/components/auth/SignInForm.tsx", "utf8");
-    expect(src).toContain('{ email: email.trim(), type: "sign-in", eligibilityConfirmed: true }');
+    expect(src).toContain('{ email: email.trim(), type: "sign-in", eligibilityConfirmed: true, ...(challengeToken ? { turnstileToken: challengeToken } : {}) }');
     expect(src).toMatch(/if \(!eligible\) \{ setError\(/);
     const route = readFileSync("src/app/api/auth/[...all]/route.ts", "utf8");
     expect(route).toContain('if (body.eligibilityConfirmed !== true) return json({ error: ELIGIBILITY_REQUIRED, code: "ELIGIBILITY_REQUIRED" }, 400);');

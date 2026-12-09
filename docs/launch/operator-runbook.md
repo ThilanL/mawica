@@ -1,16 +1,22 @@
 # Production operator runbook (closed beta)
 
-The production database is private. Account deletion and reported-card removal run as one manual job, `caj-mawica-prd-ops`, started by `infra/production/prod.sh ops`. The job is not deployed until `ops-what-if` has been reviewed and `APPROVED=yes ops-deploy` is run.
+The production database is private. Account deletion and reported-card removal run as one manual job, `caj-mawica-prd-ops`, started by `infra/production/prod.sh ops`. The job was deployed on 9 December 2026 (`ops-deploy 51be59343695`, owner-run) after the reviewed `ops-what-if`.
 
 Every command is a dry run until `--execute --confirm <token>`. The dry run prints the token. Output redacts email addresses. Do not pass a raw email in production; look the account up from the deletion reference the user was given, or from the operator's own record of the request sent to hello@mawica.com.
 
 ```bash
-# After the job exists. <tag> is the jobs image that contains this CLI.
-PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops <tag> -- --env production reports list --status open
-PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops <tag> -- --env production reports show --card <slug>
-PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops <tag> -- --env production card remove --card <slug> --reason "<short reason>"
-PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops <tag> -- --env production account delete --user <id> --verified-by email-reply
+# prod.sh adds --env production and --operator itself (passing either is refused). Without a <tag> the job's deployed image is used.
+# Needs the Azure CLI extension once: az extension add -n log-analytics
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- help
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- reports list --status open
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- reports show --card <slug>
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- account lookup --email-prompt        # hidden prompt; only a hash reaches Azure
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- card remove --card <slug> --reason "<short reason>"
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- account delete --user <id> --verified-by email-reply
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- retention report
 ```
+
+`OPERATOR=<handle>` (letters, digits, `.`, `_`, `-`; never an email) names the operator in the audit log; the default is `owner`.
 
 Repeat the printed command with `--execute --confirm <token>` only after the dry run matches the request. A report about a child, a threat, or intimate imagery is removed the same day it is seen. Other reports are reviewed on the next business day. hello@mawica.com is checked every day during the beta.
 
