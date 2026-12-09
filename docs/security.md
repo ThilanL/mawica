@@ -2,7 +2,7 @@
 
 ## Client identification and rate limits (trust boundary)
 
-Rate limits are keyed by `HMAC(RATE_LIMIT_SALT, scope|clientIp)`; raw IPs are never stored.
+Mawica's own rate limits are keyed by `HMAC(RATE_LIMIT_SALT, scope|clientIp)`, so they never store a raw IP. Better Auth's sign-in limiter is the exception: its `authRateLimit` rows hold the raw IP and sign-in path in `key`; the operator retention category `AUTH_RATE_LIMIT` deletes rows whose last request is more than 7 days old.
 
 `X-Forwarded-For` is **client-controlled** unless a proxy we control rewrites it. Each proxy *appends*
 the address it saw on the right, so only the rightmost `TRUSTED_PROXY_HOPS` entries were added by us.

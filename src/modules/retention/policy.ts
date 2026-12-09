@@ -16,7 +16,7 @@ export type RetentionCategory =
   | "FINANCIAL_TRANSACTION" | "FINANCIAL_LEDGER" | "FINANCIAL_AUDIT" | "SUBSCRIPTION_HISTORY"
   | "APPLICATION_LOG" | "NOTIFICATION" | "EXPIRED_SESSION" | "RESOLUTION_CONTACT" | "BACKUP" | "PROFILE_AND_RECIPIENTS"
   // B12 operator retention (scripts/ops.mts retention): operational rows with no financial meaning.
-  | "EXPIRED_VERIFICATION" | "UNCLAIMED_MEDIA" | "RETIRED_CARD_MEDIA" | "CONTENT_REPORT" | "RATE_LIMIT";
+  | "EXPIRED_VERIFICATION" | "UNCLAIMED_MEDIA" | "RETIRED_CARD_MEDIA" | "CONTENT_REPORT" | "RATE_LIMIT" | "AUTH_RATE_LIMIT";
 
 type Period = { years: number } | { days: number } | "IMMEDIATE" | "ON_DELETION" | "UNTIL_RESOLVED";
 export type RetentionRule = { period: Period; anchor: string; financial: boolean; records: string; executable: "NEVER_AUTOMATIC" | "CLEANUP_SERVICE" | "INFRASTRUCTURE" | "DELETION_WORKFLOW" };
@@ -34,6 +34,11 @@ export const RETENTION_POLICY: Readonly<Record<RetentionCategory, RetentionRule>
   RETIRED_CARD_MEDIA: { period: { days: 1 }, anchor: "card removal, or cancellation of its schedule", financial: false, records: "CardMedia + CardMediaBlob of REMOVED / CANCELLED cards", executable: "CLEANUP_SERVICE" },
   CONTENT_REPORT: { period: { days: 90 }, anchor: "report resolution (open reports are never purged automatically)", financial: false, records: "Report (resolved)", executable: "CLEANUP_SERVICE" },
   RATE_LIMIT: { period: { days: 1 }, anchor: "counter window expiry", financial: false, records: "RateLimit (keyed hashes)", executable: "CLEANUP_SERVICE" },
+  // Better Auth's own sign-in limiter (src/lib/auth.ts rateLimit, storage "database"): `key` holds the RAW client IP and the sign-in path.
+  // Its windows are 60 seconds, so a week is ample for abuse investigation (privacy page, "Security and abuse prevention"). Better Auth
+  // 1.7.x also prunes rows older than its longest window, but only opportunistically (when some key's window renews), so in a quiet
+  // period nothing would delete them: this category is the guarantee.
+  AUTH_RATE_LIMIT: { period: { days: 7 }, anchor: "last request the row records (lastRequest, epoch milliseconds)", financial: false, records: "authRateLimit (raw IP address + sign-in path, count, last request)", executable: "CLEANUP_SERVICE" },
   RESOLUTION_CONTACT: { period: "UNTIL_RESOLVED", anchor: "resolution of the matter, hard deadline 2 years", financial: false, records: "FinancialResolution.contactEmail", executable: "CLEANUP_SERVICE" },
   BACKUP: { period: { days: 30 }, anchor: "backup creation (target)", financial: false, records: "database backups", executable: "INFRASTRUCTURE" },
   PROFILE_AND_RECIPIENTS: { period: "ON_DELETION", anchor: "completed account deletion", financial: false, records: "user, profile, settings, recipients, personal media, card text", executable: "DELETION_WORKFLOW" },

@@ -24,7 +24,7 @@ export const CAPS = Object.freeze({
   retentionRows: MAX_ROWS_PER_RUN,
 });
 
-export const OPS_RETENTION_CATEGORIES = ["EXPIRED_SESSION", "EXPIRED_VERIFICATION", "UNCLAIMED_MEDIA", "RETIRED_CARD_MEDIA", "CONTENT_REPORT", "RATE_LIMIT"] as const satisfies readonly RetentionCategory[];
+export const OPS_RETENTION_CATEGORIES = ["EXPIRED_SESSION", "EXPIRED_VERIFICATION", "UNCLAIMED_MEDIA", "RETIRED_CARD_MEDIA", "CONTENT_REPORT", "RATE_LIMIT", "AUTH_RATE_LIMIT", "APPLICATION_LOG"] as const satisfies readonly RetentionCategory[];
 export type OpsRetentionCategory = (typeof OPS_RETENTION_CATEGORIES)[number];
 
 export const REPORT_DECISIONS = ["REMOVED", "NO_ACTION", "ACCOUNT_SUSPENDED", "ESCALATED"] as const;
