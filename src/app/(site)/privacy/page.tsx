@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { LegalPage } from "@/components/ui/LegalPage";
 import { Mail, OperatorIdentity } from "@/components/legal/Operator";
 import { company } from "@/content/company";
+import { RegistrationText } from "@/components/legal/RegistrationText";
 
 export const metadata: Metadata = {
   title: "Privacy Policy | mawica.",
@@ -17,7 +18,7 @@ export const metadata: Metadata = {
  */
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Privacy Policy" updated="8 December 2026 (draft)">
+    <LegalPage title="Privacy Policy" updated="10 December 2026 (draft)">
       <section>
         <h2>1. Who we are</h2>
         <OperatorIdentity />
@@ -31,7 +32,7 @@ export default function PrivacyPage() {
       <section>
         <h2>2. The short version</h2>
         <ul>
-          <li>This is a private beta for invited adults aged 18 or over. You can preview cards without an account. Publishing needs an invited account.</li>
+          <li><RegistrationText open="Accounts are for adults aged 18 or over." invite="This is a private beta for invited adults aged 18 or over." /> You can preview cards without an account. Publishing needs <RegistrationText open="an" invite="an invited" /> account.</li>
           <li>A published card can be opened by anyone who has its link or QR code.</li>
           <li>We use one cookie, only to keep you signed in. We have no advertising, no analytics and no third-party tracking scripts.</li>
           <li>Our website, database and logs are hosted by Microsoft Azure in Australia. Sign-in code emails are sent by Resend, a provider based in the United States.</li>
