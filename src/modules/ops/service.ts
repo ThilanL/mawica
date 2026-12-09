@@ -2,8 +2,8 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { db } from "@/lib/db";
 import { normalizeEmail } from "@/modules/auth/request";
-import { deletionSummary, advanceDeletion, deletionView, DELETION_CONFIRMATION, requestAccountDeletion, type DeletionDeps, type OwnershipVerification } from "@/modules/account/deletion";
-import { configuredDeletionRegistry } from "@/modules/account/registry";
+import { deletionSummary, advanceDeletion, deletionView, DELETION_CONFIRMATION, reapplyDeletionsFromRegistry, requestAccountDeletion, type DeletionDeps, type OwnershipVerification } from "@/modules/account/deletion";
+import { configuredDeletionRegistry, RegistryUnavailableError, type DeletionRegistry, type RegistryEntry } from "@/modules/account/registry";
 import { suspendAccount, unsuspendAccount } from "@/modules/account/suspension";
 import { ensureWallet } from "@/modules/wallet/wallet";
 import { executeRetentionCleanup, MAX_ROWS_PER_RUN, planRetentionCleanup, storedPlan, type CleanupResult } from "@/modules/retention/cleanup";
@@ -298,4 +298,73 @@ export async function retentionReport(now: Date) {
     deletedAccountRecords: { deletions: n(r.deletions), completed: n(r.completed), escalatedOpen: n(r.escalated), closedWallets: n(r.closedWallets), welcomeTombstones: n(r.tombstones), policy: "retained (restore safeguard and financial records); never purged by the operator CLI" },
     openReportsOlderThan90Days: n(r.openOld), removedCards: n(r.removed),
   };
+}
+
+// ------------------------------------------------------------------ restore (OL-30): registry replay after a database restore
+
+export type RestoreCheck = {
+  registry: { entries: number; confirmed: number; completed: number; integrity: "ok" };
+  /** Registry deletions whose user row exists again in this database (the number that must be 0 before traffic). */
+  userRowsPresent: number;
+  /** Registry deletions whose wallet is open again, or whose deletion marker is missing (also fixed by the replay). */
+  walletsOpen: number; markersMissing: number;
+  /** Registry deletions the replay would change (any of the above). */
+  needsReplay: number;
+  /** Deletions this database records as registered that the registry does not hold: the registry is incomplete or the wrong one. */
+  registeredButMissingFromRegistry: number;
+  /** Deletion references (opaque, no personal data) that need the replay; at most 50. */
+  references: string[];
+  confirmToken: string;
+};
+
+async function registryEntries(registry: DeletionRegistry | null | undefined): Promise<RegistryEntry[]> {
+  const r = registry === undefined ? configuredDeletionRegistry() : registry;
+  if (!r) throw new OpsActionError("BLOCKED", "no deletion registry is configured (MAWICA_DELETION_REGISTRY_BLOB_URL): the restore cannot be checked; keep the restore lock on");
+  try { return await r.entries(); } catch (e) {
+    if (e instanceof RegistryUnavailableError) throw new OpsActionError("BLOCKED", `${e.message}; nothing was changed, keep the restore lock on`);
+    throw e;
+  }
+}
+
+/** Read-only: verifies the registry (every line's integrity hash) and compares it with this database. Ids and counts only. */
+export async function restoreCheck(deps: { registry?: DeletionRegistry | null } = {}): Promise<RestoreCheck> {
+  const entries = await registryEntries(deps.registry);
+  const rows = entries.length ? await db.$queryRaw<{ reference: string; user: boolean; open: boolean; marker: boolean; wallet: boolean }[]>`
+    SELECT e.ref AS reference, (u.id IS NOT NULL) AS "user", (a.id IS NOT NULL AND a."closedAt" IS NULL) AS open, (a.id IS NOT NULL) AS wallet,
+           EXISTS (SELECT 1 FROM "AccountDeletion" d WHERE d."accountId" = e.aid AND d.status <> 'REQUESTED') AS marker
+      FROM unnest(${entries.map((e) => e.userId)}::uuid[], ${entries.map((e) => e.accountId)}::uuid[], ${entries.map((e) => e.reference)}::text[]) AS e(uid, aid, ref)
+      LEFT JOIN "user" u ON u.id = e.uid LEFT JOIN "CreditAccount" a ON a.id = e.aid
+     ORDER BY e.ref` : [];
+  const pending = rows.filter((r) => r.user || r.open || (r.wallet && !r.marker));
+  const known = new Set(entries.map((e) => e.reference));
+  const registered = await db.$queryRaw<{ reference: string }[]>`SELECT reference FROM "AccountDeletion" WHERE "registeredAt" IS NOT NULL`;
+  const missing = registered.filter((r) => !known.has(r.reference)).length;
+  const result = {
+    registry: { entries: entries.length, confirmed: entries.filter((e) => e.stage === "CONFIRMED").length, completed: entries.filter((e) => e.stage === "COMPLETED").length, integrity: "ok" as const },
+    userRowsPresent: rows.filter((r) => r.user).length, walletsOpen: rows.filter((r) => r.open).length, markersMissing: rows.filter((r) => r.wallet && !r.marker).length,
+    needsReplay: pending.length, registeredButMissingFromRegistry: missing, references: pending.slice(0, 50).map((r) => r.reference),
+  };
+  return { ...result, confirmToken: token("RESTORE", entries.length, pending.map((r) => r.reference)) };
+}
+
+export type RestoreReplayOutcome = { reapplied: number; subscriptionsToReconcile: string[]; after: RestoreCheck };
+
+/**
+ * Replays the deletion registry onto this (restored) database through reapplyDeletionsFromRegistry. Refuses unless the restore lock is
+ * on in this process and the token matches the dry run. Fails safe: an unreadable registry changes nothing.
+ */
+export async function restoreReplay(input: { confirm: string; operator: string; now: Date; restoreLock: boolean }, deps: { registry?: DeletionRegistry | null } & DeletionDeps = {}): Promise<RestoreReplayOutcome> {
+  if (!input.restoreLock) throw new OpsActionError("BLOCKED", "MAWICA_RESTORE_LOCK=1 is not set on this job: the replay only runs while customer access is locked");
+  const before = await restoreCheck(deps);
+  if (before.registeredButMissingFromRegistry > 0) throw new OpsActionError("BLOCKED", `${before.registeredButMissingFromRegistry} registered deletion(s) are missing from the registry (wrong or incomplete registry): escalate to engineering, keep the restore lock on`);
+  if (input.confirm !== before.confirmToken) throw new OpsActionError("CONFIRM_MISMATCH", "The confirmation token does not match the current check (run the dry run again)");
+  const registry = deps.registry === undefined ? configuredDeletionRegistry() : deps.registry;
+  if (!registry) throw new OpsActionError("BLOCKED", "no deletion registry is configured");
+  let r: { reapplied: number; subscriptionsToReconcile: string[] };
+  try { r = await reapplyDeletionsFromRegistry(registry, input.now, deps); } catch (e) {
+    if (e instanceof RegistryUnavailableError) throw new OpsActionError("BLOCKED", `${e.message}; nothing was changed, keep the restore lock on`);
+    throw e;
+  }
+  await db.auditLog.create({ data: { action: "ops.restore_replayed", meta: { operator: input.operator, reapplied: r.reapplied, subscriptionsToReconcile: r.subscriptionsToReconcile.length } } });
+  return { ...r, after: await restoreCheck(deps) };
 }

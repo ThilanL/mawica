@@ -16,7 +16,8 @@ Common prefix: run from a clean checkout of the approved commit, with `AZURE_CON
 
 - `prod.sh` carries the live values forward when they are not set, so an unrelated deploy never opens or closes registration.
 - Production refuses to send codes in public mode without both keys.
-- `prod.sh` refuses `REGISTRATION=public` without public ingress (`BETA=yes` or `LAUNCH=yes`) and both keys.
+- `prod.sh` refuses `REGISTRATION=public` except in the official launch run (`PUBLIC=yes`, which needs `ALERTS=yes`), and without both keys.
+- `TURNSTILE_SITE_KEY=none` removes the site key, and with it both Turnstile variables (an empty value keeps the live key).
 
 ## T1: create the Turnstile widget (owner, Cloudflare dashboard, free)
 
@@ -64,14 +65,16 @@ APPROVED=yes BETA=yes TURNSTILE_SITE_KEY=<site key> REGISTRATION=invite infra/pr
 
 ## T4: open registration (part of the official launch step, after final GO)
 
+Registration opens only together with the public release (WP-4b), in the one launch run. Both commands prompt for the alert address:
+
 ```bash
-BETA=yes REGISTRATION=public infra/production/prod.sh app-what-if <tag>
-APPROVED=yes BETA=yes REGISTRATION=public infra/production/prod.sh web <tag>
+PUBLIC=yes ALERTS=yes REGISTRATION=public infra/production/prod.sh app-what-if <tag>
+APPROVED=yes PUBLIC=yes ALERTS=yes REGISTRATION=public infra/production/prod.sh web <tag>
 ```
 
-The release-mode work (WP-4b: indexing, the Beta label, `PUBLIC=yes`) may replace `BETA=yes` here. The runbook will be updated then.
+`BETA=yes REGISTRATION=public` is refused. After the launch every `web` run is `PUBLIC=yes ALERTS=yes`; a run without `PUBLIC=yes` stops while the live app has public registration.
 
-**Rollback:** `REGISTRATION=invite` on the next `web` run. Accounts created meanwhile stay valid, but those users can only keep using the site if their address is on the allowlist. A rollback therefore needs a decision on new public users.
+**Rollback:** `REGISTRATION=invite` on the next `web` run (with `BETA=yes` for the beta release, or `PUBLIC=yes ALERTS=yes` to stay publicly released). Accounts created meanwhile stay valid, but those users can only keep using the site if their address is on the allowlist. A rollback therefore needs a decision on new public users.
 
 ## Cost
 

@@ -2,6 +2,7 @@ import { allowedOrigins } from "@/lib/auth";
 import { hasSessionCookie, isAllowedOrigin } from "@/modules/auth/request";
 import { getRequestUser } from "@/modules/auth/session";
 import { deleteOwnPending, readMedia } from "@/modules/media/service";
+import { restoreLockActive, restoreLockedResponse } from "@/modules/account/restore-lock";
 
 const notFound = () => new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
 
@@ -10,6 +11,7 @@ const notFound = () => new Response("Not found", { status: 404, headers: { "Cach
  * anything but an image. `no-cache` + ETag: browsers must revalidate, so a removed card's photo disappears immediately, yet repeat views cost a 304.
  */
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
+  if (restoreLockActive()) return restoreLockedResponse(); // OL-30: restored photos of deleted accounts are never served before the replay
   const { id } = await params;
   const viewer = hasSessionCookie(request.headers.get("cookie")) ? await getRequestUser(request).catch(() => null) : null;
   const m = await readMedia(id, viewer);

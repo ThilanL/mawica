@@ -1,8 +1,9 @@
 /**
- * Provider-independent transactional email contract. Three PURPOSES are kept apart on purpose (see purposes.ts):
- * only "auth-code" is enabled in this phase. Recipient greeting delivery stays in modules/delivery (consent-gated, inert).
+ * Provider-independent transactional email contract. The PURPOSES are kept apart on purpose (see purposes.ts): only "auth-code"
+ * and "moderation-alert" (operational, to Mawica's own moderators) are enabled. Recipient greeting delivery stays in modules/delivery
+ * (consent-gated, inert).
  */
-export type EmailPurpose = "auth-code" | "sender-notification" | "recipient-greeting";
+export type EmailPurpose = "auth-code" | "moderation-alert" | "sender-notification" | "recipient-greeting";
 
 export type OutboundEmail = { to: string; subject: string; text: string; html?: string };
 

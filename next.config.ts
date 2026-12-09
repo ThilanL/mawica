@@ -1,5 +1,5 @@
 import type { NextConfig } from "next";
-import { BETA_NOINDEX } from "./src/modules/beta/indexing";
+import { NOINDEX_HEADER, PRIVATE_PATHS } from "./src/modules/release";
 
 const CSP = [
   "default-src 'self'",
@@ -42,10 +42,12 @@ const nextConfig: NextConfig = {
           // locked down: same-origin only, no plugins, no framing, no foreign forms or base URIs. blob:/data: cover photo previews, the AR
           // (USDZ/GLB) exports and three.js textures. Development needs eval and the HMR websocket, so the policy is production-only.
           ...(process.env.NODE_ENV === "production" ? [{ key: "Content-Security-Policy", value: CSP }] : []),
-          // Closed beta, and staging builds (MAWICA_NOINDEX=1): every response, including card pages, is noindex.
-          ...(process.env.MAWICA_NOINDEX === "1" || BETA_NOINDEX ? [{ key: "X-Robots-Tag", value: "noindex, nofollow" }] : []),
+          // X-Robots-Tag for the marketing pages follows the runtime release setting (MAWICA_RELEASE), which build-time headers cannot:
+          // src/proxy.ts adds it per request in the closed beta and on staging. The private paths below carry it in every release.
         ],
       },
+      // Never indexed, in any release (src/modules/release): card pages, account, sign-in, the lab and the API.
+      ...PRIVATE_PATHS.map((p) => ({ source: `${p}/:path*`, headers: [{ key: "X-Robots-Tag", value: NOINDEX_HEADER }] })),
       // Generic AR models (no personal data). USDZ needs its registered type for iOS; neither file type is in the default static MIME map.
       { source: "/ar/:file*.usdz", headers: [{ key: "Content-Type", value: "model/vnd.usdz+zip" }, { key: "Cache-Control", value: "public, max-age=3600" }] },
       { source: "/ar/:file*.glb", headers: [{ key: "Content-Type", value: "model/gltf-binary" }, { key: "Cache-Control", value: "public, max-age=3600" }] },

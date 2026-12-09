@@ -75,7 +75,7 @@ export PROD_SUBSCRIPTION=1b2de81e-beec-4c37-8d3e-8accaa5def36
 1. **Preview (read-only).** It prompts for the alert address; enter the same address as today (or the decided one):
 
    ```bash
-   SITE_URL=https://www.mawica.com LAUNCH=yes ALERTS=yes infra/production/prod.sh app-what-if <new-tag>
+   SITE_URL=https://www.mawica.com PUBLIC=yes ALERTS=yes REGISTRATION=public infra/production/prod.sh app-what-if <new-tag>
    ```
 
    **Expected changes.** Verified on today's image, 7 Dec 22:28 UTC, with a placeholder address:
@@ -87,10 +87,10 @@ export PROD_SUBSCRIPTION=1b2de81e-beec-4c37-8d3e-8accaa5def36
 2. **Apply:**
 
    ```bash
-   APPROVED=yes SITE_URL=https://www.mawica.com LAUNCH=yes ALERTS=yes infra/production/prod.sh web <new-tag>
+   APPROVED=yes SITE_URL=https://www.mawica.com PUBLIC=yes ALERTS=yes REGISTRATION=public infra/production/prod.sh web <new-tag>
    ```
 
-   The guard refuses `LAUNCH=yes` together with `CERT_VALIDATION`. With `LAUNCH=yes`, no rule is applied.
+   `PUBLIC=yes` (9 December 2026; replaces the retired `LAUNCH=yes`) needs `ALERTS=yes` and is exclusive with `BETA` and `CERT_VALIDATION`. It deploys no rule, removes any rule left in place once the new revision is ready, sets the release setting to `public` (`MAWICA_RELEASE`: indexable marketing pages, sitemap, no Beta label) and is the only mode that accepts `REGISTRATION=public`. The What-If additionally shows `MAWICA_RELEASE` `beta` → `public` and `MAWICA_REGISTRATION_MODE` `invite` → `public` on the container.
 3. **GitHub variable (OWNER):**
 
    ```bash
