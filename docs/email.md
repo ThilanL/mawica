@@ -4,14 +4,15 @@
 
 **Status:** built and tested locally. Nothing has been sent to a real mailbox, no Azure resource exists, no DNS was touched. Real delivery is off by default and stays off until staging integration is approved.
 
-## Three purposes, one enabled
+## Purposes: two enabled
 | Purpose | Who receives it | Status |
 |---|---|---|
 | `auth-code` | the person who typed their own address into sign-in | **enabled** |
+| `moderation-alert` | Mawica's own moderation mailbox (`MODERATION_NOTIFY_EMAIL`), never a customer | **enabled** (OL-06, 9 December 2026). Slug, reason category, open-report count, time and operator command only. Not gated by `EMAIL_DELIVERY_ENABLED` (customer delivery). See `docs/launch/moderation-workflow.md` |
 | `sender-notification` | a card's sender (delivery notices) | hard-disabled in `purposes.ts` (needs product approval) |
 | `recipient-greeting` | the recipient of a greeting | hard-disabled; also behind the existing consent gate in `modules/delivery/email` and legal review |
 
-Enabling another purpose is a code change with sign-off, not a runtime flag. `modules/email` and `modules/delivery` do not import each other (tested). Only `src/lib/auth.ts` sends mail.
+Enabling another purpose is a code change with sign-off, not a runtime flag. `modules/email` and `modules/delivery` do not import each other (tested). Only `src/lib/auth.ts` (sign-in codes) and `src/modules/moderation/schedule-report-alert.ts` (new-report notice) send mail (tested).
 
 ## Architecture (`src/modules/email/`)
 - `types.ts`: provider-independent contract. A transport returns `accepted | rejected(permanent?, code, retryAfter) | uncertain`. Callers see `SendOutcome` (stable codes, no recipient data).

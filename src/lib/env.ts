@@ -37,6 +37,11 @@ const schema = z.object({
   MAWICA_EMAIL_ALLOWLIST_REQUIRED: z.enum(["0", "1"]).optional(),
   /** Sender for account sign-in codes, e.g. DoNotReply@<verified domain>. */
   EMAIL_FROM_AUTH: z.string().optional(),
+  /**
+   * OL-06: one plain address that receives a short notice when a card is reported (e.g. hello@mawica.com). Configuration, not a
+   * secret. Unset = no notice. Read at call time by modules/moderation/schedule-report-alert.ts; validated in report-alert.ts.
+   */
+  MODERATION_NOTIFY_EMAIL: z.string().optional(),
   /** "1" = no external provider is ever used (kill switch). */
   MAWICA_DISABLE_EXTERNAL_EMAIL: z.enum(["0", "1"]).optional(),
   /**
