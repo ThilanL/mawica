@@ -429,6 +429,75 @@ describe("prod.sh roles: passwords really reach Key Vault; idempotent resume (in
     expect(stuck.st.deployments).toHaveLength(1);
   });
 
+  describe("revision safety: traffic stays pinned to the live revision; promote moves it (R1 What-If review, 9 December 2026)", () => {
+    // The R1 What-If showed activeRevisionsMode Multiple -> Single and the pinned traffic removed: Single mode would deactivate the
+    // live and rollback revisions. Now: Multiple mode with traffic pinned, the new revision at 0% until `promote`.
+    const env = { APPROVED: "yes", EMAIL_FROM_AUTH: "no-reply@mail.mawica.com" };
+    const live = (extra: Record<string, unknown> = {}) => ({ secrets: [...base().secrets, ...DB], grant_delay: -5,
+      app: { rules: 1, cidrs: [{ name: "owner", cidr: "20.53.1.7/32" }], revision: 5, serving: "ca-mawica-prd--media51be", from: "no-reply@mail.mawica.com" }, ...extra } as State);
+    type S2 = State & { live_revision_params?: string[]; promotions?: string[]; app?: { serving?: string } };
+    const promote = (rev: string, initial: Record<string, unknown>, extra: Record<string, string> = {}) => {
+      const dir = mkdtempSync(join(tmpdir(), "prod-promote-"));
+      const state = join(dir, "state.json");
+      writeFileSync(state, JSON.stringify(initial));
+      const r = spawnSync("bash", [resolve(ROOT, "infra/production/prod.sh"), "promote", rev], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${STUB}:${process.env.PATH}`, HOME: dir, STUB_STATE: state, AZURE_CONFIG_DIR: join(dir, "az"),
+          PROD_SUBSCRIPTION: "11111111-2222-3333-4444-555555555555", ...extra },
+      });
+      return { status: r.status, out: `${r.stdout}${r.stderr}`, st: JSON.parse(readFileSync(state, "utf8")) as S2 };
+    };
+
+    it("app.json: Multiple mode with traffic pinned when a live revision is given; Single only for the very first deployment", () => {
+      const app = JSON.parse(read("infra/production/app.json"));
+      expect(app.parameters.liveRevision.defaultValue).toBe("");
+      const web = JSON.stringify(app.resources.find((r: { type: string }) => r.type === "Microsoft.App/containerApps"));
+      expect(web).toContain("[if(empty(parameters('liveRevision')), 'Single', 'Multiple')]");
+      expect(web).toContain("createObject('traffic', if(empty(parameters('liveRevision')), createArray(createObject('latestRevision', true(), 'weight', 100)), createArray(createObject('revisionName', parameters('liveRevision'), 'weight', 100))))");
+    });
+
+    it("web keeps the live revision at 100% and reports the new revision at 0% with the promote and rollback commands", () => {
+      const r = run("web", live(), env);
+      expect(r.status, r.out).toBe(0);
+      const st = r.st as S2;
+      expect(st.live_revision_params).toEqual(["ca-mawica-prd--media51be"]);
+      expect(st.app?.serving).toBe("ca-mawica-prd--media51be");
+      expect(r.out).toContain("live revision ca-mawica-prd--media51be keeps 100% of traffic");
+      expect(r.out).toContain("new revision ca-mawica-prd--0000006 is ready at 0% traffic");
+      expect(r.out).toContain("APPROVED=yes");
+      expect(r.out).toContain("promote ca-mawica-prd--0000006");
+      expect(r.out).toContain("promote ca-mawica-prd--media51be");
+      expect(st.promotions ?? []).toEqual([]); // web never moves traffic
+    });
+
+    it("the very first web deployment (no app yet) uses Single mode: the new revision serves", () => {
+      const r = run("web", { secrets: [...base().secrets, ...DB], grant_delay: -5 } as State, env);
+      expect(r.status, r.out).toBe(0);
+      expect((r.st as S2).live_revision_params).toEqual([""]);
+    });
+
+    it("promote needs APPROVED=yes and a valid name, refuses an unhealthy revision, moves traffic and prints the rollback", () => {
+      const app = { rules: 0, revision: 6, serving: "ca-mawica-prd--media51be" };
+      const no = promote("ca-mawica-prd--0000006", { secrets: [], app });
+      expect(no.status).toBe(1);
+      expect(no.out).toContain("STOP: re-run with APPROVED=yes");
+      const bad = promote("evil; rm -rf /", { secrets: [], app }, { APPROVED: "yes" });
+      expect(bad.status).toBe(2);
+      const sick = promote("ca-mawica-prd--0000006", { secrets: [], app, revision_state: "true\tUnhealthy\tRunning" }, { APPROVED: "yes" });
+      expect(sick.status).toBe(1);
+      expect(sick.out).toContain("is not active, Healthy and Running");
+      expect(sick.st.promotions ?? []).toEqual([]);
+      const ok = promote("ca-mawica-prd--0000006", { secrets: [], app }, { APPROVED: "yes" });
+      expect(ok.status, ok.out).toBe(0);
+      expect(ok.st.app?.serving).toBe("ca-mawica-prd--0000006");
+      expect(ok.out).toContain("promoted: ca-mawica-prd--0000006 serves 100% (previous: ca-mawica-prd--media51be, still active at 0%)");
+      expect(ok.out).toContain("Roll back: APPROVED=yes");
+      const stuck = promote("ca-mawica-prd--0000006", { secrets: [], app, traffic_set_ignored: true }, { APPROVED: "yes" });
+      expect(stuck.status).toBe(1);
+      expect(stuck.out).toContain("STOP: traffic did not move");
+    });
+  });
+
   describe("CERT_VALIDATION=yes: temporary DigiCert rules for the www managed certificate (Option A, 7 December 2026)", () => {
     const list = JSON.parse(read("infra/production/cert-validation-cidrs.json")) as { source: string; retrieved: string; cidrs: string[] };
     const env = { APPROVED: "yes", EMAIL_FROM_AUTH: "no-reply@mail.mawica.com", CERT_VALIDATION_TODAY: list.retrieved };

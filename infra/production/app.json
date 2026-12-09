@@ -126,6 +126,13 @@
         "description": "Pre-launch access: [{name, cidr, description?}]. 'owner' (the owner's /32) and, only while the www managed certificate is issued (prod.sh CERT_VALIDATION=yes), temporary 'certval-NN' DigiCert validation ranges. Empty = public (launch)."
       }
     },
+    "liveRevision": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "The revision that serves 100% of traffic now (set by prod.sh from the live app). Non-empty: Multiple revision mode, traffic stays pinned to it, and the new revision starts at 0% until `prod.sh promote`; every previous revision stays active for rollback. Empty (first deployment only): Single mode, latest revision 100%."
+      }
+    },
     "existingSecrets": {
       "type": "array",
       "defaultValue": [],
@@ -663,8 +670,8 @@
               "identity": "[variables('appId')]"
             }
           ],
-          "activeRevisionsMode": "Single",
-          "ingress": "[union(createObject('external', true(), 'targetPort', 8080, 'transport', 'auto', 'allowInsecure', false()), if(empty(parameters('customDomainName')), createObject(), createObject('customDomains', variables('customDomains'))), if(empty(parameters('ingressAllowCidrs')), createObject(), createObject('ipSecurityRestrictions', variables('ipRules'))))]",
+          "activeRevisionsMode": "[if(empty(parameters('liveRevision')), 'Single', 'Multiple')]",
+          "ingress": "[union(createObject('external', true(), 'targetPort', 8080, 'transport', 'auto', 'allowInsecure', false()), if(empty(parameters('customDomainName')), createObject(), createObject('customDomains', variables('customDomains'))), if(empty(parameters('ingressAllowCidrs')), createObject(), createObject('ipSecurityRestrictions', variables('ipRules'))), createObject('traffic', if(empty(parameters('liveRevision')), createArray(createObject('latestRevision', true(), 'weight', 100)), createArray(createObject('revisionName', parameters('liveRevision'), 'weight', 100)))))]",
           "secrets": "[concat(createArray(createObject('name', 'database-app-url', 'keyVaultUrl', variables('kvSecret').app, 'identity', variables('appId')), createObject('name', 'better-auth-secret', 'keyVaultUrl', concat(variables('kvUri'), 'better-auth-secret'), 'identity', variables('appId')), createObject('name', 'welcome-pepper', 'keyVaultUrl', concat(variables('kvUri'), 'welcome-pepper'), 'identity', variables('appId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('appId'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'resend-api-key', 'keyVaultUrl', concat(variables('kvUri'), 'resend-api-key'), 'identity', variables('appId'))), createArray()), if(parameters('betaAllowlistReady'), createArray(createObject('name', 'beta-tester-allowlist', 'keyVaultUrl', concat(variables('kvUri'), 'beta-tester-allowlist'), 'identity', variables('appId'))), createArray()), if(contains(parameters('existingSecrets'), 'turnstile-secret-key'), createArray(createObject('name', 'turnstile-secret-key', 'keyVaultUrl', concat(variables('kvUri'), 'turnstile-secret-key'), 'identity', variables('appId'))), createArray()))]"
         },
         "template": {
