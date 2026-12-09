@@ -72,6 +72,7 @@ elif has("deployment", "group", "create"):
                           "site": next((x.split("=", 1)[1] for x in a if x.startswith("siteUrl=")), "") or None,
                           "domain": next((x.split("=", 1)[1] for x in a if x.startswith("customDomainName=")), "") or prev.get("domain"),
                           "cert": next((x.split("=", 1)[1] for x in a if x.startswith("customDomainCertificateId=")), "") or prev.get("cert"),
+                          "lock": next((x.split("=", 1)[1] for x in a if x.startswith("restoreLock=")), None),
                           "revision": revision}
         if st.get("inject_rule") and "app" in st:  # something outside prod.sh added a rule (must be caught)
             st["app"]["cidrs"] = st["app"]["cidrs"] + [{"name": "rogue", "cidr": "0.0.0.0/0"}]
@@ -122,6 +123,8 @@ elif has("monitor", "log-analytics", "query"):
     raw = (starts[-1].get("args") or "")[5:]
     argv = json.loads(base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))) if raw else []
     out = "\n".join(["OPS env=production argv=" + json.dumps(argv), "OPS_DONE exit=%d" % st.get("ops_exit", 0)])
+elif has("containerapp", "list"):  # prod.sh app_params: does the web app exist (restore-lock carry-forward)
+    out = "ca-mawica-prd" if "app" in st else ""
 elif has("containerapp", "show"):
     if "app" not in st:
         rc = 1  # no web app yet (first-time setup)
@@ -129,7 +132,7 @@ elif has("containerapp", "show"):
         live = st["app"]
         rules = [{"name": c["name"], "ipAddressRange": c["cidr"], "action": "Allow"} for c in live["cidrs"]] if "cidrs" in live \
             else [{"name": "owner", "ipAddressRange": "20.53.1.7/32", "action": "Allow"}] * live["rules"]
-        out = json.dumps({"d": live.get("domain"), "c": live.get("cert"), "s": live.get("site"), "f": live.get("from"), "r": rules})
+        out = json.dumps({"d": live.get("domain"), "c": live.get("cert"), "s": live.get("site"), "f": live.get("from"), "r": rules, "l": live.get("lock")})
     elif "latestRevisionName, properties.latestReadyRevisionName]" in arg("--query"):  # prod.sh deploy_web: wait for the new revision
         n = st["app"].get("revision", 1)
         lag = st.get("ready_lag", 0)  # polls before the newest revision becomes ready

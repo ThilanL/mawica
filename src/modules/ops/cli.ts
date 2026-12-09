@@ -23,7 +23,9 @@ export const USAGE = `Mawica operator CLI (dry run unless --execute --confirm <t
   card remove --card <slug> --reason <text> [--execute --confirm <slug>]
   retention plan --category EXPIRED_SESSION|EXPIRED_VERIFICATION|UNCLAIMED_MEDIA|RETIRED_CARD_MEDIA|CONTENT_REPORT|RATE_LIMIT
   retention execute --run <runId> [--execute --confirm <planHash>]
-  retention report                                                                   read-only`;
+  retention report                                                                   read-only
+  restore check                                  read-only: registry integrity vs this database (exit 4 until clean)
+  restore replay [--execute --confirm <token>]   only with MAWICA_RESTORE_LOCK=1 on the job (after a database restore)`;
 
 const BOOLEAN = new Set(["execute", "show-content", "acknowledge-forfeiture", "help"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -56,6 +58,9 @@ export function parseArgs(argv: string[]): { words: string[]; flags: Record<stri
   }
   return { words, flags };
 }
+
+/** The database server this execution uses (host name only: confirms which server a restore step ran against). */
+const dbHost = (env: Record<string, string | undefined>) => { try { return new URL(env.DATABASE_URL ?? "").hostname; } catch { return "unknown"; } };
 
 export async function runOps(rawArgv: string[], env: Record<string, string | undefined>, io: OpsIo): Promise<number> {
   const out = (x: unknown) => io.out(redact(typeof x === "string" ? x : JSON.stringify(x, null, 2)));
@@ -211,6 +216,32 @@ export async function runOps(rawArgv: string[], env: Record<string, string | und
       case "retention report": {
         if (execute) throw new OpsRefusal("Refusing: retention report is read-only");
         out(await S.retentionReport(now()));
+        break;
+      }
+      case "restore check": {
+        if (execute) throw new OpsRefusal("Refusing: restore check is read-only");
+        const c = await S.restoreCheck();
+        out({ database: dbHost(env), restoreLock: env.MAWICA_RESTORE_LOCK === "1" ? "on" : "off", ...c, confirmToken: undefined });
+        if (c.registeredButMissingFromRegistry > 0) { out(`NOT CLEAN: ${c.registeredButMissingFromRegistry} registered deletion(s) are missing from the registry (wrong or incomplete registry): escalate, keep the restore lock on`); code = 4; }
+        else if (c.needsReplay > 0) { out(`NOT CLEAN: ${c.needsReplay} recorded deletion(s) are present again (${c.userRowsPresent} user row(s)). Keep the restore lock on and run: restore replay`); code = 4; }
+        else out("CLEAN: every recorded deletion is applied to this database (0 user rows present again).");
+        break;
+      }
+      case "restore replay": {
+        if (env.MAWICA_RESTORE_LOCK !== "1") throw new OpsRefusal("Refusing: restore replay needs MAWICA_RESTORE_LOCK=1 on this job (customer access locked); see the restore procedure in docs/launch/operator-runbook.md");
+        if (!execute) {
+          const c = await S.restoreCheck();
+          out({ database: dbHost(env), ...c, confirmToken: undefined });
+          if (c.registeredButMissingFromRegistry > 0) { out(`BLOCKED: ${c.registeredButMissingFromRegistry} registered deletion(s) are missing from the registry (wrong or incomplete registry): escalate to engineering`); code = 4; break; }
+          if (c.needsReplay === 0) out("Nothing to replay: restore check is already clean.");
+          else out(`To execute: restore replay --execute --confirm ${c.confirmToken}`);
+          break;
+        }
+        const r = await S.restoreReplay({ confirm: confirm(), operator: operator(), now: now(), restoreLock: true });
+        const after = r.after;
+        out({ database: dbHost(env), reapplied: r.reapplied, subscriptionsToReconcile: r.subscriptionsToReconcile, after: { ...after, confirmToken: undefined } });
+        if (after.needsReplay > 0 || after.registeredButMissingFromRegistry > 0) { out("NOT CLEAN after the replay: keep the restore lock on and escalate to engineering."); code = 4; }
+        else out(`CLEAN: restore check = 0.${r.subscriptionsToReconcile.length ? ` Reconcile ${r.subscriptionsToReconcile.length} subscription(s) with the provider before clearing the lock.` : ""} Keep the restore lock on until the runbook says to clear it.`);
         break;
       }
       default:
