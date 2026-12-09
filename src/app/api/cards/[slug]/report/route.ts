@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { reportSchema, SLUG_RE } from "@/modules/cards/schema";
 import { clientIp, hashFor } from "@/modules/security/client-hash";
 import { hit } from "@/modules/security/rate-limit";
+import { scheduleReportAlert } from "@/modules/moderation/schedule-report-alert";
 
 export async function POST(request: Request, ctx: { params: Promise<{ slug: string }> }) {
   const { slug } = await ctx.params;
@@ -24,8 +25,11 @@ export async function POST(request: Request, ctx: { params: Promise<{ slug: stri
   const card = await db.card.findFirst({ where: { slug, status: "PUBLISHED" }, select: { id: true } });
   if (!card) return NextResponse.json({ error: "Not found" }, { status: 404 });
 
-  await db.report.create({
+  const stored = await db.report.create({
     data: { cardId: card.id, reason: parsed.data.reason, details: parsed.data.details || null, reporterHash: hashFor("report", ip) },
+    select: { createdAt: true },
   });
+  // OL-06: notify the moderators (off unless MODERATION_NOTIFY_EMAIL is set; rate-limited; after the response; never fails this request).
+  scheduleReportAlert({ cardId: card.id, slug, reason: parsed.data.reason, at: stored.createdAt });
   return NextResponse.json({ ok: true }, { status: 201 });
 }

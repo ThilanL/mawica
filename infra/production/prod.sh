@@ -33,6 +33,7 @@
 #
 # Settings for app-what-if / web (environment variables; carried forward from the live app when unset):
 #   SITE_URL=https://www.mawica.com (only once the domain is bound)   EMAIL_FROM_AUTH=<sender@mail.mawica.com>   EMAIL_DELIVERY=0|1
+#   MODERATION_NOTIFY_EMAIL=<address> (OL-06 new-report notice, e.g. hello@mawica.com; not a secret; =none turns it off)
 #   OWNER_CIDR=<a.b.c.d/32> (pre-launch access; never committed)   BETA=yes (closed beta: worldwide site, not the official launch; needs the allowlist secret)
 #   LAUNCH=yes is the later official public launch and must not be used for this beta.   ALERTS=yes (prompt for
 #   the alert address and create the health/error alerts)   CUSTOM_DOMAIN / CUSTOM_DOMAIN_CERT_ID (bind www after `az containerapp hostname`).
@@ -86,11 +87,11 @@ secrets_json() { local v; v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault
   python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$v/secrets?api-version=2023-07-01" \
     || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
 app_params() { # Sets APP_ARGS, $from and $beta_ready. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
-  local live dom cert web mig pgi secrets ready reg tsk ts_ready   # cidrs stays global: deploy_web checks the live rules against it
+  local live dom cert web mig pgi secrets ready reg tsk ts_ready notify   # cidrs stays global: deploy_web checks the live rules against it
   from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
-  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0]}" -o json 2>/dev/null || echo '{}')"
   # Runtime site URL (auth base URL, cookies, CSRF origins, share links, QR codes). Carried forward from the live app unless SITE_URL is
   # set, so a later `web` run can never silently move a launched site back to the Azure default host. The Azure default host is
   # represented by an empty value (app.json derives it). SEO URLs are fixed at build time from PROD_URL (src/lib/site.ts).
@@ -99,6 +100,12 @@ app_params() { # Sets APP_ARGS, $from and $beta_ready. Carries the live custom d
   # Sign-in code sender: carried forward from the live app unless EMAIL_FROM_AUTH is set; checked by `web` (resend needs a sender on the
   # verified Resend domain mail.mawica.com, or every sign-in email fails).
   from="${EMAIL_FROM_AUTH:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("f") or "")')}"
+  # OL-06 new-report notice address: carried forward from the live app unless MODERATION_NOTIFY_EMAIL is set; "none" turns it off.
+  # One plain address (configuration, not a secret). Sent through the same Resend sender as sign-in codes.
+  notify="${MODERATION_NOTIFY_EMAIL:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("n") or "")')}"
+  [[ "$notify" != none ]] || notify=""
+  [[ -z "$notify" || "$notify" =~ ^[a-z0-9][a-z0-9._+-]*@[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]] \
+    || { echo "STOP: MODERATION_NOTIFY_EMAIL must be one plain lowercase address (e.g. hello@mawica.com), or none" >&2; exit 1; }
   dom="${CUSTOM_DOMAIN:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("d") or "")')}"
   cert="${CUSTOM_DOMAIN_CERT_ID:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("c") or "")')}"
   # Temporary certificate-validation mode (Option A, owner decision 7 December 2026): the Container Apps managed certificate is issued
@@ -152,7 +159,7 @@ app_params() { # Sets APP_ARGS, $from and $beta_ready. Carries the live custom d
   fi
   APP_ARGS=(--template-file "$HERE/app.json" --parameters webImage="$web" migrateImage="$mig" rolesImage="$pgi"
     rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
-    siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}"
+    siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}" moderationNotifyEmail="$notify"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$secrets" ingressAllowCidrs="$cidrs"
     betaAllowlistReady="$ready" registrationMode="$reg" turnstileSiteKey="$tsk" alertEmail="${ALERT_EMAIL:-}")
 }

@@ -69,6 +69,7 @@ elif has("deployment", "group", "create"):
             st["app"] = {"rules": len(cidrs) if not st.get("drop_ip_rules") else 0, "state": "Succeeded",
                           "cidrs": cidrs if not st.get("drop_ip_rules") else [],
                           "from": next((x.split("=", 1)[1] for x in a if x.startswith("emailFromAuth=")), ""),
+                          "notify": next((x.split("=", 1)[1] for x in a if x.startswith("moderationNotifyEmail=")), ""),
                           "site": next((x.split("=", 1)[1] for x in a if x.startswith("siteUrl=")), "") or None,
                           "domain": next((x.split("=", 1)[1] for x in a if x.startswith("customDomainName=")), "") or prev.get("domain"),
                           "cert": next((x.split("=", 1)[1] for x in a if x.startswith("customDomainCertificateId=")), "") or prev.get("cert"),
@@ -129,7 +130,7 @@ elif has("containerapp", "show"):
         live = st["app"]
         rules = [{"name": c["name"], "ipAddressRange": c["cidr"], "action": "Allow"} for c in live["cidrs"]] if "cidrs" in live \
             else [{"name": "owner", "ipAddressRange": "20.53.1.7/32", "action": "Allow"}] * live["rules"]
-        out = json.dumps({"d": live.get("domain"), "c": live.get("cert"), "s": live.get("site"), "f": live.get("from"), "r": rules})
+        out = json.dumps({"d": live.get("domain"), "c": live.get("cert"), "s": live.get("site"), "f": live.get("from"), "n": live.get("notify") or None, "r": rules})
     elif "latestRevisionName, properties.latestReadyRevisionName]" in arg("--query"):  # prod.sh deploy_web: wait for the new revision
         n = st["app"].get("revision", 1)
         lag = st.get("ready_lag", 0)  # polls before the newest revision becomes ready
