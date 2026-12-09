@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { LegalPage } from "@/components/ui/LegalPage";
 import { Mail, OperatorIdentity } from "@/components/legal/Operator";
 import { company } from "@/content/company";
+import { RegistrationText } from "@/components/legal/RegistrationText";
 
 export const metadata: Metadata = {
   title: "Terms and Conditions | mawica.",
@@ -16,7 +17,7 @@ export const metadata: Metadata = {
  */
 export default function TermsPage() {
   return (
-    <LegalPage title="Terms and Conditions" updated="8 December 2026 (draft)">
+    <LegalPage title="Terms and Conditions" updated="10 December 2026 (draft)">
       <section>
         <h2>1. About these terms</h2>
         <OperatorIdentity />
@@ -30,8 +31,8 @@ export default function TermsPage() {
       <section>
         <h2>2. Who can use Mawica</h2>
         <ul>
-          <li>This is a private beta for invited adults. You must be at least 18 years old to create an account or publish a card. The checkbox is your own declaration; Mawica does not check a date of birth.</li>
-          <li>An account can be created only for an email address we have invited. Anyone with the link can open a published card without an account.</li>
+          <li><RegistrationText open={null} invite="This is a private beta for invited adults. " />You must be at least 18 years old to create an account or publish a card. The checkbox is your own declaration; Mawica does not check a date of birth.</li>
+          <li><RegistrationText open="Anyone aged 18 or over can create an account with their own email address." invite="An account can be created only for an email address we have invited." /> Anyone with the link can open a published card without an account.</li>
           <li>Do not publish a card about a child, or upload a photograph of a child, while our children&rsquo;s privacy review is still open.</li>
           <li>You must not use {company.name} if the law that applies to you does not allow it.</li>
         </ul>
@@ -40,9 +41,9 @@ export default function TermsPage() {
       <section>
         <h2>3. Your account</h2>
         <p>
-          Anyone can open the card designer and preview a card without an account. To publish a card you need an invited account. You sign in with
+          Anyone can open the card designer and preview a card without an account. To publish a card you need <RegistrationText open="an" invite="an invited" /> account. You sign in with
           your email address: we email you a six-digit code that works for 5 minutes. {company.name} does not use passwords. Paid plans,
-          Premium Pass purchases, scheduled delivery and automatic delivery emails are not offered in this beta.
+          Premium Pass purchases, scheduled delivery and automatic delivery emails are not offered <RegistrationText open="at the moment" invite="in this beta" />.
         </p>
         <ul>
           <li>Use an email address that belongs to you and that you can access.</li>
