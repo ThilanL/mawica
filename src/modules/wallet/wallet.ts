@@ -16,10 +16,37 @@ export type WalletAccount = { id: string; planKey: string; periodAnchor: Date };
  * The hash is never logged and never leaves the server; the raw email is never stored in the tombstone.
  */
 export function welcomeHash(email: string): string {
+  return pepperedHash(welcomeIdentity(email));
+}
+
+/** Hash of the plain normalised address, as written before 9 Dec 2026. Still checked, so older claims keep counting. */
+export function legacyWelcomeHash(email: string): string {
+  const normalized = normalizeEmail(email);
+  if (!normalized) throw new Error("A valid email is required");
+  return pepperedHash(normalized);
+}
+
+const GMAIL = new Set(["gmail.com", "googlemail.com"]);
+
+/**
+ * One identity per mailbox for the welcome credit only (sign-in still uses the exact address): a "+tag" is dropped for every
+ * domain, and Gmail also ignores dots and treats googlemail.com as gmail.com. So name+1@… or n.a.m.e@gmail.com get no second gift.
+ */
+export function welcomeIdentity(email: string): string {
+  const normalized = normalizeEmail(email);
+  if (!normalized) throw new Error("A valid email is required");
+  const at = normalized.lastIndexOf("@");
+  let local = normalized.slice(0, at);
+  let domain = normalized.slice(at + 1);
+  const plus = local.indexOf("+");
+  if (plus > 0) local = local.slice(0, plus);
+  if (GMAIL.has(domain)) { local = local.replaceAll(".", ""); domain = "gmail.com"; }
+  return local ? `${local}@${domain}` : normalized;
+}
+
+function pepperedHash(identity: string): string {
   if (!env.WELCOME_PEPPER) throw new Error("WELCOME_PEPPER is required for the card wallet");
-  const canonical = normalizeEmail(email);
-  if (!canonical) throw new Error("A valid email is required");
-  return createHmac("sha256", env.WELCOME_PEPPER).update(`welcome|${canonical}`).digest("hex");
+  return createHmac("sha256", env.WELCOME_PEPPER).update(`welcome|${identity}`).digest("hex");
 }
 
 /**
@@ -37,8 +64,12 @@ export async function ensureWallet(tx: Tx, user: { id: string; email: string; em
   if (user.emailVerified) {
     const free = await loadEntitlements(tx, "free");
     if (free.welcomePremium > 0) {
-      const claimed = await tx.$executeRaw`INSERT INTO "WelcomeGrantTombstone" ("emailHash") VALUES (${welcomeHash(user.email)}) ON CONFLICT DO NOTHING`;
-      if (claimed === 1) {
+      // Older claims were keyed by the plain address: if that one exists for an address whose identity differs, it still counts.
+      const key = welcomeHash(user.email);
+      const legacy = legacyWelcomeHash(user.email);
+      const legacyClaimed = legacy !== key && (await tx.$queryRaw<unknown[]>`SELECT 1 FROM "WelcomeGrantTombstone" WHERE "emailHash" = ${legacy}`).length > 0;
+      const claimed = await tx.$executeRaw`INSERT INTO "WelcomeGrantTombstone" ("emailHash") VALUES (${key}) ON CONFLICT DO NOTHING`;
+      if (claimed === 1 && !legacyClaimed) {
         await grantCredit(tx, { accountId: account.id, unit: "PREMIUM", source: "WELCOME", grantKey: "welcome", amount: free.welcomePremium, validFrom: now, validTo: null, reason: "welcome gift" });
       }
     }
