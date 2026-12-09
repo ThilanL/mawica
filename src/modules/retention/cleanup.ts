@@ -76,6 +76,11 @@ async function candidates(category: RetentionCategory, cutoff: Date): Promise<{ 
       const rows = await db.$queryRaw<{ id: string }[]>`SELECT key AS id FROM "RateLimit" WHERE "expiresAt" < ${cutoff} ORDER BY key`;
       return { ids: rows.map((r) => r.id), excluded: 0 };
     }
+    case "AUTH_RATE_LIMIT": {
+      // Better Auth stores lastRequest as Date.now() (epoch milliseconds, BIGINT column), not a timestamp.
+      const rows = await db.$queryRaw<{ id: string }[]>`SELECT id::text FROM "authRateLimit" WHERE "lastRequest" < ${BigInt(cutoff.getTime())} ORDER BY id`;
+      return { ids: rows.map((r) => r.id), excluded: 0 };
+    }
     default:
       return { ids: [], excluded: 0 }; // planned per record type in a later, reviewed phase; never executed automatically
   }
@@ -157,6 +162,8 @@ export async function executeRetentionCleanup(input: { plan: CleanupPlan; confir
         return tx.$executeRaw`DELETE FROM "Report" WHERE id::text = ANY(${ids}::text[]) AND "resolvedAt" IS NOT NULL AND "resolvedAt" < ${plan.cutoff}`;
       case "RATE_LIMIT":
         return tx.$executeRaw`DELETE FROM "RateLimit" WHERE key = ANY(${ids}::text[]) AND "expiresAt" < ${plan.cutoff}`;
+      case "AUTH_RATE_LIMIT": // a row used again since planning (lastRequest moved forward) stays
+        return tx.$executeRaw`DELETE FROM "authRateLimit" WHERE id::text = ANY(${ids}::text[]) AND "lastRequest" < ${BigInt(plan.cutoff.getTime())}`;
       default:
         return 0;
     }

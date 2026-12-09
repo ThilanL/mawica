@@ -21,7 +21,7 @@ export const USAGE = `Mawica operator CLI (dry run unless --execute --confirm <t
   reports show --card <slug> [--show-content]                                        read-only (content: review only)
   reports resolve --card <slug> --decision REMOVED|NO_ACTION|ACCOUNT_SUSPENDED|ESCALATED [--execute --confirm <slug>]
   card remove --card <slug> --reason <text> [--execute --confirm <slug>]
-  retention plan --category EXPIRED_SESSION|EXPIRED_VERIFICATION|UNCLAIMED_MEDIA|RETIRED_CARD_MEDIA|CONTENT_REPORT|RATE_LIMIT
+  retention plan --category EXPIRED_SESSION|EXPIRED_VERIFICATION|UNCLAIMED_MEDIA|RETIRED_CARD_MEDIA|CONTENT_REPORT|RATE_LIMIT|AUTH_RATE_LIMIT|APPLICATION_LOG
   retention execute --run <runId> [--execute --confirm <planHash>]
   retention report                                                                   read-only
   restore check                                  read-only: registry integrity vs this database (exit 4 until clean)

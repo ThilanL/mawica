@@ -15,6 +15,9 @@ import { AccountSuspendedError, isSuspendedUser } from "@/modules/account/suspen
 import { requestAccountDeletion, DeletionRejectedError } from "@/modules/account/deletion";
 import { assertOpsEnvironment, maskEmail, OpsRefusal, operatorId, redact } from "@/modules/ops/guard";
 import { decodeArgv, runOps } from "@/modules/ops/cli";
+import { OPS_RETENTION_CATEGORIES } from "@/modules/ops/service";
+import { executeRetentionCleanup, planRetentionCleanup, storedPlan } from "@/modules/retention/cleanup";
+import { RETENTION_POLICY } from "@/modules/retention/policy";
 
 const T0 = new Date("2027-09-01T00:00:00.000Z");
 const DAY = 86_400_000;
@@ -349,5 +352,78 @@ describe("retention (dry run → stored plan → execute with the plan hash)", (
     expect((await ops(["--env", "test", "retention", "plan", "--category", "FINANCIAL_TRANSACTION"])).code).toBe(2); // not an operator category
     const rep = await ops(["--env", "test", "retention", "report"]);
     expect(rep.json<{ expiredCards: string; deletedAccountRecords: { policy: string } }>()).toMatchObject({ expiredCards: expect.stringMatching(/^not applicable/), deletedAccountRecords: { policy: expect.stringMatching(/never purged/) } });
+  });
+
+  it("AUTH_RATE_LIMIT: Better Auth limiter rows (raw IP in key) older than 7 days by lastRequest (epoch ms) are planned and deleted", async () => {
+    expect(RETENTION_POLICY.AUTH_RATE_LIMIT).toMatchObject({ period: { days: 7 }, financial: false, executable: "CLEANUP_SERVICE" });
+    expect(OPS_RETENTION_CATEGORIES).toContain("AUTH_RATE_LIMIT");
+    const ms = (d: Date) => BigInt(d.getTime());
+    const row = (lastRequest: bigint) => db.authRateLimit.create({ data: { key: `198.51.100.${++k % 250}/sign-in/email-otp#${crypto.randomUUID()}`, count: 3, lastRequest } });
+    const expired = await row(ms(OLD));
+    const justExpired = await row(ms(NOW) - BigInt(7 * DAY) - BigInt(1));
+    const boundary = await row(ms(NOW) - BigInt(7 * DAY)); // exactly 7 days: not yet past the cutoff
+    const recent = await row(ms(NOW) - BigInt(DAY));
+    const ids = [expired, justExpired, boundary, recent].map((r) => r.id);
+    const count = () => db.authRateLimit.count({ where: { id: { in: ids } } });
+
+    const { r, p: pl } = await plan("AUTH_RATE_LIMIT");
+    expect(r.text).toContain("AUTH_RATE_LIMIT");
+    expect(pl.candidates).toBeGreaterThanOrEqual(2);
+    const candidates = (await storedPlan(pl.runId))!.candidateIds;
+    expect(candidates).toEqual(expect.arrayContaining([expired.id, justExpired.id]));
+    expect(candidates).not.toContain(boundary.id);
+    expect(candidates).not.toContain(recent.id);
+    expect(await count()).toBe(4); // the dry run deleted nothing
+
+    const x = await exec(pl);
+    expect(x.code, x.all).toBe(0);
+    expect(x.json<{ outcome: string; deleted: number }>()).toMatchObject({ outcome: "DELETED", deleted: pl.candidates });
+    expect((await db.authRateLimit.findMany({ where: { id: { in: ids } }, select: { id: true } })).map((r) => r.id).sort()).toEqual([boundary.id, recent.id].sort());
+    await db.authRateLimit.deleteMany({ where: { id: { in: ids } } });
+  });
+
+  it("AUTH_RATE_LIMIT: a row used again after the dry run is kept at execution", async () => {
+    const row = await db.authRateLimit.create({ data: { key: `203.0.113.77/sign-in/email-otp#${crypto.randomUUID()}`, count: 1, lastRequest: BigInt(OLD.getTime()) } });
+    const pl = await planRetentionCleanup("AUTH_RATE_LIMIT", NOW, { type: "STAFF", id: "ops:ops-vitest" });
+    expect(pl.candidateIds).toContain(row.id);
+    await db.authRateLimit.update({ where: { id: row.id }, data: { lastRequest: BigInt(NOW.getTime()) } }); // a new sign-in attempt
+    const r = await executeRetentionCleanup({ plan: pl, confirmPlanHash: pl.planHash, actor: { type: "STAFF", id: "ops:ops-vitest" }, now: NOW });
+    expect(r.outcome).toBe("DELETED");
+    expect(await db.authRateLimit.count({ where: { id: row.id } })).toBe(1);
+    await db.authRateLimit.delete({ where: { id: row.id } });
+  });
+
+  it("APPLICATION_LOG: AuditLog rows older than 90 days are deleted through the CLI; account.* rows and recent rows are kept", async () => {
+    expect(RETENTION_POLICY.APPLICATION_LOG).toMatchObject({ period: { days: 90 }, financial: false, executable: "CLEANUP_SERVICE" });
+    expect(OPS_RETENTION_CATEGORIES).toContain("APPLICATION_LOG");
+    const marker = crypto.randomUUID();
+    const log = (action: string, createdAt: Date) => db.auditLog.create({ data: { action, createdAt, meta: { marker } } });
+    const oldOps = await log("ops.retention_executed", OLD);
+    const oldModeration = await log("moderation.card_removed", OLD);
+    const oldAccount = await log("account.deletion_requested", OLD);
+    const oldAccount2 = await log("account.suspended", OLD);
+    const recent = await log("moderation.card_removed", new Date(NOW.getTime() - 30 * DAY));
+    const boundary = await log("moderation.card_removed", new Date(NOW.getTime() - 90 * DAY)); // exactly 90 days: kept
+    const mine = () => db.auditLog.findMany({ where: { meta: { path: ["marker"], equals: marker } }, select: { id: true } });
+
+    const { p: pl } = await plan("APPLICATION_LOG");
+    expect(pl.candidates).toBeGreaterThanOrEqual(2);
+    const candidates = (await storedPlan(pl.runId))!.candidateIds;
+    expect(candidates).toEqual(expect.arrayContaining([oldOps.id, oldModeration.id].map(String)));
+    for (const kept of [oldAccount, oldAccount2, recent, boundary]) expect(candidates).not.toContain(String(kept.id));
+    expect(await mine()).toHaveLength(6); // the dry run deleted nothing
+
+    const x = await exec(pl);
+    expect(x.code, x.all).toBe(0);
+    expect(x.json<{ outcome: string }>().outcome).toBe("DELETED");
+    expect((await mine()).map((r) => r.id).sort()).toEqual([oldAccount.id, oldAccount2.id, recent.id, boundary.id].sort());
+    await db.auditLog.deleteMany({ where: { id: { in: [oldAccount.id, oldAccount2.id, recent.id, boundary.id] } } });
+  });
+
+  it("the CLI accepts the new categories and still refuses non-operator ones", async () => {
+    const help = await ops(["--env", "test", "help"]);
+    expect(help.all).toMatch(/AUTH_RATE_LIMIT\|APPLICATION_LOG/);
+    for (const category of ["AUTH_RATE_LIMIT", "APPLICATION_LOG"]) expect((await ops(["--env", "test", "retention", "plan", "--category", category], NOW)).code).toBe(0);
+    for (const category of ["NOTIFICATION", "FINANCIAL_AUDIT", "auth_rate_limit"]) expect((await ops(["--env", "test", "retention", "plan", "--category", category], NOW)).code).toBe(2);
   });
 });

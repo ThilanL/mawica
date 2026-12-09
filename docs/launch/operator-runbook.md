@@ -18,6 +18,22 @@ PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- retention report
 
 `OPERATOR=<handle>` (letters, digits, `.`, `_`, `-`; never an email) names the operator in the audit log; the default is `owner`.
 
+## Weekly retention run
+
+The privacy periods assume an operator runs every retention category once a week; nothing is scheduled. For each category, run the dry run, check the counts, then execute the printed command within 24 hours:
+
+```bash
+for c in EXPIRED_SESSION EXPIRED_VERIFICATION UNCLAIMED_MEDIA RETIRED_CARD_MEDIA CONTENT_REPORT RATE_LIMIT AUTH_RATE_LIMIT APPLICATION_LOG; do
+  PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- retention plan --category "$c"
+done
+# then, per category, the line the dry run printed:
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- retention execute --run <runId> --execute --confirm <planHash>
+```
+
+- `AUTH_RATE_LIMIT`: Better Auth's sign-in limiter rows (`authRateLimit`, raw IP address and sign-in step in `key`) whose last request is more than 7 days old.
+- `APPLICATION_LOG`: `AuditLog` rows older than 90 days, except `account.*` actions (kept) and rows of an account under a legal hold.
+- A dry run above the per-run cap (500 rows) prints `BLOCKED` and exits 4; that needs engineering review, it does not delete anything.
+
 `prod.sh ops` starts each execution with the job's full container definition (command, environment with Key Vault references, resources) and replaces only the arguments; Azure replaces the whole container on an execution override. Before this fix only image and arguments were sent, and the first run on 9 December 2026 failed with `Cannot find module '/app/@b64:…'`. On the jobs image deployed on 9 December (`51be59343695`), `help` prints no `OPS_DONE` line, so `prod.sh` waits about 10 minutes for the log and then reports from the execution status. Later jobs images print `OPS_DONE exit=0` after help.
 
 Repeat the printed command with `--execute --confirm <token>` only after the dry run matches the request. A report about a child, a threat, or intimate imagery is removed the same day it is seen. Other reports are reviewed on the next business day. hello@mawica.com is checked every day during the beta.
