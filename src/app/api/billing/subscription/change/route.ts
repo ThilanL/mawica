@@ -1,5 +1,5 @@
 import { authorizeBilling, billingErrorResponse, json } from "@/modules/billing/http";
-import { subscriptionCheckoutOpen } from "@/modules/billing/purchase-gate";
+import { subscriptionManagementOpen } from "@/modules/billing/purchase-gate";
 import { planChangeSchema, requestPlanChange } from "@/modules/billing/subscriptions/manage";
 import { readJson, zodErrors } from "@/modules/scheduling/http";
 import { IDEMPOTENCY_KEY_RE } from "@/modules/wallet/publish";
@@ -10,7 +10,7 @@ import { IDEMPOTENCY_KEY_RE } from "@/modules/wallet/publish";
  * fact (payment of the proration invoice, the renewal, or the confirmed cancellation). 404 while subscriptions are closed.
  */
 export async function POST(request: Request) {
-  const a = await authorizeBilling(request, { mutating: true, bucket: "subscription-change", limit: 10, gate: subscriptionCheckoutOpen });
+  const a = await authorizeBilling(request, { mutating: true, bucket: "subscription-change", limit: 10, gate: subscriptionManagementOpen });
   if ("response" in a) return a.response;
   const key = request.headers.get("idempotency-key");
   if (!key || !IDEMPOTENCY_KEY_RE.test(key)) return json({ error: "A valid Idempotency-Key header is required.", code: "INVALID_IDEMPOTENCY_KEY" }, 400);

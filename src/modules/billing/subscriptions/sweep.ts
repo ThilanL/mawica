@@ -54,7 +54,10 @@ export async function reconcileSubscriptions(opts: SweepOptions = {}): Promise<S
   const subs = await db.$queryRaw<{ ref: string }[]>`
     SELECT "stripeSubscriptionId" AS ref FROM "BillingSubscription"
      WHERE "entitlementState" <> 'ENDED' AND livemode = false AND (${scope}::uuid IS NULL OR "accountId" = ${scope}::uuid)
-     ORDER BY "updatedAt" LIMIT ${opts.limit ?? SWEEP_BATCH}`;
+     ORDER BY "lastSweptAt" ASC NULLS FIRST, "createdAt" ASC LIMIT ${opts.limit ?? SWEEP_BATCH}`;
+  // P2C (D1): round robin. Before, the batch was ordered by "updatedAt", which an unchanged sync never moves, so with more than one
+  // batch of live subscriptions the same rows were re-checked every run and the rest never were. Every attempt (success or failure)
+  // now moves the row to the back of the queue, so each subscription is re-checked within ceil(n / batch) runs.
   for (const { ref } of subs) {
     summary.checked++;
     try {
@@ -64,6 +67,9 @@ export async function reconcileSubscriptions(opts: SweepOptions = {}): Promise<S
       if (released === "RELEASED" || released === "FOREIGN") tally(`SCHEDULE_${released}`);
     } catch {
       summary.errors++;
+    } finally {
+      // The database clock (not opts.now), so the queue always moves on, even across runs given the same simulated time.
+      await db.$executeRaw`UPDATE "BillingSubscription" SET "lastSweptAt" = clock_timestamp() WHERE "stripeSubscriptionId" = ${ref}`.catch(() => undefined);
     }
   }
 

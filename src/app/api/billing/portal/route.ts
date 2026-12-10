@@ -1,5 +1,5 @@
 import { authorizeBilling, billingErrorResponse, json } from "@/modules/billing/http";
-import { subscriptionCheckoutOpen } from "@/modules/billing/purchase-gate";
+import { subscriptionManagementOpen } from "@/modules/billing/purchase-gate";
 import { createOwnPortalSession } from "@/modules/billing/subscriptions/manage";
 
 /**
@@ -7,7 +7,7 @@ import { createOwnPortalSession } from "@/modules/billing/subscriptions/manage";
  * Unavailable until the owner approves and creates the Portal configuration (STRIPE_PORTAL_CONFIGURATION_ID). 404 while closed.
  */
 export async function POST(request: Request) {
-  const a = await authorizeBilling(request, { mutating: true, bucket: "portal", limit: 20, gate: subscriptionCheckoutOpen });
+  const a = await authorizeBilling(request, { mutating: true, bucket: "portal", limit: 20, gate: subscriptionManagementOpen });
   if ("response" in a) return a.response;
   try {
     return json(await createOwnPortalSession(a.user));

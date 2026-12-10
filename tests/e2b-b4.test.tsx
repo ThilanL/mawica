@@ -13,7 +13,12 @@ vi.mock("next/navigation", async (importActual) => ({ ...(await importActual<typ
 const gate = vi.hoisted(() => ({ forceOpen: false }));
 vi.mock("@/modules/billing/purchase-gate", async (importActual) => {
   const actual = await importActual<typeof import("@/modules/billing/purchase-gate")>();
-  return { ...actual, premiumCheckoutOpen: () => gate.forceOpen || actual.premiumCheckoutOpen() };
+  return {
+    ...actual,
+    premiumCheckoutOpen: () => gate.forceOpen || actual.premiumCheckoutOpen(),
+    premiumBillingAvailable: () => gate.forceOpen || actual.premiumBillingAvailable(),
+    newPurchasesOpen: () => gate.forceOpen || actual.newPurchasesOpen(),
+  };
 });
 
 import SuccessPage from "@/app/(site)/account/purchase/success/page";

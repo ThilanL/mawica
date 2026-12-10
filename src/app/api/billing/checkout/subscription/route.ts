@@ -1,6 +1,6 @@
 import { authorizeBilling, billingErrorResponse, json } from "@/modules/billing/http";
 import { createSubscriptionCheckout, subscriptionCheckoutSchema } from "@/modules/billing/checkout/subscription";
-import { subscriptionCheckoutOpen } from "@/modules/billing/purchase-gate";
+import { subscriptionManagementOpen } from "@/modules/billing/purchase-gate";
 import { readJson, zodErrors } from "@/modules/scheduling/http";
 import { IDEMPOTENCY_KEY_RE } from "@/modules/wallet/publish";
 
@@ -10,7 +10,7 @@ import { IDEMPOTENCY_KEY_RE } from "@/modules/wallet/publish";
  * facts activate a membership. While subscription purchasing is closed (committed state) this route answers 404 to everyone.
  */
 export async function POST(request: Request) {
-  const a = await authorizeBilling(request, { mutating: true, bucket: "subscribe", limit: 10, gate: subscriptionCheckoutOpen });
+  const a = await authorizeBilling(request, { mutating: true, bucket: "subscribe", limit: 10, gate: subscriptionManagementOpen, newPurchase: true });
   if ("response" in a) return a.response;
   const key = request.headers.get("idempotency-key");
   if (!key || !IDEMPOTENCY_KEY_RE.test(key)) return json({ error: "A valid Idempotency-Key header is required.", code: "INVALID_IDEMPOTENCY_KEY" }, 400);

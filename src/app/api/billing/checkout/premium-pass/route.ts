@@ -9,7 +9,7 @@ import { IDEMPOTENCY_KEY_RE } from "@/modules/wallet/publish";
  * While purchasing is closed (committed state) this route answers 404 to everyone.
  */
 export async function POST(request: Request) {
-  const a = await authorizeBilling(request, { mutating: true, bucket: "checkout", limit: 10 });
+  const a = await authorizeBilling(request, { mutating: true, bucket: "checkout", limit: 10, newPurchase: true });
   if ("response" in a) return a.response;
   const key = request.headers.get("idempotency-key");
   if (!key || !IDEMPOTENCY_KEY_RE.test(key)) return json({ error: "A valid Idempotency-Key header is required.", code: "INVALID_IDEMPOTENCY_KEY" }, 400);

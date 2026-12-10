@@ -46,7 +46,12 @@ export function describeMembership(s: MembershipStatus, opts: { cancelled?: bool
   return { plan, notices };
 }
 
-export function MembershipView({ offer, checkoutId, cancelled }: { offer: Offer; checkoutId: string | null; cancelled: boolean }) {
+/**
+ * `purchasesOpen` (P2C, server-computed from the kill switch): when false, nothing that starts a new charge is offered (subscribe,
+ * switch to annual). Everything an existing member needs stays: status, move to Free, keep Plus, switch to monthly at renewal, withdraw
+ * a change, and the Stripe payment method and invoices. The server enforces the same rule; this only avoids offering a refused action.
+ */
+export function MembershipView({ offer, checkoutId, cancelled, purchasesOpen = true }: { offer: Offer; checkoutId: string | null; cancelled: boolean; purchasesOpen?: boolean }) {
   const [status, setStatus] = useState<MembershipStatus | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -119,13 +124,13 @@ export function MembershipView({ offer, checkoutId, cancelled }: { offer: Offer;
             <p className="text-sm font-semibold">Change your plan</p>
             <div className="mt-3 flex flex-wrap gap-3">
               {sub.interval === "month"
-                ? <Button variant="secondary" size="md" disabled={busy} onClick={() => change({ plan: "plus", interval: "year" })}>Switch to annual ({offer.plus.annual}/year, from today)</Button>
+                ? purchasesOpen && <Button variant="secondary" size="md" disabled={busy} onClick={() => change({ plan: "plus", interval: "year" })}>Switch to annual ({offer.plus.annual}/year, from today)</Button>
                 : <Button variant="secondary" size="md" disabled={busy} onClick={() => change({ plan: "plus", interval: "month" })}>Switch to monthly ({offer.plus.monthly}/month, from your renewal)</Button>}
               {!confirmFree
                 ? <Button variant="ghost" size="md" disabled={busy} onClick={() => setConfirmFree(true)}>Move to Free</Button>
                 : <Button variant="ghost" size="md" disabled={busy} onClick={() => change({ plan: "free" })}>Confirm: move to Free on {day(sub.paidThrough)}</Button>}
             </div>
-            {sub.interval === "month" && <p className="mt-3 text-xs text-ink-soft">Switching to annual charges the prorated difference today. Your plan changes once that payment is confirmed.</p>}
+            {sub.interval === "month" && purchasesOpen && <p className="mt-3 text-xs text-ink-soft">Switching to annual charges the prorated difference today. Your plan changes once that payment is confirmed.</p>}
             {confirmFree && <p className="mt-3 text-xs text-ink-soft">You keep Plus until {day(sub.paidThrough)}. You won&apos;t be charged again, and you can keep Plus any time before then.</p>}
           </div>
         )}
@@ -144,10 +149,12 @@ export function MembershipView({ offer, checkoutId, cancelled }: { offer: Offer;
               <p className="font-semibold">Plus</p>
               <p className="mt-2 text-sm">{offer.plus.sends} card sends a month, including {offer.plus.premium} premium.</p>
               <p className="mt-2 text-sm">{offer.plus.monthly} a month, or {offer.plus.annual} a year (the price of {offer.plus.annualMonths} months). Prices in AUD.</p>
-              <div className="mt-4 flex flex-wrap gap-2">
-                <Button size="md" variant="secondary" disabled={busy} onClick={() => subscribe("month")}>Monthly</Button>
-                <Button size="md" variant="secondary" disabled={busy} onClick={() => subscribe("year")}>Annual</Button>
-              </div>
+              {purchasesOpen
+                ? <div className="mt-4 flex flex-wrap gap-2">
+                    <Button size="md" variant="secondary" disabled={busy} onClick={() => subscribe("month")}>Monthly</Button>
+                    <Button size="md" variant="secondary" disabled={busy} onClick={() => subscribe("year")}>Annual</Button>
+                  </div>
+                : <p className="mt-4 text-sm">New memberships are paused for a short while. Please check back later.</p>}
             </div>
           </div>
           <p className="mt-4 text-xs text-ink-soft">Payment is taken by Stripe. Plus renews automatically until you move to Free. {offer.later.join(" and ")} plans are coming later.</p>

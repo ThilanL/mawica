@@ -12,7 +12,12 @@ vi.mock("@/modules/auth/session", () => ({ getSessionUser: async () => session.u
 const gate = vi.hoisted(() => ({ forceOpen: false }));
 vi.mock("@/modules/billing/purchase-gate", async (importActual) => {
   const actual = await importActual<typeof import("@/modules/billing/purchase-gate")>();
-  return { ...actual, subscriptionCheckoutOpen: () => gate.forceOpen || actual.subscriptionCheckoutOpen() };
+  return {
+    ...actual,
+    subscriptionCheckoutOpen: () => gate.forceOpen || actual.subscriptionCheckoutOpen(),
+    subscriptionManagementOpen: () => gate.forceOpen || actual.subscriptionManagementOpen(),
+    newPurchasesOpen: () => gate.forceOpen || actual.newPurchasesOpen(),
+  };
 });
 
 import MembershipPage from "@/app/(site)/account/membership/page";
@@ -59,7 +64,7 @@ describe("committed state: memberships are closed", () => {
   it("the account page links to the membership page only behind the gate", () => {
     const page = read("src/app/(site)/account/page.tsx");
     // C-2: behind the gate AND, in staging, only for an allowlisted test user (stagingUserAllowed is always true outside staging).
-    expect(page).toContain("const membership = subscriptionCheckoutOpen() && stagingUserAllowed(user);");
+    expect(page).toContain("const membership = subscriptionManagementOpen() && stagingUserAllowed(user);");
     expect(page).toMatch(/\{membership && \(\s*<Link href="\/account\/membership"/);
   });
 });

@@ -44,8 +44,10 @@ const ROOT = path.resolve(__dirname, "..");
 const read = (f: string) => readFileSync(path.join(ROOT, f), "utf8");
 const KEY = `rk_test_51UenarLaifZsdpf9${"Z".repeat(80)}`; // fake, shaped like a restricted key of the authoritative sandbox
 const OTHER_ACCOUNT_KEY = `rk_test_51AbCdEfGhIjKlMnOp${"Z".repeat(80)}`;
-const LOCAL = { STRIPE_SECRET_KEY: `rk_test_${"Z".repeat(40)}`, NODE_ENV: "development" } as Record<string, string | undefined>;
+// P2C: both fixtures model an open window, so the purchase kill switch is open; a closed switch is covered in p2c-payment-controls.
+const LOCAL = { STRIPE_SECRET_KEY: `rk_test_${"Z".repeat(40)}`, NODE_ENV: "development", MAWICA_NEW_PURCHASES: "open" } as Record<string, string | undefined>;
 const STAGING: Record<string, string | undefined> = {
+  MAWICA_NEW_PURCHASES: "open",
   NODE_ENV: "production", MAWICA_DEPLOY_ENV: "staging", NEXT_PUBLIC_SITE_URL: STAGING_ORIGIN, BETTER_AUTH_URL: STAGING_ORIGIN, STRIPE_SECRET_KEY: KEY,
   MAWICA_STAGING_SANDBOX_PAYMENTS: "1", MAWICA_STAGING_GATES: "checkout,premiumPurchases,subscriptions", MAWICA_STAGING_PURCHASE_ALLOWLIST: "Tester@Example.test, second@example.test",
 };
@@ -53,7 +55,7 @@ const TESTER = { id: "7c9e6679-7425-40de-944b-e07fc1f90ae7", email: "tester@exam
 const STRANGER = { id: "8d0f7780-8536-41ef-a55c-f18ad2fa1bf8", email: "customer@example.test", emailVerified: true };
 const thrown = async (p: Promise<unknown>) => { try { await p; return null; } catch (e) { return String((e as { digest?: string }).digest ?? e); } };
 
-const ENV_KEYS = ["NODE_ENV", "MAWICA_DEPLOY_ENV", "NEXT_PUBLIC_SITE_URL", "BETTER_AUTH_URL", "STRIPE_SECRET_KEY", "MAWICA_STAGING_SANDBOX_PAYMENTS", "MAWICA_STAGING_GATES", "MAWICA_STAGING_PURCHASE_ALLOWLIST", "MAWICA_ENV", "STRIPE_TEST_CLOCK_ID"];
+const ENV_KEYS = ["NODE_ENV", "MAWICA_DEPLOY_ENV", "NEXT_PUBLIC_SITE_URL", "BETTER_AUTH_URL", "STRIPE_SECRET_KEY", "MAWICA_STAGING_SANDBOX_PAYMENTS", "MAWICA_STAGING_GATES", "MAWICA_STAGING_PURCHASE_ALLOWLIST", "MAWICA_ENV", "STRIPE_TEST_CLOCK_ID", "MAWICA_NEW_PURCHASES"];
 /** Sets exactly these process variables for one test (unset when absent); restored by vi.unstubAllEnvs. */
 function useEnv(env: Record<string, string | undefined>) {
   for (const k of ENV_KEYS) vi.stubEnv(k, env[k]);
@@ -350,7 +352,7 @@ describe("billing pages in staging", () => {
 
   it("the wallet and account pages combine the gate with the allowlist", () => {
     expect(read("src/app/(site)/account/wallet/page.tsx")).toContain("const purchaseEnabled = premiumCheckoutOpen() && stagingUserAllowed(user);");
-    expect(read("src/app/(site)/account/page.tsx")).toContain("const membership = subscriptionCheckoutOpen() && stagingUserAllowed(user);");
+    expect(read("src/app/(site)/account/page.tsx")).toContain("const membership = subscriptionManagementOpen() && stagingUserAllowed(user);");
   });
 });
 

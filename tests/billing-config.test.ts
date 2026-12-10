@@ -104,7 +104,8 @@ describe("payment feature gates (all purchasing disabled in Phase 2)", () => {
     // E2B B4: these server files may read ONLY the purchase gate (a boolean); no other billing, pricing or Stripe code.
     const ACCOUNT_PAGE = path.join("src", "app", "(site)", "account", "page.tsx");
     const MEMBERSHIP_PAGE = path.join("src", "app", "(site)", "account", "membership", "page.tsx");
-    const GATE_ONLY = [path.join("src", "app", "(site)", "account", "purchase", "guard.ts"), path.join("src", "app", "(site)", "account", "wallet", "page.tsx"), path.join("src", "app", "(site)", "create", "page.tsx")];
+    const GUARD = path.join("src", "app", "(site)", "account", "purchase", "guard.ts");
+    const GATE_ONLY = [GUARD, path.join("src", "app", "(site)", "account", "wallet", "page.tsx"), path.join("src", "app", "(site)", "create", "page.tsx")];
     // Staging readiness C-2: besides its gate, a page may read only the staging helpers re-exported by purchase-gate (prepareStagingSandbox:
     // cached account verification; stagingUserAllowed: the test-user allowlist, always true outside staging). Nothing else.
     // Staging sandbox payment mode (owner request, 3 December 2026): stagingSandboxModeFor is one more boolean from purchase-gate (show
@@ -114,16 +115,21 @@ describe("payment feature gates (all purchasing disabled in Phase 2)", () => {
     const WALLET_PAGE = path.join("src", "app", "(site)", "account", "wallet", "page.tsx");
     const offenders = ui.filter((f) => {
       let src = readFileSync(f, "utf8");
-      if (GATE_ONLY.includes(f)) src = gateImport("premiumCheckoutOpen", f === WALLET_PAGE ? ["subscriptionCheckoutOpen"] : [])(src);
-      // E3: the account page may read only the subscription gate; the membership page only that gate and the catalogue-derived offer.
-      if (f === ACCOUNT_PAGE) src = gateImport("subscriptionCheckoutOpen")(src);
-      if (f === MEMBERSHIP_PAGE) src = gateImport("subscriptionCheckoutOpen")(src).replace(/import \{ membershipOffer \} from "@\/modules\/billing\/membership-offer";/, "");
+      // P2C: the purchase return pages follow the premium billing path (not the kill switch), so an in-flight payment can be followed.
+      if (GATE_ONLY.includes(f)) src = gateImport(f === GUARD ? "premiumBillingAvailable" : "premiumCheckoutOpen", f === WALLET_PAGE ? ["subscriptionCheckoutOpen"] : [])(src);
+      // E3/P2C: the account page may read only the subscription MANAGEMENT gate; the membership page that gate, the purchase gate (to
+      // hide new-charge actions while purchases are paused) and the catalogue-derived offer.
+      if (f === ACCOUNT_PAGE) src = gateImport("subscriptionManagementOpen")(src);
+      if (f === MEMBERSHIP_PAGE) src = gateImport("subscriptionManagementOpen", ["subscriptionCheckoutOpen"])(src).replace(/import \{ membershipOffer \} from "@\/modules\/billing\/membership-offer";/, "");
       return /@\/modules\/billing\/|@\/lib\/stripe|from\s+["']stripe["']/.test(src);
     });
     expect(offenders).toEqual([]);
-    for (const f of GATE_ONLY) expect(readFileSync(f, "utf8")).toMatch(/premiumCheckoutOpen\(\)/);
+    for (const f of GATE_ONLY) expect(readFileSync(f, "utf8")).toMatch(f === GUARD ? /premiumBillingAvailable\(\)/ : /premiumCheckoutOpen\(\)/);
     for (const f of E2B_ROUTES) expect(readFileSync(f, "utf8")).toMatch(/await authorizeBilling\(request/);
-    for (const f of E2C_ROUTES) expect(readFileSync(f, "utf8")).toMatch(/gate: subscriptionCheckoutOpen \}\)/);
+    // P2C: every subscription route sits behind the MANAGEMENT gate; the two routes that start a new purchase also pass newPurchase.
+    for (const f of E2C_ROUTES) expect(readFileSync(f, "utf8")).toMatch(/gate: subscriptionManagementOpen(, newPurchase: true)? \}\)/);
+    expect(readFileSync(E2C_ROUTES[0], "utf8")).toMatch(/gate: subscriptionManagementOpen, newPurchase: true \}\)/);
+    expect(readFileSync(E2B_ROUTES[0], "utf8")).toMatch(/newPurchase: true \}\)/);
   });
 });
 

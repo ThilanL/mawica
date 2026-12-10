@@ -7,7 +7,7 @@ import { deliveryOverview } from "@/modules/scheduling/service";
 import { SCHEDULING_GATES } from "@/modules/scheduling/flags";
 import { db } from "@/lib/db";
 import { getSessionUser } from "@/modules/auth/session";
-import { prepareStagingSandbox, stagingUserAllowed, subscriptionCheckoutOpen } from "@/modules/billing/purchase-gate";
+import { prepareStagingSandbox, stagingUserAllowed, subscriptionManagementOpen } from "@/modules/billing/purchase-gate";
 
 export const metadata: Metadata = { title: "Your account | mawica.", robots: { index: false } };
 // Reads the session at request time. Blocking (not streamed) so a signed-out visit gets a real 307 redirect.
@@ -22,7 +22,7 @@ export default async function AccountPage() {
   // Scheduling launch gate: the list stays reachable for anyone who already has a schedule (to view or cancel it), hidden otherwise.
   const showScheduled = SCHEDULING_GATES.newSchedules || (await db.scheduledDelivery.count({ where: { ownerId: user.id } })) > 0;
   await prepareStagingSandbox();
-  const membership = subscriptionCheckoutOpen() && stagingUserAllowed(user); // C-2: staging shows it to allowlisted test users only
+  const membership = subscriptionManagementOpen() && stagingUserAllowed(user); // C-2: staging shows it to allowlisted test users only
   return (
     <main className="bg-[linear-gradient(180deg,#fff8f4,#f3ebfb)] px-5 pb-24 pt-10 sm:pt-14">
       <div className="mx-auto w-full max-w-xl">
