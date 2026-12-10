@@ -23,8 +23,8 @@ import { stripeCancellationAdapter } from "@/modules/billing/subscriptions/provi
  *  - Restriction (immediately on confirmation): the wallet is closed (never reopened), every session is revoked, every undelivered
  *    schedule is cancelled and its reservation released, remaining unused passes without an open refund are forfeited with a
  *    compensating ledger entry. Open refunds continue; nothing is refunded automatically.
- *  - Billing: future renewals are cancelled through a SIMULATED adapter; the step completes only on a VERIFIED provider fact
- *    (cancellation scheduled or subscription ended). No Stripe call.
+ *  - Billing: future renewals are cancelled through the provider adapter (E2E: Stripe, immediate cancel), called OUTSIDE the step's
+ *    transaction (P2C D5); the step completes only on a VERIFIED provider fact (cancellation scheduled or subscription ended).
  *  - Financial resolution: every open money matter (open refund, arrears) is copied into an account-independent record; the contact
  *    email is kept there ONLY while the matter is open (owner decision).
  *  - Data removal: published card links are revoked, card text is erased, personal media bytes are deleted through the media store
@@ -204,7 +204,10 @@ export async function advanceDeletion(id: string, now: Date, deps: DeletionDeps 
   for (let i = 0; i < 10; i++) {
     let status: DeletionStatus | "WAIT";
     try {
-      status = await db.$transaction(async (tx) => step(tx, await lockDeletion(tx, id), now, deps), { timeout: 30_000, maxWait: 30_000 });
+      // P2C (D5): the Stripe cancellation of the ACCOUNT_RESTRICTED step runs here, before its transaction (no connection or row lock
+      // is held during the network call); the step then only records it, and only if it covered every subscription still open.
+      const cancelled = await requestCancellationsBeforeStep(id, deps);
+      status = await db.$transaction(async (tx) => step(tx, await lockDeletion(tx, id), now, deps, cancelled), { timeout: 30_000, maxWait: 30_000 });
     } catch (e) {
       await db.$transaction(async (tx) => {
         const d = await lockDeletion(tx, id);
@@ -229,8 +232,28 @@ export async function advanceDeletion(id: string, now: Date, deps: DeletionDeps 
   return (await deletionView(id)).status;
 }
 
-/** One step. "WAIT": nothing to do until a verified billing fact arrives. */
-async function step(tx: Tx, d: DRow, now: Date, deps: DeletionDeps): Promise<DeletionStatus | "WAIT"> {
+const restrictedSubscriptions = (reader: Pick<Tx, "$queryRaw">, accountId: string) => reader.$queryRaw<{ id: string; ref: string }[]>`
+  SELECT id::text, "stripeSubscriptionId" AS ref FROM "BillingSubscription" WHERE "accountId" = ${accountId}::uuid AND "entitlementState" <> 'ENDED' AND NOT "cancelAtPeriodEnd"`;
+
+/**
+ * Outside any transaction: when the deletion is at ACCOUNT_RESTRICTED, asks the provider to cancel every subscription the step would
+ * cancel, and returns their ids (null at any other status). The adapter reads Stripe first and uses a per-subscription Idempotency-Key,
+ * so a repeat (retry, concurrent advance) never cancels twice. A failure throws into the caller's RETRY_REQUIRED path, as before.
+ */
+async function requestCancellationsBeforeStep(id: string, deps: DeletionDeps): Promise<Set<string> | null> {
+  const [d] = await db.$queryRaw<{ status: string; accountId: string }[]>`SELECT status::text AS status, "accountId"::text AS "accountId" FROM "AccountDeletion" WHERE id = ${id}::uuid`;
+  if (d?.status !== "ACCOUNT_RESTRICTED") return null;
+  const subs = await restrictedSubscriptions(db, d.accountId);
+  // E2E: the real adapter by default (approved policy: immediate cancellation, no proration, no automatic refund).
+  for (const s of subs) await (deps.cancellation ?? stripeCancellationAdapter).requestCancellation({ subscriptionId: s.id, stripeSubscriptionId: s.ref, reason: "ACCOUNT_DELETION" });
+  return new Set(subs.map((s) => s.id));
+}
+
+/**
+ * One step. "WAIT": nothing to do until a verified billing fact arrives. `cancelled`: the subscriptions whose cancellation was
+ * requested just before this transaction (requestCancellationsBeforeStep); the step makes no provider call itself.
+ */
+async function step(tx: Tx, d: DRow, now: Date, deps: DeletionDeps, cancelled: Set<string> | null = null): Promise<DeletionStatus | "WAIT"> {
   switch (d.status) {
     case "RETRY_REQUIRED":
       await tx.$executeRaw`UPDATE "AccountDeletion" SET status = "resumeAt", "resumeAt" = NULL, "updatedAt" = ${now} WHERE id = ${d.id}::uuid`;
@@ -247,11 +270,10 @@ async function step(tx: Tx, d: DRow, now: Date, deps: DeletionDeps): Promise<Del
       return "ACCOUNT_RESTRICTED";
     }
     case "ACCOUNT_RESTRICTED": {
-      const subs = await tx.$queryRaw<{ id: string; ref: string }[]>`
-        SELECT id::text, "stripeSubscriptionId" AS ref FROM "BillingSubscription" WHERE "accountId" = ${d.accountId}::uuid AND "entitlementState" <> 'ENDED' AND NOT "cancelAtPeriodEnd"`;
-      // E2E: the real adapter by default (approved policy: immediate cancellation, no proration, no automatic refund). It reads
-      // Stripe first, so a retried step never cancels twice; a failure moves the deletion to RETRY_REQUIRED (existing step contract).
-      for (const s of subs) await (deps.cancellation ?? stripeCancellationAdapter).requestCancellation({ subscriptionId: s.id, stripeSubscriptionId: s.ref, reason: "ACCOUNT_DELETION" });
+      const subs = await restrictedSubscriptions(tx, d.accountId);
+      // The cancellations were requested before this transaction (D5). A subscription that appeared since (or a step reached without
+      // the pre-step, e.g. straight after RETRY_REQUIRED) is not recorded yet: stay here, and the next round requests it first.
+      if (!cancelled || subs.some((s) => !cancelled.has(s.id))) return "ACCOUNT_RESTRICTED";
       if (subs.length) await tx.auditLog.create({ data: { action: "account.deletion_cancellation_requested", meta: { subscriptions: subs.length } } });
       await move(tx, d.id, "BILLING_CANCELLATION_PENDING", now);
       return "BILLING_CANCELLATION_PENDING";
