@@ -295,8 +295,10 @@ describe("Stripe gateway surface", () => {
     // and Customer Portal sessions, each behind provider.ts / manage.ts (asserted below). E2E adds staff-approved refund creation
     // (finance.ts only) and reads of refunds, charges and disputes.
     // P2B adds one read: accounts.retrieveCurrent (GET /v1/account), the authenticated identity of the live account (readiness.ts).
+    // P2D adds one READ: listing completed Checkout Sessions for missing-webhook recovery (checkout/recovery.ts), which settles them
+    // through the same fulfilment path.
     expect(calls).toEqual([
-      "accounts.retrieveCurrent", "billingPortal.sessions.create", "charges.retrieve", "checkout.sessions.create", "checkout.sessions.expire", "checkout.sessions.retrieve", "customers.create", "disputes.retrieve",
+      "accounts.retrieveCurrent", "billingPortal.sessions.create", "charges.retrieve", "checkout.sessions.create", "checkout.sessions.expire", "checkout.sessions.list", "checkout.sessions.retrieve", "customers.create", "disputes.retrieve",
       "invoices.retrieve", "prices.list", "refunds.create", "refunds.retrieve",
       "subscriptionSchedules.create", "subscriptionSchedules.release", "subscriptionSchedules.retrieve", "subscriptionSchedules.update", "subscriptions.cancel", "subscriptions.retrieve", "subscriptions.update",
     ]);

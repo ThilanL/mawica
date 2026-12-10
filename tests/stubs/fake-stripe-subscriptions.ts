@@ -8,7 +8,8 @@ import type { StripeGateway } from "@/modules/billing/stripe-gateway";
  */
 
 /** For fakes of the E2B flows, which never manage subscriptions, refunds or disputes: any such call is a test failure. */
-export const noSubscriptionWrites: Pick<StripeGateway, "updateSubscription" | "cancelSubscription" | "retrieveSubscriptionSchedule" | "createSubscriptionSchedule" | "updateSubscriptionSchedule" | "releaseSubscriptionSchedule" | "createPortalSession" | "createRefund" | "retrieveRefund" | "retrieveCharge" | "retrieveDispute"> = {
+export const noSubscriptionWrites: Pick<StripeGateway, "listCompletedCheckoutSessions" | "updateSubscription" | "cancelSubscription" | "retrieveSubscriptionSchedule" | "createSubscriptionSchedule" | "updateSubscriptionSchedule" | "releaseSubscriptionSchedule" | "createPortalSession" | "createRefund" | "retrieveRefund" | "retrieveCharge" | "retrieveDispute"> = {
+  async listCompletedCheckoutSessions() { return { data: [], hasMore: false }; }, // P2D recovery: nothing to recover unless a test says so
   async createRefund() { throw new Error("refunds are not used here (E2E)"); },
   async retrieveRefund() { throw new Error("refunds are not used here (E2E)"); },
   async retrieveCharge() { throw new Error("charges are not used here (E2E)"); },
@@ -146,6 +147,7 @@ export function fakeStripe() {
       return buildSession(id);
     },
     async retrieveCheckoutSession(id) { return buildSession(id); },
+    async listCompletedCheckoutSessions() { return { data: [], hasMore: false }; }, // subscription sessions are never Premium Pass orders
     async expireCheckoutSession(id) {
       calls.expire++;
       const r = sessions.get(id)!;

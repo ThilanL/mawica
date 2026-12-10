@@ -20,6 +20,11 @@ export interface StripeGateway {
   createCheckoutSession(params: Stripe.Checkout.SessionCreateParams, idempotencyKey: string): Promise<Stripe.Checkout.Session>;
   retrieveCheckoutSession(sessionId: string): Promise<Stripe.Checkout.Session>;
   expireCheckoutSession(sessionId: string): Promise<Stripe.Checkout.Session>;
+  /**
+   * P2D: one page of COMPLETED Checkout Sessions created at or after `createdGte` (Unix seconds), newest first. Read-only; used by
+   * missing-webhook recovery to find paid sessions whose order was never settled. Not expanded: callers re-fetch before applying.
+   */
+  listCompletedCheckoutSessions(params: { createdGte: number; limit: number; startingAfter?: string }): Promise<{ data: Stripe.Checkout.Session[]; hasMore: boolean }>;
   /** E2C: the authoritative subscription (its single item's price expanded). */
   retrieveSubscription(subscriptionId: string): Promise<Stripe.Subscription>;
   /** E2C: the authoritative invoice (lines with their periods and prices). */
@@ -83,6 +88,13 @@ export const restrictedKeyGateway: StripeGateway = {
   },
   async expireCheckoutSession(sessionId) {
     return client().checkout.sessions.expire(sessionId, {}, { timeout: STRIPE_WRITE_TIMEOUT_MS });
+  },
+  async listCompletedCheckoutSessions({ createdGte, limit, startingAfter }) {
+    const res = await client().checkout.sessions.list(
+      { created: { gte: createdGte }, status: "complete", limit: Math.min(Math.max(limit, 1), 100), ...(startingAfter ? { starting_after: startingAfter } : {}) },
+      { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 },
+    );
+    return { data: res.data, hasMore: res.has_more };
   },
   async retrieveSubscription(subscriptionId) {
     return client().subscriptions.retrieve(subscriptionId, { expand: ["items.data.price"] }, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
