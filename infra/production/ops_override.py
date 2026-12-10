@@ -8,8 +8,12 @@ An execution override replaces the whole container, so the job's command, env (K
 only args (and the image, for an explicit tag) change. Refuses anything that is not the operator CLI on a mawica/jobs digest.
 OL-30 restore procedure: lock 1 adds MAWICA_RESTORE_LOCK=1 for this execution only; a restore database secret (a job secret named
 database-restore-url, added by the owner) replaces DATABASE_URL's secretRef for this execution only, and is refused without the lock.
+P2D billing operations: OPS_OPERATOR_TOKEN (environment, set by `prod.sh billing` from the operator's own `az account get-access-token`)
+is added as MAWICA_OPERATOR_TOKEN for this execution only, and only to the billing operator job (its definition carries MAWICA_OPERATORS);
+the general operator job never receives a token. The CLI verifies the token itself (src/modules/ops/operator-auth.ts).
 """
 import json
+import os
 import re
 import sys
 
@@ -17,6 +21,7 @@ COMMAND = ["node_modules/.bin/tsx", "--conditions=react-server", "scripts/ops.mt
 IMAGE = re.compile(r"^[a-z0-9]+\.azurecr\.io/mawica/jobs@sha256:[0-9a-f]{64}$")
 B64 = re.compile(r"^@b64:[A-Za-z0-9_-]{1,4000}$")
 RESTORE_DB_SECRET = "database-restore-url"
+JWT = re.compile(r"^[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}$")
 
 
 def fail(msg):
@@ -56,6 +61,13 @@ def main():
         if not any(e.get("name") == "DATABASE_URL" for e in env):
             fail("the job definition has no DATABASE_URL")
         env = [{"name": "DATABASE_URL", "secretRef": db_secret} if e.get("name") == "DATABASE_URL" else e for e in env]
+    token = os.environ.get("OPS_OPERATOR_TOKEN", "")
+    if token:
+        if not any(e.get("name") == "MAWICA_OPERATORS" for e in env):
+            fail("an operator token is only passed to the billing operator job (MAWICA_OPERATORS)")
+        if len(token) > 8000 or not JWT.fullmatch(token):
+            fail("OPS_OPERATOR_TOKEN is not an access token")
+        env = [e for e in env if e.get("name") != "MAWICA_OPERATOR_TOKEN"] + [{"name": "MAWICA_OPERATOR_TOKEN", "value": token}]
     out = {"name": "ops", "image": image, "command": COMMAND, "args": [arg], "env": env}
     res = {k: v for k, v in (c.get("resources") or {}).items() if k in ("cpu", "memory") and v not in (None, "")}
     if res:

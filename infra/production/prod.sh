@@ -39,6 +39,14 @@
 #                                                                          RESTORE_DB_SECRET=database-restore-url against a restored server
 #                                                                          (restore procedure: docs/launch/operator-runbook.md)
 #   Runbook: docs/launch/operator-runbook.md
+#   P2D billing operations (PREPARED; run only after P2B is merged and P3 put the live key in Key Vault; infra/production/BILLING-WHAT-IF.md):
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-what-if <tag>  ARM validation + preview of billing.json (jobs, billing operator
+#                                                                          job, identity, alerts); read-only
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-deploy <tag>   CHARGEABLE: deploys billing.json (APPROVED=yes required;
+#                                                                          SCHEDULES=yes turns the job schedules on; OPERATOR_REGISTRY=<json>)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing [<tag>] -- <args>  ONE execution of the operator CLI on caj-mawica-prd-billing-ops
+#                                                                          with your own Entra access token (az login with MFA first), which
+#                                                                          the CLI verifies: e.g. -- billing refund list
 #
 # Settings for app-what-if / web (environment variables; carried forward from the live app when unset):
 #   SITE_URL=https://www.mawica.com (only once the domain is bound)   EMAIL_FROM_AUTH=<sender@mail.mawica.com>   EMAIL_DELIVERY=0|1
@@ -541,6 +549,31 @@ PY
     [[ "$rc" == 0 ]] || { echo "STOP: the operator-path deployment failed. Azure said:" >&2; printf '%s\n' "$DEPLOY_ERR" | tail -c 2000 >&2
       echo "Resources that succeeded are kept; after fixing the cause, re-running this command is safe (no secret is generated)." >&2; exit 1; }
     echo "operator path deployed: job $OPS_JOB (first check: $0 ops -- help)" ;;
+  billing-what-if|billing-deploy)
+    need_tag
+    BILLING_ARGS=(--template-file "$HERE/billing.json" --parameters jobsImage="$(digest_ref mawica/jobs "$TAG")" existingSecrets="$(secrets_json)"
+      enableSchedules="$([[ "${SCHEDULES:-}" == yes ]] && echo true || echo false)" operatorRegistry="${OPERATOR_REGISTRY:-[]}")
+    if [[ "$MODE" == billing-what-if ]]; then
+      az deployment group validate -g "$RG" -n mawica-production-billing "${BILLING_ARGS[@]}" -o none || { echo "STOP: ARM template validation failed" >&2; exit 1; }
+      echo "ARM template validation: passed (billing.json)"
+      az deployment group what-if -g "$RG" -n mawica-production-billing "${BILLING_ARGS[@]}" --no-pretty-print -o json | python3 -I "$STG/whatif-summary.py"
+    else
+      [[ "${APPROVED:-}" == yes ]] || { echo "STOP: re-run with APPROVED=yes once the owner has approved the billing operations deployment (billing-what-if reviewed)" >&2; exit 1; }
+      rc=0; DEPLOY_ERR="$(az deployment group create -g "$RG" -n mawica-production-billing "${BILLING_ARGS[@]}" -o none 2>&1 >/dev/null)" || rc=$?
+      [[ "$rc" == 0 ]] || { echo "STOP: the billing deployment failed. Azure said:" >&2; printf '%s\n' "$DEPLOY_ERR" | tail -c 2000 >&2; exit 1; }
+      echo "billing operations deployed (schedules: ${SCHEDULES:-no}); first check: $0 billing -- billing refund list"
+    fi ;;
+  billing)
+    set -- "${@:2}"
+    if [[ "${1:-}" != "--" ]]; then set -- "${@:2}"; else TAG=""; fi
+    [[ "${1:-}" == "--" && $# -gt 1 ]] || { echo "usage: $0 billing [<tag>] -- <operator CLI arguments>" >&2; exit 2; }
+    set -- "${@:2}"
+    OPS_JOB="caj-mawica-prd-billing-ops"
+    # The operator's OWN Entra token (never the job's identity): the CLI verifies signature, tenant, audience, MFA and the registry.
+    OPS_OPERATOR_TOKEN="$(az account get-access-token --tenant "$TENANT" --resource "${OPERATOR_TOKEN_AUDIENCE:-https://ossrdbms-aad.database.windows.net}" --query accessToken -o tsv)" \
+      || { echo "STOP: could not get your access token (az login --tenant $TENANT, with MFA)" >&2; exit 1; }
+    export OPS_OPERATOR_TOKEN
+    rc=0; run_ops "$@" || rc=$?; unset OPS_OPERATOR_TOKEN; exit "$rc" ;;
   ops)
     set -- "${@:2}"                                                  # drop the mode
     if [[ "${1:-}" != "--" ]]; then set -- "${@:2}"; else TAG=""; fi # optional image tag
@@ -549,5 +582,5 @@ PY
     rc=0; run_ops "$@" || rc=$?; exit "$rc" ;;
   status)
     az containerapp show -g "$RG" -n "$APP" --query "{revision:properties.latestRevisionName, release:properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`), domain:properties.configuration.ingress.customDomains[0].name}" -o table ;;
-  *) echo "usage: $0 preflight|what-if|create|email-secret|turnstile-secret|beta-allowlist|app-what-if|promote <revision>|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy [tag] | ops [tag] -- <args>" >&2; exit 2 ;;
+  *) echo "usage: $0 preflight|what-if|create|email-secret|turnstile-secret|beta-allowlist|app-what-if|promote <revision>|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy|billing-what-if|billing-deploy [tag] | ops|billing [tag] -- <args>" >&2; exit 2 ;;
 esac
