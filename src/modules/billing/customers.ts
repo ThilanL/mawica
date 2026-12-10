@@ -25,6 +25,17 @@ export function customerIdempotencyKey(accountId: string): string {
   return `mawica-customer-${accountId}-test`;
 }
 
+/**
+ * P2E (owner decision O-7): the address Stripe sends receipts and payment emails to. Only the user's VERIFIED sign-in email (Mawica
+ * signs in by emailed one-time code, so a session normally has one); anything else → undefined and the Customer is created without an
+ * email, exactly as before. Mawica has no email-change flow (the auth route 404s change-email), so the address set at creation cannot
+ * go stale; if a change flow is ever added it must also update the Stripe Customer (documented gap, P2E report).
+ */
+export function receiptEmail(user: Pick<SessionUser, "email" | "emailVerified">): string | undefined {
+  const email = user.email?.trim();
+  return user.emailVerified && email && /^[^\s@]+@[^\s@]+$/.test(email) && email.length <= 254 ? email : undefined;
+}
+
 async function assertNoDeletionInProgress(tx: Tx, accountId: string): Promise<void> {
   const [open] = await tx.$queryRaw<{ n: number }[]>`
     SELECT count(*)::int AS n FROM "AccountDeletion" WHERE "accountId" = ${accountId}::uuid AND status::text <> 'COMPLETED'`;
@@ -53,7 +64,7 @@ export async function ensureBillingCustomer(user: SessionUser, now: Date = new D
     return { billingCustomerId: existing.mapped.id, accountId: existing.accountId, stripeCustomerRef: existing.mapped.stripeCustomerRef, created: false };
   }
 
-  const customer = await stripeGateway().createCustomer({ accountId: existing.accountId }, customerIdempotencyKey(existing.accountId));
+  const customer = await stripeGateway().createCustomer({ accountId: existing.accountId, email: receiptEmail(user) }, customerIdempotencyKey(existing.accountId));
   if (customer.livemode !== LIVEMODE) throw new BillingCustomerError("UNEXPECTED_LIVE_CUSTOMER");
   if (customer.metadata?.mawica_account_id !== existing.accountId) throw new BillingCustomerError("CUSTOMER_METADATA_MISMATCH");
 
