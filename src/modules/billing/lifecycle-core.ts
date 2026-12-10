@@ -1,6 +1,7 @@
 import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
 import { reallocateAccount } from "@/modules/wallet/engine";
+import { billingLivemode } from "@/modules/billing/mode";
 
 /** Shared subscription-lifecycle primitives (Phase 3C/3D): row locking, audit, notification intents, state writes. */
 export type Tx = Prisma.TransactionClient;
@@ -118,12 +119,12 @@ export async function scheduledDeliveryGate(tx: Tx, accountId: string, now: Date
     ? await tx.$queryRaw<SubRow[]>`
         SELECT id::text, "accountId"::text AS "accountId", "entitlementState"::text AS state, livemode, "billingAnchor", "paidThrough",
                "graceStartedAt", "graceEndsAt", "graceInvoiceId", "cancelAtPeriodEnd", "lastStripeEventAt"
-          FROM "BillingSubscription" WHERE "accountId" = ${accountId}::uuid AND livemode = false AND "entitlementState" <> 'ENDED'
+          FROM "BillingSubscription" WHERE "accountId" = ${accountId}::uuid AND livemode = ${billingLivemode()} AND "entitlementState" <> 'ENDED'
          ORDER BY ("entitlementState" IN ('PENDING','ACTIVE','GRACE')) DESC, "updatedAt" DESC LIMIT 1 FOR SHARE`
     : await tx.$queryRaw<SubRow[]>`
         SELECT id::text, "accountId"::text AS "accountId", "entitlementState"::text AS state, livemode, "billingAnchor", "paidThrough",
                "graceStartedAt", "graceEndsAt", "graceInvoiceId", "cancelAtPeriodEnd", "lastStripeEventAt"
-          FROM "BillingSubscription" WHERE "accountId" = ${accountId}::uuid AND livemode = false AND "entitlementState" <> 'ENDED'
+          FROM "BillingSubscription" WHERE "accountId" = ${accountId}::uuid AND livemode = ${billingLivemode()} AND "entitlementState" <> 'ENDED'
          ORDER BY ("entitlementState" IN ('PENDING','ACTIVE','GRACE')) DESC, "updatedAt" DESC LIMIT 1`;
   return gateOf(rows[0] ?? null, now);
 }

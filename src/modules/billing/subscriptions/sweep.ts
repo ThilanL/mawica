@@ -6,6 +6,7 @@ import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { applySubscriptionCheckoutSession, syncSubscription } from "@/modules/billing/subscriptions/adapter";
 import { releaseOrphanSchedule, stripeCancellationAdapter, submitChange } from "@/modules/billing/subscriptions/provider";
 import { failUnsubmittedChange } from "@/modules/billing/switching";
+import { billingLivemode } from "@/modules/billing/mode";
 
 /** E2D: an unsubmitted change is retried for this long, then closed as FAILED (the customer can request again). */
 export const CHANGE_SUBMIT_GIVE_UP_MS = 24 * 3_600_000;
@@ -53,7 +54,7 @@ export async function reconcileSubscriptions(opts: SweepOptions = {}): Promise<S
 
   const subs = await db.$queryRaw<{ ref: string }[]>`
     SELECT "stripeSubscriptionId" AS ref FROM "BillingSubscription"
-     WHERE "entitlementState" <> 'ENDED' AND livemode = false AND (${scope}::uuid IS NULL OR "accountId" = ${scope}::uuid)
+     WHERE "entitlementState" <> 'ENDED' AND livemode = ${billingLivemode()} AND (${scope}::uuid IS NULL OR "accountId" = ${scope}::uuid)
      ORDER BY "lastSweptAt" ASC NULLS FIRST, "createdAt" ASC LIMIT ${opts.limit ?? SWEEP_BATCH}`;
   // P2C (D1): round robin. Before, the batch was ordered by "updatedAt", which an unchanged sync never moves, so with more than one
   // batch of live subscriptions the same rows were re-checked every run and the rest never were. Every attempt (success or failure)
@@ -91,7 +92,7 @@ export async function reconcileSubscriptions(opts: SweepOptions = {}): Promise<S
 
   const refundEnded = await db.$queryRaw<{ id: string; ref: string }[]>`
     SELECT id::text, "stripeSubscriptionId" AS ref FROM "BillingSubscription"
-     WHERE "entitlementState" = 'ENDED' AND "endedReason" = 'REFUNDED' AND livemode = false AND "endedAt" > ${new Date(now.getTime() - REFUND_END_CHECK_DAYS * 86_400_000)}
+     WHERE "entitlementState" = 'ENDED' AND "endedReason" = 'REFUNDED' AND livemode = ${billingLivemode()} AND "endedAt" > ${new Date(now.getTime() - REFUND_END_CHECK_DAYS * 86_400_000)}
        AND (${scope}::uuid IS NULL OR "accountId" = ${scope}::uuid)
      ORDER BY "endedAt" LIMIT ${opts.limit ?? SWEEP_BATCH}`;
   for (const s of refundEnded) {

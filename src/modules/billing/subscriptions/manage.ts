@@ -9,6 +9,8 @@ import { cancelSubscriptionChange, requestSubscriptionChange, SwitchRejectedErro
 import { ProviderSubmissionError, releaseOrphanSchedule, revokeCancellation, submitChange } from "@/modules/billing/subscriptions/provider";
 import { assertWalletOpen } from "@/modules/wallet/engine";
 import { newPurchasesOpen } from "@/modules/billing/purchase-gate";
+import { billingLivemode } from "@/modules/billing/mode";
+import { modeMatches } from "@/modules/billing/mode";
 
 /**
  * E2D customer-facing subscription management for the caller's OWN membership (sandbox, gated by the routes):
@@ -53,7 +55,7 @@ async function ownSubscription(userId: string): Promise<OwnSub | null> {
   const [s] = await db.$queryRaw<OwnSub[]>`
     SELECT s.id::text, s."accountId"::text AS "accountId", s."stripeSubscriptionId" AS ref, s."cancelAtPeriodEnd", s.interval::text AS interval
       FROM "BillingSubscription" s JOIN "CreditAccount" a ON a.id = s."accountId"
-     WHERE a."userId" = ${userId}::uuid AND s.livemode = false AND s."entitlementState" <> 'ENDED'
+     WHERE a."userId" = ${userId}::uuid AND s.livemode = ${billingLivemode()} AND s."entitlementState" <> 'ENDED'
      ORDER BY (s."entitlementState" IN ('PENDING','ACTIVE','GRACE')) DESC, s."updatedAt" DESC LIMIT 1`;
   return s ?? null;
 }
@@ -168,7 +170,7 @@ export async function createOwnPortalSession(user: SessionUser, opts: { siteUrl?
     const [c] = await tx.$queryRaw<{ accountId: string; ref: string; refType: string; livemode: boolean }[]>`
       SELECT bc."accountId"::text AS "accountId", bc."stripeCustomerRef" AS ref, bc."refType"::text AS "refType", bc.livemode
         FROM "BillingCustomer" bc JOIN "CreditAccount" a ON a.id = bc."accountId" WHERE a."userId" = ${user.id}::uuid`;
-    if (!c || c.livemode || c.refType !== "CUSTOMER" || !c.ref.startsWith("cus_")) throw new SubscriptionManageError("NO_BILLING_ACCOUNT");
+    if (!c || !modeMatches(c.livemode) || c.refType !== "CUSTOMER" || !c.ref.startsWith("cus_")) throw new SubscriptionManageError("NO_BILLING_ACCOUNT");
     await assertWalletOpen(tx, c.accountId);
     return c;
   });
@@ -177,7 +179,7 @@ export async function createOwnPortalSession(user: SessionUser, opts: { siteUrl?
   try {
     session = await stripeGateway().createPortalSession({ customer: customer.ref, configuration, return_url: `${siteUrl}/account/membership` });
   } catch { throw new SubscriptionManageError("PROVIDER_UNAVAILABLE"); }
-  if (session.livemode || session.customer !== customer.ref || typeof session.url !== "string" || !session.url.startsWith("https://billing.stripe.com/")) {
+  if (!modeMatches(session.livemode) || session.customer !== customer.ref || typeof session.url !== "string" || !session.url.startsWith("https://billing.stripe.com/")) {
     throw new SubscriptionManageError("PROVIDER_RESPONSE_INVALID");
   }
   return { url: session.url };

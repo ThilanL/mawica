@@ -59,6 +59,7 @@ function fakeStripe() {
     return s as unknown as Stripe.Checkout.Session;
   };
   const gateway: StripeGateway = {
+    async retrieveOwnAccount() { return { id: "acct_fake0000000000000", country: "AU", default_currency: "aud", charges_enabled: true }; }, // P2B
     async listPricesByLookupKey() {
       return [{ id: "price_fake_premium", object: "price", active: true, livemode: false, lookup_key: LOOKUP, currency: "aud", unit_amount: 299, unit_amount_decimal: dec("299"),
         billing_scheme: "per_unit", type: "one_time", recurring: null, metadata: { mawica_catalogue_code: "premium_card" },

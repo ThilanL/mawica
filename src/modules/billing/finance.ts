@@ -7,6 +7,8 @@ import { SWEEP_BATCH, SWEEP_MIN_AGE_MS, type SweepOptions, type SweepSummary } f
 import { adoptProviderRefundTx, applyRefundOutcomeTx, refundExpectation, RefundRejectedError, submitRefund, type RefundProviderAdapter, type RefundView } from "@/modules/billing/refunds";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { logWebhook } from "@/modules/billing/webhook/log";
+import { billingLivemode } from "@/modules/billing/mode";
+import { modeMatches, mismatchOutcome } from "@/modules/billing/mode";
 
 /**
  * Stripe E2E: money after the sale. Refunds, subscription payment records, disputes and a read-only Stripe ↔ Mawica comparison.
@@ -59,7 +61,8 @@ export function refundOutcomeOf(status: string | null): "SUCCEEDED" | "FAILED" |
  * recorded charge and approved amount are applied; anything else on our charges is reported, never applied.
  */
 export async function applyStripeRefundTx(tx: Tx, refund: Stripe.Refund, eventAt: Date, now: Date): Promise<FinanceResult> {
-  // A Refund carries no livemode flag: it is read with the sandbox-only key and must match a charge recorded in sandbox (livemode=false).
+  // A Refund carries no livemode flag: it is read with this deployment's key (whose mode config.ts checks) and must match a charge
+  // recorded in this database, whose billing mode the BillingEnvironment trigger enforces (P2B).
   await lockStripeObject(tx, refund.id);
   const claimed = refund.metadata?.mawica_refund_id;
   const chargeRef = idOf(refund.charge);
@@ -89,7 +92,7 @@ export async function applyStripeRefundTx(tx: Tx, refund: Stripe.Refund, eventAt
 
 /** Records the paid payments of a verified subscription invoice as BillingPayments (idempotent on the charge). */
 export async function recordInvoicePaymentsTx(tx: Tx, invoice: Stripe.Invoice, owner: { accountId: string; subscriptionId: string }): Promise<number> {
-  if (invoice.livemode || invoice.status !== "paid" || invoice.currency !== "aud") return 0;
+  if (!modeMatches(invoice.livemode) || invoice.status !== "paid" || invoice.currency !== "aud") return 0;
   let recorded = 0;
   for (const ip of invoice.payments?.data ?? []) {
     if (ip.status !== "paid" || !(typeof ip.amount_paid === "number" && ip.amount_paid > 0)) continue;
@@ -99,7 +102,7 @@ export async function recordInvoicePaymentsTx(tx: Tx, invoice: Stripe.Invoice, o
     const paidAt = ip.status_transitions?.paid_at ?? invoice.status_transitions?.paid_at ?? null;
     await tx.$executeRaw`
       INSERT INTO "BillingPayment" ("accountId","subscriptionId","stripeChargeId","stripePaymentIntentId","stripeInvoiceId",amount,currency,"paidAt",livemode,"updatedAt")
-      VALUES (${owner.accountId}::uuid, ${owner.subscriptionId}::uuid, ${charge}, ${idOf(ip.payment?.payment_intent)}, ${invoice.id}, ${ip.amount_paid}, 'aud', ${paidAt ? new Date(paidAt * 1000) : null}, false, now())
+      VALUES (${owner.accountId}::uuid, ${owner.subscriptionId}::uuid, ${charge}, ${idOf(ip.payment?.payment_intent)}, ${invoice.id}, ${ip.amount_paid}, 'aud', ${paidAt ? new Date(paidAt * 1000) : null}, ${billingLivemode()}, now())
       ON CONFLICT ("stripeChargeId") DO NOTHING`;
     const [p] = await tx.$queryRaw<{ accountId: string; subscriptionId: string | null }[]>`
       SELECT "accountId"::text AS "accountId", "subscriptionId"::text AS "subscriptionId" FROM "BillingPayment" WHERE "stripeChargeId" = ${charge}`;
@@ -111,7 +114,7 @@ export async function recordInvoicePaymentsTx(tx: Tx, invoice: Stripe.Invoice, o
 
 /** Mirrors one re-fetched dispute on one of our payments. A finance matter only: no entitlement, pass or refund changes. */
 export async function applyStripeDisputeTx(tx: Tx, dispute: Stripe.Dispute, now: Date): Promise<FinanceResult> {
-  if (dispute.livemode) return ignored("LIVE_MODE", "E2E_DISPUTE");
+  if (!modeMatches(dispute.livemode)) return ignored(mismatchOutcome(dispute.livemode), "E2E_DISPUTE");
   await lockStripeObject(tx, dispute.id);
   const chargeRef = idOf(dispute.charge);
   const [p] = chargeRef ? await tx.$queryRaw<{ id: string; accountId: string }[]>`SELECT id::text, "accountId"::text AS "accountId" FROM "BillingPayment" WHERE "stripeChargeId" = ${chargeRef}` : [];
@@ -120,7 +123,7 @@ export async function applyStripeDisputeTx(tx: Tx, dispute: Stripe.Dispute, now:
   const closedAt = CLOSED_DISPUTE.has(dispute.status) ? now : null;
   await tx.$executeRaw`
     INSERT INTO "BillingDispute" ("accountId","paymentId","stripeDisputeId",status,reason,amount,currency,livemode,"openedAt","closedAt","updatedAt")
-    VALUES (${p.accountId}::uuid, ${p.id}::uuid, ${dispute.id}, ${dispute.status.slice(0, 40)}, ${dispute.reason?.slice(0, 60) ?? null}, ${dispute.amount}, 'aud', false, ${new Date(dispute.created * 1000)}, ${closedAt}, now())
+    VALUES (${p.accountId}::uuid, ${p.id}::uuid, ${dispute.id}, ${dispute.status.slice(0, 40)}, ${dispute.reason?.slice(0, 60) ?? null}, ${dispute.amount}, 'aud', ${billingLivemode()}, ${new Date(dispute.created * 1000)}, ${closedAt}, now())
     ON CONFLICT ("stripeDisputeId") DO UPDATE SET status = EXCLUDED.status, reason = EXCLUDED.reason, amount = EXCLUDED.amount,
       "closedAt" = CASE WHEN EXCLUDED."closedAt" IS NULL THEN NULL ELSE COALESCE("BillingDispute"."closedAt", EXCLUDED."closedAt") END, "updatedAt" = now()`;
   await tx.$executeRaw`UPDATE "BillingPayment" SET disputed = true, "updatedAt" = now() WHERE id = ${p.id}::uuid AND NOT disputed`;
@@ -170,12 +173,12 @@ export async function stripeFinancialReport(opts: { accountId?: string; limit?: 
   const scope = opts.accountId ?? null;
   const rows = await db.$queryRaw<{ id: string; charge: string; amount: number; amountRefunded: number; disputed: boolean }[]>`
     SELECT id::text, "stripeChargeId" AS charge, amount, "amountRefunded", disputed FROM "BillingPayment"
-     WHERE livemode = false AND (${scope}::uuid IS NULL OR "accountId" = ${scope}::uuid) ORDER BY "createdAt" DESC LIMIT ${opts.limit ?? 200}`;
+     WHERE livemode = ${billingLivemode()} AND (${scope}::uuid IS NULL OR "accountId" = ${scope}::uuid) ORDER BY "createdAt" DESC LIMIT ${opts.limit ?? 200}`;
   const findings: { paymentId: string; finding: FinancialFinding }[] = [];
   for (const p of rows) {
     let ch: Stripe.Charge;
     try { ch = await stripeGateway().retrieveCharge(p.charge); } catch { findings.push({ paymentId: p.id, finding: "UNREADABLE" }); continue; }
-    if (ch.livemode) { findings.push({ paymentId: p.id, finding: "LIVE_MODE" }); continue; }
+    if (!modeMatches(ch.livemode)) { findings.push({ paymentId: p.id, finding: "LIVE_MODE" }); continue; }
     if (ch.amount !== p.amount) findings.push({ paymentId: p.id, finding: "AMOUNT_MISMATCH" });
     if (ch.amount_refunded !== p.amountRefunded) findings.push({ paymentId: p.id, finding: "REFUNDED_AMOUNT_MISMATCH" });
     if ((ch.refunds?.data ?? []).some((r) => !r.metadata?.mawica_refund_id)) findings.push({ paymentId: p.id, finding: "UNTRACKED_REFUND" });

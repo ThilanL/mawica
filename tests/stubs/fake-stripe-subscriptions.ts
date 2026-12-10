@@ -131,6 +131,7 @@ export function fakeStripe() {
     } as unknown as Stripe.Invoice;
   };
   const gateway: StripeGateway = {
+    async retrieveOwnAccount() { return { id: "acct_fake0000000000000", country: "AU", default_currency: "aud", charges_enabled: true }; }, // P2B
     async listPricesByLookupKey(lookup) { return Object.entries(PRICES).filter(([, p]) => p.lookup === lookup).map(([c]) => priceObj(c as keyof typeof PRICES)); },
     async createCustomer({ accountId }, k) {
       if (!customers.has(k)) customers.set(k, { id: `cus_fake_${seq()}`, object: "customer", livemode: false, metadata: { mawica_account_id: accountId } } as unknown as Stripe.Customer);

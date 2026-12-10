@@ -41,10 +41,12 @@ export interface StripeGateway {
   /** E2E: a charge with its refunds (for charge.refunded and the financial report). */
   retrieveCharge(chargeId: string): Promise<Stripe.Charge>;
   retrieveDispute(disputeId: string): Promise<Stripe.Dispute>;
+  /** P2B: the account this key belongs to, as Stripe reports it (GET /v1/account): authenticated identity, never the key prefix. */
+  retrieveOwnAccount(): Promise<Pick<Stripe.Account, "id" | "country" | "default_currency" | "charges_enabled">>;
 }
 
 export class StripeUnavailableError extends Error {
-  constructor() { super("Stripe is not configured with a restricted sandbox key"); }
+  constructor() { super("Stripe is not configured with a restricted key for this deployment's mode"); }
 }
 
 /** Per-request limit. Webhook re-fetches run inside a 15 s transaction, so reads must finish well within it. */
@@ -121,6 +123,10 @@ export const restrictedKeyGateway: StripeGateway = {
   },
   async retrieveDispute(disputeId) {
     return client().disputes.retrieve(disputeId, {}, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
+  },
+  async retrieveOwnAccount() {
+    const a = await client().accounts.retrieveCurrent(undefined, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
+    return { id: a.id, country: a.country, default_currency: a.default_currency, charges_enabled: a.charges_enabled };
   },
 };
 

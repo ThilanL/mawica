@@ -6,6 +6,7 @@ import { getOwnBillingCustomer } from "@/modules/billing/ownership";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { assertWalletOpen } from "@/modules/wallet/engine";
 import { ensureWallet } from "@/modules/wallet/wallet";
+import { billingLivemode } from "@/modules/billing/mode";
 
 type Tx = Prisma.TransactionClient;
 export type SessionUser = { id: string; email: string; emailVerified: boolean };
@@ -18,7 +19,8 @@ export class BillingCustomerError extends Error {
 }
 
 /** Sandbox only until release gate E4 (the app refuses live keys; this is the matching data-side value). */
-const LIVEMODE = false;
+/** P2B: the mode of this deployment (sandbox locally and in staging, live in production). */
+const LIVEMODE = (): boolean => billingLivemode();
 
 /** Deterministic Stripe Idempotency-Key for the wallet's first Customer: a retry within Stripe's window returns the same Customer. */
 export function customerIdempotencyKey(accountId: string): string {
@@ -46,7 +48,7 @@ export async function ensureBillingCustomer(user: SessionUser, now: Date = new D
     const wallet = await ensureWallet(tx, user, now);
     await assertWalletOpen(tx, wallet.id);
     await assertNoDeletionInProgress(tx, wallet.id);
-    const mapped = await getOwnBillingCustomer(tx, user.id, LIVEMODE);
+    const mapped = await getOwnBillingCustomer(tx, user.id, LIVEMODE());
     return { accountId: wallet.id, mapped };
   });
   if (existing.mapped) {
@@ -54,7 +56,7 @@ export async function ensureBillingCustomer(user: SessionUser, now: Date = new D
   }
 
   const customer = await stripeGateway().createCustomer({ accountId: existing.accountId }, customerIdempotencyKey(existing.accountId));
-  if (customer.livemode !== LIVEMODE) throw new BillingCustomerError("UNEXPECTED_LIVE_CUSTOMER");
+  if (customer.livemode !== LIVEMODE()) throw new BillingCustomerError("UNEXPECTED_LIVE_CUSTOMER");
   if (customer.metadata?.mawica_account_id !== existing.accountId) throw new BillingCustomerError("CUSTOMER_METADATA_MISMATCH");
 
   return db.$transaction(async (tx) => {
@@ -62,11 +64,11 @@ export async function ensureBillingCustomer(user: SessionUser, now: Date = new D
     await assertNoDeletionInProgress(tx, existing.accountId);
     const inserted = await tx.$queryRaw<{ id: string }[]>`
       INSERT INTO "BillingCustomer" ("accountId", "userId", "stripeCustomerRef", "refType", livemode, "updatedAt")
-      VALUES (${existing.accountId}::uuid, ${user.id}::uuid, ${customer.id}, 'CUSTOMER', ${LIVEMODE}, now())
+      VALUES (${existing.accountId}::uuid, ${user.id}::uuid, ${customer.id}, 'CUSTOMER', ${LIVEMODE()}, now())
       ON CONFLICT DO NOTHING RETURNING id::text`;
     if (inserted[0]) return { billingCustomerId: inserted[0].id, accountId: existing.accountId, stripeCustomerRef: customer.id, created: true };
 
-    const stored = await getOwnBillingCustomer(tx, user.id, LIVEMODE);
+    const stored = await getOwnBillingCustomer(tx, user.id, LIVEMODE());
     if (!stored) throw new Error("billing customer mapping conflict without a stored mapping");
     if (stored.stripeCustomerRef !== customer.id) {
       // Ids only: no names, emails or amounts are ever logged.

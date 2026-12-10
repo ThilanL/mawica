@@ -1402,3 +1402,15 @@ model BillingJobLease {
   acquiredAt DateTime @db.Timestamptz(3)
   expiresAt  DateTime @db.Timestamptz(3)
 }
+
+/// P2B: this database's billing mode (one row). Sandbox (false) by default; switched to live only by the audited operator command
+/// `billing mode set-live` while every billing table is empty, then locked. Enforced on every billing row by the billing_mode_matches
+/// trigger (migration 20261211090000_p2b_billing_mode_consistency).
+model BillingEnvironment {
+  id        Int       @id @default(1) @db.SmallInt
+  livemode  Boolean   @default(false)
+  lockedAt  DateTime? @db.Timestamptz(3)
+  changedBy String?
+  reason    String?
+  updatedAt DateTime  @default(now()) @db.Timestamptz(3)
+}

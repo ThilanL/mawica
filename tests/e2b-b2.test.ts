@@ -59,6 +59,7 @@ function fakeGateway(opts: FakeOpts = {}) {
   const byKey = new Map<string, Stripe.Checkout.Session>();
   const byId = new Map<string, Stripe.Checkout.Session>();
   const gateway: StripeGateway = {
+    async retrieveOwnAccount() { return { id: "acct_fake0000000000000", country: "AU", default_currency: "aud", charges_enabled: true }; }, // P2B
     async listPricesByLookupKey() { calls.listPrices++; return opts.prices ? opts.prices() : [goodPrice()]; },
     async createCustomer({ accountId }, k) {
       calls.createCustomer++;

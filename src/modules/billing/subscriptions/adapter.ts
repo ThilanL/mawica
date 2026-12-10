@@ -8,6 +8,7 @@ import { applyBillingFactTx, BillingFactRejectedError, type VerifiedBillingFact 
 import { resolveOwnership } from "@/modules/billing/ownership";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { logWebhook } from "@/modules/billing/webhook/log";
+import { billingLivemode, modeMatches, mismatchOutcome } from "@/modules/billing/mode";
 
 /**
  * E2C: the AUTHORITATIVE Stripe → Mawica subscription adapter (master plan §5). It never trusts a webhook payload: it re-fetches the
@@ -34,7 +35,7 @@ import { logWebhook } from "@/modules/billing/webhook/log";
 type Tx = Prisma.TransactionClient;
 
 export type SubscriptionSyncOutcome =
-  | "SYNCED" | "NO_CHANGE" | "NOT_MAWICA_SUBSCRIPTION" | "LIVE_MODE" | "OWNERSHIP_MISMATCH" | "PRICE_MISMATCH" | "INVOICE_MISMATCH"
+  | "SYNCED" | "NO_CHANGE" | "NOT_MAWICA_SUBSCRIPTION" | "LIVE_MODE" | "TEST_MODE" | "OWNERSHIP_MISMATCH" | "PRICE_MISMATCH" | "INVOICE_MISMATCH"
   | "SECOND_LIVE_SUBSCRIPTION" | "CHECKOUT_EXPIRED" | "AWAITING_PAYMENT" | "FACT_REJECTED";
 
 export type SubscriptionSyncResult = { status: "PROCESSED" | "IGNORED"; outcome: SubscriptionSyncOutcome; applied: string[] };
@@ -62,7 +63,7 @@ export type OpenChangePrice = { id: string; effectiveMode: "IMMEDIATE" | "AT_REN
 
 /** Pure: the facts one invoice proves for one local subscription (exported for tests). `change`: its open IMMEDIATE change, if any. */
 export function invoiceFacts(invoice: Stripe.Invoice, local: { accountId: string; subscriptionRef: string; priceId: string; amount: number }, failedAt: Date, change?: OpenChangePrice): VerifiedBillingFact[] | "MISMATCH" | "SKIP" {
-  if (invoice.livemode || subscriptionOfInvoice(invoice) !== local.subscriptionRef) return "MISMATCH";
+  if (!modeMatches(invoice.livemode) || subscriptionOfInvoice(invoice) !== local.subscriptionRef) return "MISMATCH";
   if (invoice.billing_reason === "subscription_update") {
     if (!change || change.effectiveMode !== "IMMEDIATE") return "SKIP"; // not a Mawica-requested change: never treated as settlement
     const line = lineFor(invoice, change.priceId);
@@ -159,7 +160,7 @@ function ignored(outcome: SubscriptionSyncOutcome): SubscriptionSyncResult {
 export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Date; now: Date; invoice?: Stripe.Invoice }): Promise<SubscriptionSyncResult> {
   await lockStripeObject(tx, ref);
   const sub = await stripeGateway().retrieveSubscription(ref);
-  if (sub.livemode) return ignored("LIVE_MODE");
+  if (!modeMatches(sub.livemode)) return ignored(mismatchOutcome(sub.livemode));
   if (sub.id !== ref) return ignored("NOT_MAWICA_SUBSCRIPTION");
 
   let local = await localRow(tx, ref);
@@ -189,7 +190,7 @@ export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Dat
     }
     await tx.$executeRaw`
       INSERT INTO "BillingSubscription" ("accountId","customerId","stripeSubscriptionId","stripePriceId","catalogueCode","planKey","interval","stripeStatus","entitlementState",livemode,"updatedAt")
-      VALUES (${accountId}::uuid, ${attempt!.customerId}::uuid, ${sub.id}, ${priceId}, ${entry.code}, ${entry.plan}, ${entry.interval === "year" ? "YEAR" : "MONTH"}::"BillingInterval", ${sub.status.slice(0, 32)}, 'PENDING', false, now())`;
+      VALUES (${accountId}::uuid, ${attempt!.customerId}::uuid, ${sub.id}, ${priceId}, ${entry.code}, ${entry.plan}, ${entry.interval === "year" ? "YEAR" : "MONTH"}::"BillingInterval", ${sub.status.slice(0, 32)}, 'PENDING', ${billingLivemode()}, now())`;
     local = (await localRow(tx, ref))!;
   }
   // The amount every create/cycle invoice must show for the CURRENT plan: the attempt's server-resolved amount while the plan is the one
@@ -252,7 +253,7 @@ export async function hasSubscriptionCheckout(tx: Tx, sessionId: string): Promis
  * is synced (which also records the attempt as completed); open → nothing yet.
  */
 export async function applySubscriptionCheckoutSession(tx: Tx, session: Stripe.Checkout.Session, opts: { eventAt: Date; now: Date }): Promise<SubscriptionSyncResult> {
-  if (session.livemode) return ignored("LIVE_MODE");
+  if (!modeMatches(session.livemode)) return ignored(mismatchOutcome(session.livemode));
   await lockStripeObject(tx, session.id);
   const [attempt] = await tx.$queryRaw<{ id: string; accountId: string; status: string }[]>`
     SELECT id::text, "accountId"::text AS "accountId", status::text AS status FROM "SubscriptionCheckout" WHERE "stripeCheckoutSessionId" = ${session.id}`;

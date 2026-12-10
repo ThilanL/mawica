@@ -6,6 +6,7 @@ import { applyCheckoutSession, hasCheckoutOrder } from "@/modules/billing/checko
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { applySubscriptionCheckoutSession, hasSubscriptionCheckout, subscriptionOfInvoice, syncSubscription } from "@/modules/billing/subscriptions/adapter";
 import { applyStripeDisputeTx, applyStripeRefundTx, isOurCharge } from "@/modules/billing/finance";
+import { modeMatches, mismatchOutcome } from "@/modules/billing/mode";
 
 type Tx = Prisma.TransactionClient;
 
@@ -88,7 +89,7 @@ const deferred: EventHandler = async (tx, event, ctx) => {
  */
 const checkoutSession: EventHandler = async (tx, event) => {
   const obj = event.data.object as unknown as { id?: unknown; object?: unknown };
-  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  if (!modeMatches(event.livemode)) return { status: "IGNORED", outcome: mismatchOutcome(event.livemode) };
   if (obj.object !== "checkout.session" || typeof obj.id !== "string") return { status: "IGNORED", outcome: "NOT_A_CHECKOUT_SESSION" };
   if (await hasSubscriptionCheckout(tx, obj.id)) { // E2C: a subscription-mode session of ours
     const session = await stripeGateway().retrieveCheckoutSession(obj.id);
@@ -116,7 +117,7 @@ async function mightBeOurs(tx: Tx, subRef: string, claimedAttempt: unknown): Pro
  */
 const subscriptionEvent: EventHandler = async (tx, event, ctx) => {
   const obj = event.data.object as unknown as { id?: unknown; object?: unknown; metadata?: Record<string, unknown> };
-  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  if (!modeMatches(event.livemode)) return { status: "IGNORED", outcome: mismatchOutcome(event.livemode) };
   if (obj.object !== "subscription" || typeof obj.id !== "string" || !obj.id.startsWith("sub_")) return deferred(tx, event, ctx);
   if (!(await mightBeOurs(tx, obj.id, obj.metadata?.mawica_subscription_checkout_id))) return deferred(tx, event, ctx); // not ours: unchanged Phase 2 behaviour
   const r = await syncSubscription(tx, obj.id, { eventAt: new Date(event.created * 1000), now: new Date() });
@@ -126,7 +127,7 @@ const subscriptionEvent: EventHandler = async (tx, event, ctx) => {
 /** E2C: invoice.paid / invoice.payment_failed. The invoice is re-fetched; its subscription is then synced with it. */
 const invoiceEvent: EventHandler = async (tx, event, ctx) => {
   const obj = event.data.object as unknown as { id?: unknown; object?: unknown; parent?: { subscription_details?: { subscription?: unknown; metadata?: Record<string, unknown> } | null } | null };
-  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  if (!modeMatches(event.livemode)) return { status: "IGNORED", outcome: mismatchOutcome(event.livemode) };
   if (obj.object !== "invoice" || typeof obj.id !== "string" || !obj.id.startsWith("in_")) return deferred(tx, event, ctx);
   const claimedSub = obj.parent?.subscription_details?.subscription;
   if (typeof claimedSub !== "string" || !(await mightBeOurs(tx, claimedSub, obj.parent?.subscription_details?.metadata?.mawica_subscription_checkout_id))) {
@@ -146,7 +147,7 @@ const invoiceEvent: EventHandler = async (tx, event, ctx) => {
  */
 const refundEvent: EventHandler = async (tx, event, ctx) => {
   const obj = event.data.object as unknown as { id?: unknown; object?: unknown; charge?: unknown };
-  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  if (!modeMatches(event.livemode)) return { status: "IGNORED", outcome: mismatchOutcome(event.livemode) };
   const now = new Date();
   const eventAt = new Date(event.created * 1000);
   if (obj.object === "refund" && typeof obj.id === "string" && obj.id.startsWith("re_")) {
@@ -166,7 +167,7 @@ const refundEvent: EventHandler = async (tx, event, ctx) => {
 /** E2E: charge.dispute.*: the dispute is re-fetched and mirrored as a finance matter (finance.ts). Nothing is automatic. */
 const disputeEvent: EventHandler = async (tx, event, ctx) => {
   const obj = event.data.object as unknown as { id?: unknown; object?: unknown; charge?: unknown };
-  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
+  if (!modeMatches(event.livemode)) return { status: "IGNORED", outcome: mismatchOutcome(event.livemode) };
   if (obj.object !== "dispute" || typeof obj.id !== "string" || !(await isOurCharge(tx, obj.charge))) return deferred(tx, event, ctx);
   return applyStripeDisputeTx(tx, await stripeGateway().retrieveDispute(obj.id), new Date());
 };

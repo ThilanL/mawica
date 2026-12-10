@@ -206,16 +206,20 @@ describe("C-3 / C-5 job environments", () => {
     expect(await verifyJobEnvironment("reconcile", STAGING)).toMatchObject({ ok: false, code: "STAGING_ACCOUNT_UNVERIFIED" });
   });
 
-  it("anything else, production included, is refused", () => {
-    for (const deploy of ["production", "prod", "Staging", "preview"]) {
+  it("anything else is refused; production (P2B) is refused unless every production billing condition holds", () => {
+    for (const deploy of ["prod", "Staging", "preview"]) {
       expect(jobEnvironmentCheck("reconcile", { ...STAGING, MAWICA_DEPLOY_ENV: deploy })).toMatchObject({ ok: false, code: "ENVIRONMENT_NOT_APPROVED" });
     }
+    // The staging settings in production: wrong host first; live payments are off in code, so production can never pass today.
+    expect(jobEnvironmentCheck("reconcile", { ...STAGING, MAWICA_DEPLOY_ENV: "production" })).toMatchObject({ ok: false, code: "PRODUCTION_HOST" });
+    const prodHost = { ...STAGING, MAWICA_DEPLOY_ENV: "production", NEXT_PUBLIC_SITE_URL: "https://www.mawica.com", BETTER_AUTH_URL: "https://www.mawica.com" };
+    expect(jobEnvironmentCheck("reconcile", prodHost)).toMatchObject({ ok: false, code: "PRODUCTION_KEY" }); // a sandbox key in production
   });
 
   it("a refused job exits 2 before touching the database, and says why in one line", async () => {
     const r = await runBillingJob("reconcile", "scheduled", { env: { ...STAGING, MAWICA_DEPLOY_ENV: "production" }, log, work: async () => { throw new Error("must not run"); } });
     expect(r.exitCode).toBe(2);
-    expect(JSON.parse(lines[0])).toEqual({ event: "billing_job", job: "reconcile", trigger: "scheduled", status: "REFUSED", errorCode: "ENVIRONMENT_NOT_APPROVED" });
+    expect(JSON.parse(lines[0])).toEqual({ event: "billing_job", job: "reconcile", trigger: "scheduled", status: "REFUSED", errorCode: "PRODUCTION_HOST" });
     expect(await db.billingJobRun.count()).toBe(0);
   });
 
@@ -246,7 +250,7 @@ describe("C-3 scripts: scheduled entry points refuse early", () => {
     expect(run("scripts/billing-reconcile.mts", ["--scheduled", "--now", "2027-01-01T00:00:00Z"], {})).toMatchObject({ code: 2 });
     const prod = run("scripts/billing-reconcile.mts", ["--scheduled"], { MAWICA_DEPLOY_ENV: "production", NODE_ENV: "production" });
     expect(prod.code).toBe(2);
-    expect(prod.out).toContain('"status":"REFUSED","errorCode":"ENVIRONMENT_NOT_APPROVED"');
+    expect(prod.out).toMatch(/"status":"REFUSED","errorCode":"PRODUCTION_[A-Z_]+"/); // P2B: production needs every live condition
   });
   it("billing:job rejects unknown jobs and extra arguments; refuses a staging environment that fails the conditions", () => {
     expect(run("scripts/billing-job.mts", ["drop"], {})).toMatchObject({ code: 2, err: expect.stringContaining("usage") });

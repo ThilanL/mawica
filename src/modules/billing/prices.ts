@@ -1,6 +1,7 @@
 import "server-only";
 import type Stripe from "stripe";
 import { CATALOGUE, type CatalogueCode, type CatalogueEntry } from "@/modules/billing/catalogue";
+import { modeMatches } from "@/modules/billing/mode";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
 
 /**
@@ -35,6 +36,7 @@ export type PriceProblem =
   | "AMBIGUOUS"
   | "INACTIVE"
   | "LIVE_MODE"
+  | "TEST_MODE"
   | "AMOUNT_MISMATCH"
   | "CURRENCY_MISMATCH"
   | "TYPE_MISMATCH"
@@ -56,7 +58,7 @@ export function clearPriceCache(): void {
 
 /** Pure check of one Stripe price against the catalogue entry. Returns the first problem found, or null. */
 export function checkPrice(price: Stripe.Price, entry: CatalogueEntry, productId: string): PriceProblem | null {
-  if (price.livemode) return "LIVE_MODE";
+  if (!modeMatches(price.livemode)) return price.livemode ? "LIVE_MODE" : "TEST_MODE";
   if (!price.active) return "INACTIVE";
   if (price.lookup_key !== entry.lookupKey) return "NOT_FOUND";
   if (price.currency !== entry.currency) return "CURRENCY_MISMATCH";

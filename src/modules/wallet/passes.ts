@@ -1,5 +1,6 @@
 import "server-only";
 import { grantCredit, type Tx } from "./engine";
+import { modeMatches } from "@/modules/billing/mode";
 
 /**
  * Purchased premium passes (Stripe Phase 3A). A pass is one CreditGrant (unit PREMIUM_PASS, amount 1, source PURCHASE, never
@@ -88,7 +89,7 @@ export async function grantPremiumPasses(tx: Tx, opts: { orderId: string; paidAt
   if (!order) throw new PassNotFoundError("No such order");
   if (order.kind !== "PREMIUM_PASS") throw new PassStateError(order.kind, "Order is not a premium pass order");
   if (order.status !== "PAID") throw new PassStateError(order.status, "Only a verified PAID order can grant premium passes");
-  if (order.livemode) throw new PassStateError("LIVE", "Live-mode orders are refused (release gate E1)");
+  if (!modeMatches(order.livemode)) throw new PassStateError("LIVE", "Orders from another billing mode are refused (P2B)");
   const out: GrantedPass[] = [];
   for (let n = 1; n <= order.quantity; n++) {
     const earmark = n === 1 && order.intentRef ? { ref: order.intentRef, expires: new Date(opts.paidAt.getTime() + PASS_EARMARK_DAYS * DAY_MS) } : null;

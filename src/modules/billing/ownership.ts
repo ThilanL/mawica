@@ -1,5 +1,6 @@
 import "server-only";
 import type { Prisma } from "@/generated/prisma/client";
+import { billingLivemode } from "@/modules/billing/mode";
 
 type Tx = Prisma.TransactionClient;
 
@@ -40,7 +41,7 @@ export async function resolveOwnership(tx: Tx, obj: StripeObjectLike, livemode: 
  * The signed-in user's OWN billing customer, looked up only from the session user's wallet. There is deliberately no variant that
  * accepts a customer id, account id or Stripe id from a request, so one user can never address another user's billing records.
  */
-export async function getOwnBillingCustomer(tx: Tx, sessionUserId: string, livemode = false) {
+export async function getOwnBillingCustomer(tx: Tx, sessionUserId: string, livemode = billingLivemode()) {
   return tx.billingCustomer.findFirst({
     where: { livemode, account: { userId: sessionUserId } },
     select: { id: true, accountId: true, stripeCustomerRef: true, refType: true },

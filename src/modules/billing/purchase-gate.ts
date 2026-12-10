@@ -1,6 +1,7 @@
 import "server-only";
 import { resolveStripeApiConfig } from "@/modules/billing/config";
 import { PAYMENT_GATES, type PaymentGate } from "@/modules/billing/flags";
+import { productionAccountVerified, productionProductVerified } from "@/modules/billing/readiness";
 import { prepareStagingSandbox, stagingPurchaseOpen, stagingUserAllowed } from "@/modules/billing/staging-sandbox";
 
 type EnvLike = Record<string, string | undefined>;
@@ -47,7 +48,20 @@ export function newPurchasesOpen(source: EnvLike = process.env): boolean {
  * so a payment already in flight can still be followed to completion while new purchases are closed.
  */
 export function premiumBillingAvailable(source: EnvLike = process.env): boolean {
-  return (PAYMENT_GATES.checkout && PAYMENT_GATES.premiumPurchases && purchaseRuntimeAllowed(source)) || stagingPurchaseOpen(PREMIUM_GATES, source);
+  return (PAYMENT_GATES.checkout && PAYMENT_GATES.premiumPurchases && purchaseRuntimeAllowed(source)) || stagingPurchaseOpen(PREMIUM_GATES, source)
+    || productionPremiumAvailable(source);
+}
+
+/**
+ * P2B: the PRODUCTION paths (readiness.ts). Management and in-flight follow-up need only the shared environment readiness (the live
+ * account verified through Stripe's authenticated response) and the product's code gates; a NEW sale additionally needs that product's
+ * verified live prices. Premium Pass never depends on the Plus prices, and Plus never on the Premium Pass price.
+ */
+function productionPremiumAvailable(source: EnvLike): boolean {
+  return PAYMENT_GATES.checkout && PAYMENT_GATES.premiumPurchases && productionAccountVerified(source);
+}
+function productionSubscriptionsAvailable(source: EnvLike): boolean {
+  return PAYMENT_GATES.checkout && PAYMENT_GATES.subscriptions && productionAccountVerified(source);
 }
 
 /**
@@ -57,17 +71,22 @@ export function premiumBillingAvailable(source: EnvLike = process.env): boolean 
  * new sales (owner decisions O-3, O-5).
  */
 export function subscriptionManagementOpen(source: EnvLike = process.env): boolean {
-  return (PAYMENT_GATES.checkout && PAYMENT_GATES.subscriptions && purchaseRuntimeAllowed(source)) || stagingPurchaseOpen(SUBSCRIPTION_GATES, source);
+  return (PAYMENT_GATES.checkout && PAYMENT_GATES.subscriptions && purchaseRuntimeAllowed(source)) || stagingPurchaseOpen(SUBSCRIPTION_GATES, source)
+    || productionSubscriptionsAvailable(source);
 }
 
 /** A NEW premium pass purchase: the premium billing path is configured AND the kill switch is open. */
 export function premiumCheckoutOpen(source: EnvLike = process.env): boolean {
-  return newPurchasesOpen(source) && premiumBillingAvailable(source);
+  if (!newPurchasesOpen(source)) return false;
+  if (productionPremiumAvailable(source)) return productionProductVerified("premium", source);
+  return premiumBillingAvailable(source);
 }
 
 /** A NEW Plus subscription, or an upgrade that charges now: the subscription path is configured AND the kill switch is open. */
 export function subscriptionCheckoutOpen(source: EnvLike = process.env): boolean {
-  return newPurchasesOpen(source) && subscriptionManagementOpen(source);
+  if (!newPurchasesOpen(source)) return false;
+  if (productionSubscriptionsAvailable(source)) return productionProductVerified("subscriptions", source);
+  return subscriptionManagementOpen(source);
 }
 
 /**

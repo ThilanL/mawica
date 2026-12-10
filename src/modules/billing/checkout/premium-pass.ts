@@ -10,6 +10,7 @@ import { premiumCheckoutOpen } from "@/modules/billing/purchase-gate";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { assertWalletOpen, intentRefFor, requestHash } from "@/modules/wallet/engine";
 import { IDEMPOTENCY_KEY_RE } from "@/modules/wallet/publish";
+import { billingLivemode, modeMatches } from "@/modules/billing/mode";
 
 /**
  * E2B phase B2: Premium Pass hosted Checkout creation (STRIPE-E2B-IMPLEMENTATION-PLAN.md §2, §6). Creates the internal order and a
@@ -85,7 +86,7 @@ export function premiumCheckoutParams(o: { orderId: string; accountId: string; p
 
 /** The session Stripe returned must be exactly the one we asked for; otherwise nothing is handed to the customer. */
 function checkSession(s: Stripe.Checkout.Session, o: { orderId: string; customerRef: string; price: ResolvedPrice }): string | null {
-  if (s.livemode) return null;
+  if (!modeMatches(s.livemode)) return null;
   if (s.mode !== "payment" || s.client_reference_id !== o.orderId || s.metadata?.mawica_order_id !== o.orderId) return null;
   const customer = typeof s.customer === "string" ? s.customer : s.customer?.id;
   if (customer !== o.customerRef) return null;
@@ -153,7 +154,7 @@ export async function createPremiumPassCheckout(user: SessionUser, input: Premiu
       INSERT INTO "BillingOrder" ("accountId","customerId",kind,"catalogueCode",quantity,"amountTotal",currency,status,"idempotencyKey","requestHash",
                                   "stripePriceId",purpose,"intentRef",livemode,"updatedAt")
       VALUES (${customer.accountId}::uuid, ${customer.billingCustomerId}::uuid, 'PREMIUM_PASS', ${price.code}, 1, ${price.amountCents}, ${price.currency}, 'PENDING',
-              ${opts.idempotencyKey}, ${hash}, ${price.priceId}, ${input.purpose}, ${intentRef}, false, now())
+              ${opts.idempotencyKey}, ${hash}, ${price.priceId}, ${input.purpose}, ${intentRef}, ${billingLivemode()}, now())
       RETURNING id::text, status::text AS status, "requestHash", "stripeCheckoutSessionId", "checkoutExpiresAt"`;
     return { order, created: true };
   });
