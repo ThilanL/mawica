@@ -284,3 +284,57 @@ export async function executeRecovery(opts: { since: Date; now: Date; accountId?
 }
 
 export { RefundRejectedError };
+
+// ------------------------------------------------------------------ billing mode (P2B mode-admin, wired with operator attribution)
+
+/**
+ * `billing mode show` / `billing mode set-live`: P2B's mode-admin rules (production only, every shared production condition, every
+ * billing table empty, then locked) plus P2D's operator rules: OWNER only, Stripe's authenticated confirmation of the configured live
+ * account, a typed confirmation naming that account (`live@<account id>`), a reason, and an AuditLog row with the operator evidence
+ * next to P2B's own billing.mode_set_live row (whose operator field is the authenticated `op:<handle>:<oid>`).
+ */
+export type ModeAdmin = {
+  plan: (env: Record<string, string | undefined>) => Promise<import("@/modules/billing/mode-admin").SetLivePlan>;
+  setLive: (o: { operator: string; reason: string; env: Record<string, string | undefined> }) => Promise<import("@/modules/billing/mode-admin").SetLivePlan>;
+  verifyAccount: (env: Record<string, string | undefined>) => Promise<boolean>;
+  account: (env: Record<string, string | undefined>) => string | null;
+};
+export async function defaultModeAdmin(): Promise<ModeAdmin> {
+  const { planSetLive, setBillingModeLive } = await import("@/modules/billing/mode-admin");
+  const { productionEnvironmentCheck, verifyProductionAccount } = await import("@/modules/billing/readiness");
+  return {
+    plan: (env) => planSetLive(env),
+    setLive: (o) => setBillingModeLive(o),
+    verifyAccount: (env) => verifyProductionAccount(env),
+    account: (env) => { const p = productionEnvironmentCheck(env); return p.ok ? p.account : null; },
+  };
+}
+
+export type ModePreview = {
+  database: { livemode: boolean; locked: boolean }; expected: "test" | "live" | null;
+  plan: import("@/modules/billing/mode-admin").SetLivePlan; accountVerified: boolean | null; allowed: boolean; why: string | null; confirm: string | null;
+};
+
+export async function previewSetLive(env: Record<string, string | undefined>, admin: ModeAdmin): Promise<ModePreview> {
+  const { expectedBillingMode } = await import("@/modules/billing/mode");
+  const row = await db.billingEnvironment.findUniqueOrThrow({ where: { id: 1 } });
+  const plan = await admin.plan(env);
+  const base = { database: { livemode: row.livemode === true, locked: !!row.lockedAt }, expected: expectedBillingMode(env), plan };
+  if (!plan.ok) return { ...base, accountVerified: null, allowed: false, why: plan.code + (plan.detail ? ` (${plan.detail})` : ""), confirm: null };
+  if (plan.alreadyLive) return { ...base, accountVerified: null, allowed: false, why: "ALREADY_LIVE", confirm: null };
+  const account = admin.account(env);
+  const verified = account ? await admin.verifyAccount(env) : false;
+  if (!account || !verified) return { ...base, accountVerified: verified, allowed: false, why: "ACCOUNT_UNVERIFIED", confirm: null };
+  return { ...base, accountVerified: true, allowed: true, why: null, confirm: `live@${account}` };
+}
+
+export async function executeSetLive(input: { op: AuthenticatedOperator; confirm: string; reason: string; env: Record<string, string | undefined>; admin: ModeAdmin }): Promise<import("@/modules/billing/mode-admin").SetLivePlan> {
+  requireRole(input.op, "OWNER");
+  const p = await previewSetLive(input.env, input.admin);
+  if (!p.allowed || !p.confirm) throw new BillingOpsError("BLOCKED", `set-live is not possible here: ${p.why}`);
+  checkConfirm(input.confirm, p.confirm);
+  const r = await input.admin.setLive({ operator: actorRef(input.op), reason: input.reason, env: input.env });
+  await audit(db, r.ok && !r.alreadyLive ? "billing.mode_set_live_operator" : "billing.mode_set_live_refused", input.op, { result: r.ok ? "LIVE" : r.code });
+  if (!r.ok) throw new BillingOpsError("BLOCKED", `set-live refused: ${r.code}`);
+  return r;
+}

@@ -5,12 +5,14 @@
  *    (prod.sh always adds it), must equal the authenticated operator's registered handle.
  *  - Mutations are dry runs unless `--execute --confirm <amount@kind:id>`: the dry run prints the exact confirmation, which names the
  *    amount in cents and the target, so the operator types what money moves and where.
- *  - The billing environment must be known and verified (billing-environment.ts; production waits for P2B's billingMode()).
+ *  - The billing environment must be known and verified (billing-environment.ts, over P2B's mode.ts and readiness.ts). The only
+ *    exception is `billing mode show|set-live`, which exists to make a production database live and applies P2B's own rules.
  *  - Exit codes as cli.ts: 0 ok, 2 refused, 3 confirmation mismatch, 4 blocked / not found / not finished.
  */
 import type { JwksFetcher } from "./operator-auth";
 import { OpsRefusal } from "./guard";
 import type { BillingEnvironmentPort } from "./billing-environment";
+import type { ModeAdmin } from "./billing";
 
 export const BILLING_USAGE = `  billing refund request --order <id> | --payment <id> --basis VOLUNTARY_14_DAY|STATUTORY|DUPLICATE_PAYMENT|DEFECTIVE_SERVICE
                          [--amount <cents>] --reason <text> [--execute --confirm <cents>@order|payment:<id8>]
@@ -24,9 +26,11 @@ export const BILLING_USAGE = `  billing refund request --order <id> | --payment 
   billing finance report [--since <YYYY-MM-DD>] [--until <YYYY-MM-DD>] [--stripe]       read-only (counts and sums)
   billing payments recover [--since <YYYY-MM-DD|ISO>] [--account <wallet id>] [--execute --confirm <n>x<cents>@recover:<hash>]
   billing reconcile      [--execute --confirm reconcile]                                one reconciliation pass (the scheduled job's work)
+  billing mode show                                                                     read-only: deployment and database billing mode
+  billing mode set-live  --reason <text> [--execute --confirm live@<live account id>]   OWNER; production only, once (P2B rules, then locked)
   (every billing command authenticates the operator: MAWICA_OPERATOR_TOKEN, verified against Entra; see docs P2D §2)`;
 
-export type BillingCliDeps = { environment?: BillingEnvironmentPort; fetchJwks?: JwksFetcher; sessionUser?: () => Promise<string> };
+export type BillingCliDeps = { environment?: BillingEnvironmentPort; fetchJwks?: JwksFetcher; sessionUser?: () => Promise<string>; modeAdmin?: ModeAdmin };
 type Ctx = {
   words: string[]; flags: Record<string, string | true>; env: Record<string, string | undefined>; opsEnv: "production" | "staging" | "test";
   now: () => Date; out: (x: unknown) => void; deps: BillingCliDeps;
@@ -50,7 +54,7 @@ export async function runBillingCommand(c: Ctx): Promise<number> {
   };
   const opt = (k: string, re: RegExp, what: string): string | undefined => (flags[k] === undefined ? undefined : str(k, re, what));
   const sub = c.words.slice(1, 3).join(" ");
-  const readOnly = ["refund show", "refund list", "disputes list", "finance report"].includes(sub);
+  const readOnly = ["refund show", "refund list", "disputes list", "finance report", "mode show"].includes(sub);
   if (readOnly && execute) throw new OpsRefusal(`Refusing: billing ${sub} is read-only`);
 
   // 1. Who is operating (proof, not a typed handle).
@@ -65,16 +69,8 @@ export async function runBillingCommand(c: Ctx): Promise<number> {
     }),
     claimedHandle: typeof flags.operator === "string" ? flags.operator : undefined,
   });
-  // 2. Is this environment's billing known and verified.
-  const { placeholderBillingEnvironment } = await import("./billing-environment");
-  const status = await (c.deps.environment ?? placeholderBillingEnvironment).status(c.opsEnv, c.env);
-  if (status.mode === "disabled") throw new OpsRefusal(`Refusing: billing operations are not available in this environment (${status.reason})`);
-  const needStripe = () => { if (!status.stripe) throw new OpsRefusal(`Refusing: Stripe is not configured and verified here (${status.reason})`); };
-  out({ operator: op.handle, roles: op.roles, evidence: op.evidence, billingMode: status.mode });
-
   const S = await import("./billing");
   const confirm = () => str("confirm", /^[A-Za-z0-9@:x._-]{3,80}$/, "<confirmation printed by the dry run>");
-  const refundId = () => str("refund", UUID, "<refund id>");
   const reason = () => str("reason", TEXT, "<3-200 characters, no personal data>");
   const run = async <T>(f: () => Promise<T>): Promise<T> => {
     try { return await f(); } catch (e) {
@@ -83,6 +79,30 @@ export async function runBillingCommand(c: Ctx): Promise<number> {
       throw e;
     }
   };
+
+  // Billing mode (P2B mode-admin): before the environment check, because a production database is sandbox until set-live.
+  if (sub === "mode show" || sub === "mode set-live") {
+    out({ operator: op.handle, roles: op.roles, evidence: op.evidence });
+    const admin = c.deps.modeAdmin ?? (await S.defaultModeAdmin());
+    if (sub === "mode set-live" && !op.roles.includes("OWNER")) throw new OpsRefusal("Refusing: this command needs the OWNER role");
+    const why = sub === "mode set-live" ? reason() : undefined;
+    const p = await S.previewSetLive(c.env, admin);
+    out({ database: p.database, deploymentMode: p.expected, plan: p.plan, accountVerified: p.accountVerified, ...(p.why ? { blocked: p.why } : {}) });
+    if (sub === "mode show") return 0;
+    if (!p.allowed) { out(`BLOCKED: ${p.why}`); return 4; }
+    if (!execute) { out(`To execute (irreversible: this database becomes live and is locked): billing mode set-live --reason "${why}" --execute --confirm ${p.confirm}`); return 0; }
+    out(await run(() => S.executeSetLive({ op, confirm: confirm(), reason: why!, env: c.env, admin })));
+    return 0;
+  }
+
+  // 2. Is this environment's billing known and verified.
+  const { billingEnvironment } = await import("./billing-environment");
+  const status = await (c.deps.environment ?? billingEnvironment).status(c.opsEnv, c.env);
+  if (status.mode === "disabled") throw new OpsRefusal(`Refusing: billing operations are not available in this environment (${status.reason})`);
+  const needStripe = () => { if (!status.stripe) throw new OpsRefusal(`Refusing: Stripe is not configured and verified here (${status.reason})`); };
+  out({ operator: op.handle, roles: op.roles, evidence: op.evidence, billingMode: status.mode });
+
+  const refundId = () => str("refund", UUID, "<refund id>");
 
   switch (sub) {
     case "refund request": {

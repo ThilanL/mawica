@@ -13,7 +13,8 @@ import { runBillingReconciliation } from "@/modules/billing/operations";
 import { clearPriceCache } from "@/modules/billing/prices";
 import { newPurchasesOpen, premiumCheckoutOpen } from "@/modules/billing/purchase-gate";
 import { __setStripeGatewayForTests, type StripeGateway } from "@/modules/billing/stripe-gateway";
-import { placeholderBillingEnvironment, type BillingEnvironmentPort } from "@/modules/ops/billing-environment";
+import type { ModeAdmin } from "@/modules/ops/billing";
+import { billingEnvironment, type BillingEnvironmentPort } from "@/modules/ops/billing-environment";
 import { runOps } from "@/modules/ops/cli";
 import { authenticateOperator, AZURE_CLI_CLIENT_ID, OperatorAuthError, parseOperatorRegistry, verifyEntraAccessToken } from "@/modules/ops/operator-auth";
 import { ensureWallet } from "@/modules/wallet/wallet";
@@ -71,6 +72,7 @@ function fakeStripe() {
   };
   const gateway: StripeGateway = {
     ...noSubscriptionWrites,
+    async retrieveOwnAccount() { return { id: "acct_fake0000000000000", country: "AU", default_currency: "aud", charges_enabled: true }; }, // P2B
     async listPricesByLookupKey() {
       return [{ id: "price_fake_premium", object: "price", active: true, livemode: false, lookup_key: LOOKUP, currency: "aud", unit_amount: 299, unit_amount_decimal: { toString: () => "299" },
         billing_scheme: "per_unit", type: "one_time", recurring: null, metadata: { mawica_catalogue_code: "premium_card" }, product: { id: "mawica_premium_pass", object: "product", active: true } } as unknown as Stripe.Price];
@@ -231,8 +233,13 @@ describe("P2D operator authentication: verified Entra evidence, not a typed hand
     await expect(authenticateOperator(env, { now: new Date(), opsEnv: "production", sessionUser: async () => "owner@mawica.example" })).resolves.toMatchObject({ handle: "owner", evidence: "pg-session", tokenId: null });
   });
 
-  it("production billing operations wait for P2B's billingMode(): the placeholder reports them disabled", async () => {
-    expect(await placeholderBillingEnvironment.status("production", { MAWICA_DEPLOY_ENV: "production" })).toMatchObject({ mode: "disabled", reason: "PRODUCTION_MODE_PENDING_P2B" });
+  it("the billing environment comes from P2B (mode.ts, readiness.ts) and the database's own mode row", async () => {
+    // Production with a database that is still sandbox (before set-live): every billing command except `billing mode` is refused.
+    expect(await billingEnvironment.status("production", { MAWICA_DEPLOY_ENV: "production" })).toMatchObject({ mode: "disabled", reason: "DATABASE_NOT_LIVE" });
+    expect(await billingEnvironment.status("test", { MAWICA_DEPLOY_ENV: "qa" })).toMatchObject({ mode: "disabled", reason: "UNKNOWN_DEPLOYMENT" });
+    expect(await billingEnvironment.status("production", {})).toMatchObject({ mode: "disabled", reason: "DEPLOYMENT_MISMATCH" });
+    expect(await billingEnvironment.status("test", { MAWICA_TEST_BILLING_MODE: "live-simulated", VITEST: "1" })).toMatchObject({ mode: "disabled", reason: "DATABASE_NOT_LIVE" });
+    expect(await billingEnvironment.status("test", {})).toMatchObject({ mode: "sandbox", reason: "LOCAL_TEST" });
   });
 });
 
@@ -451,6 +458,51 @@ describe("P2D operator billing CLI (test environment, purchases closed)", () => 
     expect([0, 4]).toContain(r.code); // 4 only if the shared test database already holds unrelated integrity problems
     expect(r.out).toMatch(/"status": "(SUCCEEDED|FAILED)"/);
     expect(await db.auditLog.count({ where: { action: "billing.reconcile_manual" } })).toBeGreaterThan(0);
+  });
+
+  describe("billing mode (P2B set-live, wired with authenticated operator attribution)", () => {
+    const calls: { operator: string; reason: string }[] = [];
+    const fakeAdmin: ModeAdmin = {
+      plan: async () => ({ ok: true, alreadyLive: false, counts: { BillingOrder: 0 } }),
+      setLive: async (o) => { calls.push({ operator: o.operator, reason: o.reason }); return { ok: true, alreadyLive: false, counts: { BillingOrder: 0 } }; },
+      verifyAccount: async () => true,
+      account: () => "acct_fake_live_1",
+    };
+    async function mode(args: string[], token: string, admin?: ModeAdmin) {
+      const out: string[] = [], err: string[] = [];
+      const code = await runOps(["--env", "test", "billing", "mode", ...args], { ...BASE, ...AUTH_ENV(token) }, {
+        out: (l) => out.push(l), err: (l) => err.push(l), billing: { environment: { async status() { throw new Error("mode commands must not need the billing environment"); } }, ...(admin ? { modeAdmin: admin } : {}) },
+      });
+      return { code, out: out.join("\n"), err: err.join("\n") };
+    }
+
+    it("show is read-only and works before the database is live; set-live needs OWNER", async () => {
+      const shown = await mode(["show"], jwt({ oid: FIN_OID }));
+      expect(shown.code).toBe(0);
+      expect(shown.out).toContain('"code": "NOT_PRODUCTION"'); // the real P2B rules: this is not a production deployment
+      expect(await mode(["show", "--execute"], jwt())).toMatchObject({ code: 2 });
+      expect(await mode(["set-live", "--reason", "launch day"], jwt({ oid: FIN_OID }), fakeAdmin)).toMatchObject({ code: 2, err: expect.stringContaining("OWNER") });
+      const blocked = await mode(["set-live", "--reason", "launch day"], jwt());
+      expect(blocked).toMatchObject({ code: 4, out: expect.stringContaining("BLOCKED: NOT_PRODUCTION") });
+    });
+
+    it("set-live: dry run names the live account; a wrong confirmation changes nothing; the right one runs once with the authenticated operator", async () => {
+      calls.length = 0;
+      const dry = await mode(["set-live", "--reason", "launch day"], jwt(), fakeAdmin);
+      expect(dry.code).toBe(0);
+      expect(confirmIn(dry.out)).toBe("live@acct_fake_live_1");
+      expect(await mode(["set-live", "--reason", "launch day", "--execute", "--confirm", "live@acct_other"], jwt(), fakeAdmin)).toMatchObject({ code: 3 });
+      expect(calls).toEqual([]);
+      const before = await db.auditLog.count({ where: { action: "billing.mode_set_live_operator" } });
+      expect(await mode(["set-live", "--reason", "launch day", "--execute", "--confirm", "live@acct_fake_live_1"], jwt(), fakeAdmin)).toMatchObject({ code: 0 });
+      expect(calls).toEqual([{ operator: `op:owner:${OWNER_OID}`, reason: "launch day" }]);
+      const row = await db.auditLog.findFirstOrThrow({ where: { action: "billing.mode_set_live_operator" }, orderBy: { createdAt: "desc" } });
+      expect(await db.auditLog.count({ where: { action: "billing.mode_set_live_operator" } })).toBe(before + 1);
+      expect(row.meta).toMatchObject({ operator: "owner", operatorOid: OWNER_OID, evidence: "entra-token", tokenId: "uti-vitest-1", result: "LIVE" });
+      // An unverified live account blocks before any confirmation is offered.
+      const unverified = await mode(["set-live", "--reason", "launch day"], jwt(), { ...fakeAdmin, verifyAccount: async () => false });
+      expect(unverified).toMatchObject({ code: 4, out: expect.stringContaining("ACCOUNT_UNVERIFIED") });
+    });
   });
 
   it("a billing environment that is not verified refuses every billing command", async () => {
