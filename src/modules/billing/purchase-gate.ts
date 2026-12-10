@@ -26,17 +26,48 @@ const PREMIUM_GATES: readonly PaymentGate[] = ["checkout", "premiumPurchases"];
 const SUBSCRIPTION_GATES: readonly PaymentGate[] = ["checkout", "subscriptions"];
 
 /**
- * Premium pass Checkout is open only when EITHER the local sandbox path holds (BOTH code gates on AND the D-1 runtime guard) OR the
- * owner-approved staging sandbox path holds (C-1: every condition in staging-sandbox.ts, including a verified authoritative account).
- * The two paths are mutually exclusive: the local one needs MAWICA_DEPLOY_ENV unset or "local", the staging one needs "staging".
+ * P2C (owner decision O-5, 10 December 2026): the server-only emergency purchase KILL SWITCH. New purchases (premium pass Checkout,
+ * Plus subscription Checkout, and an upgrade that charges immediately) are possible only while this variable is EXACTLY "open".
+ * Unset, empty, "closed" or anything malformed means closed (fail closed). It is read only from the server's environment, never from a
+ * request. Closing it does NOT close anything an existing customer or the operator needs: subscription status, cancellation (move to
+ * Free), keep membership, an annual → monthly change at renewal, withdrawing a change, the Customer Portal (payment method, invoices),
+ * the status of an order already paid or in flight, webhooks, reconciliation, refunds and account deletion. Activation and recovery
+ * procedure: docs/launch/commercial/P2C-PURCHASE-KILL-SWITCH.md.
  */
-export function premiumCheckoutOpen(source: EnvLike = process.env): boolean {
+export const NEW_PURCHASES_SWITCH = "MAWICA_NEW_PURCHASES";
+export function newPurchasesOpen(source: EnvLike = process.env): boolean {
+  return source[NEW_PURCHASES_SWITCH] === "open";
+}
+
+/**
+ * The premium pass billing path is configured for this environment: EITHER the local sandbox path (BOTH code gates on AND the D-1
+ * runtime guard) OR the owner-approved staging sandbox path (C-1: every condition in staging-sandbox.ts, including a verified
+ * authoritative account). The two paths are mutually exclusive: the local one needs MAWICA_DEPLOY_ENV unset or "local", the staging one
+ * needs "staging". It does NOT consider the kill switch: it decides whether the order status API and the purchase return pages exist,
+ * so a payment already in flight can still be followed to completion while new purchases are closed.
+ */
+export function premiumBillingAvailable(source: EnvLike = process.env): boolean {
   return (PAYMENT_GATES.checkout && PAYMENT_GATES.premiumPurchases && purchaseRuntimeAllowed(source)) || stagingPurchaseOpen(PREMIUM_GATES, source);
 }
 
-/** E2C: Plus subscription Checkout: the local path (checkout AND subscriptions code gates AND the runtime guard) or the staging path. */
-export function subscriptionCheckoutOpen(source: EnvLike = process.env): boolean {
+/**
+ * The subscription billing path is configured for this environment (the local path: checkout AND subscriptions code gates AND the
+ * runtime guard; or the staging path). It ignores the kill switch: this is the SUBSCRIPTION MANAGEMENT gate (membership page, status,
+ * move to Free, keep, change at renewal, withdraw a change, Customer Portal), so existing subscribers keep those whatever happens to
+ * new sales (owner decisions O-3, O-5).
+ */
+export function subscriptionManagementOpen(source: EnvLike = process.env): boolean {
   return (PAYMENT_GATES.checkout && PAYMENT_GATES.subscriptions && purchaseRuntimeAllowed(source)) || stagingPurchaseOpen(SUBSCRIPTION_GATES, source);
+}
+
+/** A NEW premium pass purchase: the premium billing path is configured AND the kill switch is open. */
+export function premiumCheckoutOpen(source: EnvLike = process.env): boolean {
+  return newPurchasesOpen(source) && premiumBillingAvailable(source);
+}
+
+/** A NEW Plus subscription, or an upgrade that charges now: the subscription path is configured AND the kill switch is open. */
+export function subscriptionCheckoutOpen(source: EnvLike = process.env): boolean {
+  return newPurchasesOpen(source) && subscriptionManagementOpen(source);
 }
 
 /**
@@ -54,6 +85,7 @@ export { prepareStagingSandbox, stagingUserAllowed };
  */
 export function stagingSandboxModeFor(user: { email: string; emailVerified: boolean } | null, source: EnvLike = process.env): boolean {
   if (source.MAWICA_DEPLOY_ENV !== "staging" || PAYMENT_GATES.livePayments) return false;
+  // Follows the configured staging path, not the kill switch: test users managing a sandbox subscription must still see the banner.
   const open = stagingPurchaseOpen(PREMIUM_GATES, source) || stagingPurchaseOpen(SUBSCRIPTION_GATES, source);
   return open && stagingUserAllowed(user, source);
 }

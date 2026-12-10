@@ -9,7 +9,7 @@ import { json } from "@/modules/scheduling/http";
 import { BillingCustomerError } from "@/modules/billing/customers";
 import { CheckoutError } from "@/modules/billing/checkout/premium-pass";
 import { SubscriptionCheckoutError } from "@/modules/billing/checkout/subscription";
-import { premiumCheckoutOpen } from "@/modules/billing/purchase-gate";
+import { newPurchasesOpen, premiumBillingAvailable } from "@/modules/billing/purchase-gate";
 import { prepareStagingSandbox, stagingUserAllowed } from "@/modules/billing/staging-sandbox";
 import { StripeUnavailableError } from "@/modules/billing/stripe-gateway";
 import { SubscriptionManageError } from "@/modules/billing/subscriptions/manage";
@@ -22,22 +22,31 @@ export function notFound(): Response {
   return json({ error: "Not found" }, 404);
 }
 
+/** P2C: the kill switch is closed. New purchases only; everything an existing customer needs keeps working. */
+export function purchasesPaused(): Response {
+  return json({ error: "New purchases are paused for a short while. Your membership, passes and cards are not affected. Please try again later.", code: "PURCHASES_PAUSED" }, 503, { "Retry-After": "900" });
+}
+
 /**
  * Shared guard for the E2B billing routes. Order: purchase gate (closed → 404, nothing else is evaluated) → Origin (mutations) →
  * session (the user only ever comes from the session) → staging test-user allowlist (C-2; not on it → the same 404 as a closed gate)
  * → per-user rate limit. In staging the authoritative-account verification runs (cached) before the gate. No header other than
  * Origin (an extra refusal, never a permission) is read: Host, X-Forwarded-* and similar can neither open the gate nor pass the allowlist.
+ * P2C: `gate` is the environment's billing path (premiumBillingAvailable by default; subscription routes pass
+ * subscriptionManagementOpen). A route that starts a NEW purchase also passes `newPurchase: true`: while the kill switch is closed it
+ * then answers 503 PURCHASES_PAUSED, after the session and rate-limit checks, so management routes keep working for existing customers.
  */
-export async function authorizeBilling(request: Request, opts: { mutating: boolean; bucket: string; limit: number; gate?: () => boolean }): Promise<{ user: SessionUser } | { response: Response }> {
+export async function authorizeBilling(request: Request, opts: { mutating: boolean; bucket: string; limit: number; gate?: () => boolean; newPurchase?: boolean }): Promise<{ user: SessionUser } | { response: Response }> {
   await connection(); // request time only: a build-time prerender of a GET route with the gate closed was cached as a 404 (3 Dec 2026)
   await prepareStagingSandbox();
-  if (!(opts.gate ?? premiumCheckoutOpen)()) return { response: notFound() }; // E2C routes pass subscriptionCheckoutOpen
+  if (!(opts.gate ?? premiumBillingAvailable)()) return { response: notFound() }; // subscription routes pass subscriptionManagementOpen
   if (opts.mutating && !isAllowedOrigin(request.headers, allowedOrigins)) return { response: json({ error: "Forbidden" }, 403) };
   const user = await getRequestUser(request).catch(() => null);
   if (!user) return { response: json({ error: "Sign in required", code: "SIGN_IN_REQUIRED" }, 401) };
   if (!stagingUserAllowed(user)) return { response: notFound() };
   const rl = await hit(hashFor(`billing-${opts.bucket}`, user.id), opts.limit, 3600);
   if (!rl.allowed) return { response: json({ error: "Too many requests. Please try again shortly.", code: "RATE_LIMITED" }, 429, { "Retry-After": String(rl.retryAfterSeconds) }) };
+  if (opts.newPurchase && !newPurchasesOpen()) return { response: purchasesPaused() };
   return { user };
 }
 
@@ -66,6 +75,7 @@ const MESSAGES: Partial<Record<string, string>> = {
   NOT_CANCELLING: "Your membership is not set to end.",
   PORTAL_UNAVAILABLE: "Billing management is not available yet.",
   NO_BILLING_ACCOUNT: "There is no billing account to manage yet.",
+  PURCHASES_PAUSED: "Upgrades are paused for a short while. Your current membership is not affected. Please try again later.",
 };
 
 /** Maps billing errors to short, safe responses. Unknown errors become a generic 500 and are never echoed. */

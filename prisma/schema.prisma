@@ -712,6 +712,9 @@ model BillingSubscription {
   livemode             Boolean
   createdAt            DateTime                @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime                @updatedAt @db.Timestamptz(3)
+  /// P2C (D1): when the reconciliation sweep last re-checked this subscription at Stripe (success or failure). Round-robin cursor
+  /// only: never used for entitlements. NULL = never swept (checked first).
+  lastSweptAt          DateTime?               @db.Timestamptz(3)
   payments             BillingPayment[]
   lifecycleEvents      SubscriptionLifecycleEvent[]
   changes              SubscriptionChange[]
@@ -719,6 +722,7 @@ model BillingSubscription {
   refundRequests       RefundRequest[]
   @@index([accountId, entitlementState])
   @@index([customerId])
+  @@index([lastSweptAt])
 }
 
 /// One-time purchases (AUD $2.99 premium pass, Event package). Grants will be keyed "purchase:<order id>:<n>" (Phase 3).
