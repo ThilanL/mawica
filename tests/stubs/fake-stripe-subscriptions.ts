@@ -8,7 +8,8 @@ import type { StripeGateway } from "@/modules/billing/stripe-gateway";
  */
 
 /** For fakes of the E2B flows, which never manage subscriptions, refunds or disputes: any such call is a test failure. */
-export const noSubscriptionWrites: Pick<StripeGateway, "updateSubscription" | "cancelSubscription" | "retrieveSubscriptionSchedule" | "createSubscriptionSchedule" | "updateSubscriptionSchedule" | "releaseSubscriptionSchedule" | "createPortalSession" | "createRefund" | "retrieveRefund" | "retrieveCharge" | "retrieveDispute"> = {
+export const noSubscriptionWrites: Pick<StripeGateway, "listPaidSubscriptionInvoices" | "updateSubscription" | "cancelSubscription" | "retrieveSubscriptionSchedule" | "createSubscriptionSchedule" | "updateSubscriptionSchedule" | "releaseSubscriptionSchedule" | "createPortalSession" | "createRefund" | "retrieveRefund" | "retrieveCharge" | "retrieveDispute"> = {
+  async listPaidSubscriptionInvoices() { throw new Error("invoice lists are not used here (D4)"); },
   async createRefund() { throw new Error("refunds are not used here (E2E)"); },
   async retrieveRefund() { throw new Error("refunds are not used here (E2E)"); },
   async retrieveCharge() { throw new Error("charges are not used here (E2E)"); },
@@ -47,11 +48,11 @@ export function fakeStripe() {
   const invoices = new Map<string, Inv>();
   const customers = new Map<string, Stripe.Customer>();
   const schedules = new Map<string, Sched>();
-  const calls = { create: 0, expire: 0, retrieveSub: 0, retrieveInv: 0 };
+  const calls = { create: 0, expire: 0, retrieveSub: 0, retrieveInv: 0, listInv: 0 };
   const writes: Write[] = [];
   const byKey = new Map<string, unknown>(); // Stripe idempotency: the same key returns the first result without a second effect
   /** E2D knobs: the next proration payment outcome; a write that fails (or applies and then times out) once. */
-  const knobs: { updatePayment: "paid" | "failed"; failNext: null | "before" | "after"; portalUrl: string | null; refundStatus: string } = { updatePayment: "paid", failNext: null, portalUrl: null, refundStatus: "succeeded" };
+  const knobs: { updatePayment: "paid" | "failed"; failNext: null | "before" | "after"; portalUrl: string | null; refundStatus: string; invoicePageSize: number } = { updatePayment: "paid", failNext: null, portalUrl: null, refundStatus: "succeeded", invoicePageSize: 100 };
   /** E2E: charges (one per paid invoice: ch_fake_<invoice>), refunds and disputes. */
   const refunds = new Map<string, { charge: string; amount: number; status: string; metadata: Record<string, string>; created: number; failureReason: string | null }>();
   const disputes = new Map<string, { charge: string; amount: number; status: string; reason: string; created: number }>();
@@ -153,6 +154,15 @@ export function fakeStripe() {
     },
     async retrieveSubscription(id) { calls.retrieveSub++; return buildSub(id); },
     async retrieveInvoice(id) { calls.retrieveInv++; return buildInv(id); },
+    async listPaidSubscriptionInvoices(subId, { createdGte, startingAfter }) {
+      // Stripe: newest first, `created` = the invoice's start here; pages of `pageSize` (knob) so pagination is exercised.
+      calls.listInv++;
+      const all = [...invoices.entries()].filter(([, i]) => i.sub === subId && i.status === "paid" && i.start >= createdGte)
+        .sort((a, b) => b[1].start - a[1].start || (a[0] < b[0] ? 1 : -1)).map(([id]) => id);
+      const from = startingAfter ? all.indexOf(startingAfter) + 1 : 0;
+      const page = all.slice(from, from + knobs.invoicePageSize);
+      return { data: page.map((id) => ({ id, object: "invoice", status: "paid", livemode: false }) as unknown as Stripe.Invoice), hasMore: from + knobs.invoicePageSize < all.length };
+    },
     async updateSubscription(id, params, k) {
       return once(k, { op: "update", id, params, key: k }, () => {
         const s = subs.get(id)!;

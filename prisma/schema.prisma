@@ -847,6 +847,15 @@ model StripeEvent {
   @@index([objectId, stripeCreatedAt])
 }
 
+/// P2C (D5): snapshot generation per Stripe object. Stripe objects are re-fetched before the transaction that applies them; the
+/// apply claims the generation read before the fetch (compare-and-set), so an older snapshot is never applied after a newer one.
+/// CHECK stripe_object_sync_generation_positive (generation >= 0) is in the migration SQL.
+model StripeObjectSync {
+  objectId   String   @id @db.VarChar(255)
+  generation Int      @default(0)
+  updatedAt  DateTime @default(now()) @db.Timestamptz(3)
+}
+
 // ============================ Premium passes (Stripe Phase 3A) ============================
 // A purchased premium pass IS a CreditGrant (unit PREMIUM_PASS, amount 1, source PURCHASE, grantKey "purchase:<order id>:<n>") in
 // the existing append-only ledger: its balance lives in CreditGrant.remaining and every change is a LedgerEntry. PremiumPass adds

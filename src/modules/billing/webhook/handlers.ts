@@ -5,7 +5,8 @@ import type { StripeEvent } from "@/lib/stripe";
 import { resolveOwnership } from "@/modules/billing/ownership";
 import { applyCheckoutSession, hasCheckoutOrder } from "@/modules/billing/checkout/fulfil";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
-import { applySubscriptionCheckoutSession, hasSubscriptionCheckout, subscriptionOfInvoice, syncSubscription } from "@/modules/billing/subscriptions/adapter";
+import { applySubscriptionCheckoutSession, applySubscriptionSnapshot, fetchSubscriptionSnapshot, hasSubscriptionCheckout, subscriptionOfCompletedSession, subscriptionOfInvoice } from "@/modules/billing/subscriptions/adapter";
+import { claimSnapshot, snapshotToken } from "@/modules/billing/stripe-object-sync";
 import { applyStripeDisputeTx, applyStripeRefundTx, isOurCharge } from "@/modules/billing/finance";
 
 type Tx = Prisma.TransactionClient;
@@ -34,7 +35,7 @@ export type PreparedEvent = { run: EventHandler };
 export type EventPreparer = (event: StripeEvent) => Promise<PreparedEvent>;
 
 const settled = (status: HandlerResult["status"], outcome: string): PreparedEvent => ({ run: async () => ({ status, outcome }) });
-/** A handler that still does all of its work inside the transaction (no Stripe call, or not yet moved out). */
+/** A handler that does all of its work inside the transaction (it makes no Stripe call). */
 const inTransaction = (h: EventHandler): EventPreparer => async () => ({ run: h });
 
 /**
@@ -52,7 +53,8 @@ const inTransaction = (h: EventHandler): EventPreparer => async () => ({ run: h 
  *  4. Effects happen inside the provided transaction only. No network call may commit anything outside it; re-fetches are reads.
  *     P2C (D5): the re-fetch happens in the PREPARE step, before the transaction opens (see PreparedEvent); `run` never calls Stripe.
  *     A snapshot applied after a newer one must still converge: Checkout orders and refunds only move forward (compare-and-set),
- *     so an older snapshot applied late changes nothing.
+ *     so an older snapshot applied late changes nothing. Subscriptions (with their invoices) and disputes can move both ways, so
+ *     their snapshots carry a generation token (stripe-object-sync.ts): an overtaken snapshot is refused and the event re-prepared.
  *  5. Ownership comes from Stripe's object graph (resolveOwnership); metadata is a cross-check only.
  *  6. A handler that cannot complete must THROW (the whole transaction, including the claim, rolls back and Stripe retries).
  *     Returning IGNORED is only for events that are intentionally not acted on.
@@ -108,10 +110,12 @@ const checkoutSession: EventPreparer = async (event) => {
   if (obj.object !== "checkout.session" || typeof obj.id !== "string") return settled("IGNORED", "NOT_A_CHECKOUT_SESSION");
   const sessionId = obj.id;
   if (await hasSubscriptionCheckout(db, sessionId)) { // E2C: a subscription-mode session of ours
+    const session = await stripeGateway().retrieveCheckoutSession(sessionId);
+    const subRef = session.livemode ? null : subscriptionOfCompletedSession(session);
+    const snap = subRef ? await fetchSubscriptionSnapshot(subRef) : null;
     return {
       run: async (tx) => {
-        const session = await stripeGateway().retrieveCheckoutSession(sessionId);
-        const r = await applySubscriptionCheckoutSession(tx, session, { eventAt: new Date(event.created * 1000), now: new Date() });
+        const r = await applySubscriptionCheckoutSession(tx, session, snap, { eventAt: new Date(event.created * 1000), now: new Date() });
         return { status: r.status, outcome: r.outcome };
       },
     };
@@ -129,9 +133,9 @@ const checkoutSession: EventPreparer = async (event) => {
 };
 
 /** E2C: cheap pre-check (no Stripe call) that a subscription could be ours: a local record, or an attempt naming it. */
-async function mightBeOurs(tx: Tx, subRef: string, claimedAttempt: unknown): Promise<boolean> {
+async function mightBeOurs(reader: Pick<Tx, "$queryRaw">, subRef: string, claimedAttempt: unknown): Promise<boolean> {
   const attempt = typeof claimedAttempt === "string" && /^[0-9a-f-]{36}$/.test(claimedAttempt) ? claimedAttempt : null;
-  const [r] = await tx.$queryRaw<{ n: number }[]>`
+  const [r] = await reader.$queryRaw<{ n: number }[]>`
     SELECT (SELECT count(*) FROM "BillingSubscription" WHERE "stripeSubscriptionId" = ${subRef})
          + (SELECT count(*) FROM "SubscriptionCheckout" WHERE "stripeSubscriptionId" = ${subRef} OR (${attempt}::uuid IS NOT NULL AND id = ${attempt}::uuid))::int AS n`;
   return Number(r.n) > 0;
@@ -139,31 +143,43 @@ async function mightBeOurs(tx: Tx, subRef: string, claimedAttempt: unknown): Pro
 
 /**
  * E2C: customer.subscription.created / updated / deleted. The payload only says WHICH subscription; its current state is re-fetched
- * and applied by the adapter (subscriptions/adapter.ts). Subscriptions that are not Mawica's are ignored without a Stripe call.
+ * (before the transaction, D5) and applied by the adapter (subscriptions/adapter.ts). Subscriptions that are not Mawica's are ignored
+ * without a Stripe call.
  */
-const subscriptionEvent: EventHandler = async (tx, event, ctx) => {
+const subscriptionEvent: EventPreparer = async (event) => {
   const obj = event.data.object as unknown as { id?: unknown; object?: unknown; metadata?: Record<string, unknown> };
-  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
-  if (obj.object !== "subscription" || typeof obj.id !== "string" || !obj.id.startsWith("sub_")) return deferred(tx, event, ctx);
-  if (!(await mightBeOurs(tx, obj.id, obj.metadata?.mawica_subscription_checkout_id))) return deferred(tx, event, ctx); // not ours: unchanged Phase 2 behaviour
-  const r = await syncSubscription(tx, obj.id, { eventAt: new Date(event.created * 1000), now: new Date() });
-  return { status: r.status, outcome: r.outcome };
+  if (event.livemode) return settled("IGNORED", "LIVE_MODE");
+  if (obj.object !== "subscription" || typeof obj.id !== "string" || !obj.id.startsWith("sub_")) return { run: deferred };
+  if (!(await mightBeOurs(db, obj.id, obj.metadata?.mawica_subscription_checkout_id))) return { run: deferred }; // not ours: unchanged Phase 2 behaviour
+  const snap = await fetchSubscriptionSnapshot(obj.id);
+  return {
+    run: async (tx) => {
+      const r = await applySubscriptionSnapshot(tx, snap, { eventAt: new Date(event.created * 1000), now: new Date() });
+      return { status: r.status, outcome: r.outcome };
+    },
+  };
 };
 
-/** E2C: invoice.paid / invoice.payment_failed. The invoice is re-fetched; its subscription is then synced with it. */
-const invoiceEvent: EventHandler = async (tx, event, ctx) => {
+/** E2C: invoice.paid / invoice.payment_failed. The invoice is re-fetched; its subscription is then synced with it (both before the transaction). */
+const invoiceEvent: EventPreparer = async (event) => {
   const obj = event.data.object as unknown as { id?: unknown; object?: unknown; parent?: { subscription_details?: { subscription?: unknown; metadata?: Record<string, unknown> } | null } | null };
-  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
-  if (obj.object !== "invoice" || typeof obj.id !== "string" || !obj.id.startsWith("in_")) return deferred(tx, event, ctx);
+  if (event.livemode) return settled("IGNORED", "LIVE_MODE");
+  if (obj.object !== "invoice" || typeof obj.id !== "string" || !obj.id.startsWith("in_")) return { run: deferred };
   const claimedSub = obj.parent?.subscription_details?.subscription;
-  if (typeof claimedSub !== "string" || !(await mightBeOurs(tx, claimedSub, obj.parent?.subscription_details?.metadata?.mawica_subscription_checkout_id))) {
-    return deferred(tx, event, ctx); // not a Mawica subscription invoice: unchanged Phase 2 behaviour (ownership check, no effects)
+  if (typeof claimedSub !== "string" || !(await mightBeOurs(db, claimedSub, obj.parent?.subscription_details?.metadata?.mawica_subscription_checkout_id))) {
+    return { run: deferred }; // not a Mawica subscription invoice: unchanged Phase 2 behaviour (ownership check, no effects)
   }
+  const token = await snapshotToken(claimedSub); // before the invoice is read: it is part of the subscription's snapshot
   const invoice = await stripeGateway().retrieveInvoice(obj.id);
   const subRef = subscriptionOfInvoice(invoice);
-  if (!subRef || subRef !== claimedSub) return { status: "IGNORED", outcome: "INVOICE_MISMATCH" };
-  const r = await syncSubscription(tx, subRef, { eventAt: new Date(event.created * 1000), now: new Date(), invoice });
-  return { status: r.status, outcome: r.outcome };
+  if (!subRef || subRef !== claimedSub) return settled("IGNORED", "INVOICE_MISMATCH");
+  const snap = await fetchSubscriptionSnapshot(subRef, { invoice, token });
+  return {
+    run: async (tx) => {
+      const r = await applySubscriptionSnapshot(tx, snap, { eventAt: new Date(event.created * 1000), now: new Date() });
+      return { status: r.status, outcome: r.outcome };
+    },
+  };
 };
 
 /**
@@ -197,12 +213,20 @@ const refundEvent: EventPreparer = async (event) => {
   return { run: deferred };
 };
 
-/** E2E: charge.dispute.*: the dispute is re-fetched and mirrored as a finance matter (finance.ts). Nothing is automatic. */
-const disputeEvent: EventHandler = async (tx, event, ctx) => {
+/** E2E: charge.dispute.*: the dispute is re-fetched (before the transaction, with a generation token) and mirrored as a finance matter. */
+const disputeEvent: EventPreparer = async (event) => {
   const obj = event.data.object as unknown as { id?: unknown; object?: unknown; charge?: unknown };
-  if (event.livemode) return { status: "IGNORED", outcome: "LIVE_MODE" };
-  if (obj.object !== "dispute" || typeof obj.id !== "string" || !(await isOurCharge(tx, obj.charge))) return deferred(tx, event, ctx);
-  return applyStripeDisputeTx(tx, await stripeGateway().retrieveDispute(obj.id), new Date());
+  if (event.livemode) return settled("IGNORED", "LIVE_MODE");
+  if (obj.object !== "dispute" || typeof obj.id !== "string" || !(await isOurCharge(db, obj.charge))) return { run: deferred };
+  const disputeId = obj.id;
+  const token = await snapshotToken(disputeId);
+  const dispute = await stripeGateway().retrieveDispute(disputeId);
+  return {
+    run: async (tx) => {
+      await claimSnapshot(tx, disputeId, token); // the mirror is overwritten with the snapshot: never with an overtaken one
+      return applyStripeDisputeTx(tx, dispute, new Date());
+    },
+  };
 };
 
 export const REFUND_EVENT_TYPES = ["charge.refunded", "refund.created", "refund.updated"] as const satisfies readonly SupportedEventType[];
@@ -220,10 +244,10 @@ export const CHECKOUT_EVENT_TYPES = [
 
 const realHandler = (t: string): EventPreparer =>
   (CHECKOUT_EVENT_TYPES as readonly string[]).includes(t) ? checkoutSession
-    : (SUBSCRIPTION_EVENT_TYPES as readonly string[]).includes(t) ? inTransaction(subscriptionEvent)
-      : (INVOICE_EVENT_TYPES as readonly string[]).includes(t) ? inTransaction(invoiceEvent)
+    : (SUBSCRIPTION_EVENT_TYPES as readonly string[]).includes(t) ? subscriptionEvent
+      : (INVOICE_EVENT_TYPES as readonly string[]).includes(t) ? invoiceEvent
         : (REFUND_EVENT_TYPES as readonly string[]).includes(t) ? refundEvent
-          : (DISPUTE_EVENT_TYPES as readonly string[]).includes(t) ? inTransaction(disputeEvent) : inTransaction(deferred);
+          : (DISPUTE_EVENT_TYPES as readonly string[]).includes(t) ? disputeEvent : inTransaction(deferred);
 const registry = new Map<string, EventPreparer>(SUPPORTED_EVENT_TYPES.map((t) => [t, realHandler(t)]));
 
 /** The preparer for a supported event type, or null. Run it OUTSIDE any transaction (it may call Stripe). */
