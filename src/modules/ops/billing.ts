@@ -159,7 +159,8 @@ export function decisionConfirm(d: Decision, r: { id: string; amountMinor: numbe
 export async function previewDecision(d: Decision, refundId: string): Promise<{ refund: RefundDetail; allowed: boolean; why: string | null; confirm: string }> {
   const r = await mustDetail(refundId);
   const from: Record<Decision, string[]> = { approve: ["REQUESTED", "UNDER_REVIEW"], reject: ["REQUESTED", "UNDER_REVIEW"], cancel: ["REQUESTED", "UNDER_REVIEW", "APPROVED"], submit: ["APPROVED"] };
-  const allowed = from[d].includes(r.status);
+  // submit also resumes an interrupted submission (AWAITING_PROVIDER without a provider ref; same idempotency key, no second refund).
+  const allowed = from[d].includes(r.status) || (d === "submit" && r.status === "AWAITING_PROVIDER" && !r.providerRefundRef);
   let why: string | null = allowed ? null : `the refund is ${r.status}`;
   if (allowed && d === "submit" && !r.chargeRef) why = "no recorded payment to refund";
   return { refund: r, allowed: allowed && !why, why, confirm: decisionConfirm(d, r) };
@@ -178,8 +179,8 @@ export async function executeDecision(input: {
   else if (input.decision === "cancel") v = await cancelRefund({ refundId: input.refundId, actor, now: input.now, reason: input.reason });
   else {
     // Money leaves here: one Stripe refund on the recorded charge, idempotency key mawica-refund-<id>. Completion is fact-driven
-    // (the refund webhook, or the reconcile job's refund sweep), never assumed. The ops process (pool 2) holds one connection while
-    // Stripe answers (≤ 15 s, D5); the budget counts it (P2D design §1).
+    // (the refund webhook, or the reconcile job's refund sweep), never assumed. submitRefund records the intent first and calls
+    // Stripe with no transaction open (P2D D5 resolved), so no pooled connection waits on Stripe.
     v = await submitRefund({ refundId: input.refundId, now: input.now, adapter: stripeRefundAdapter });
   }
   await audit(db, `billing.refund.${input.decision === "approve" ? "approved" : input.decision === "reject" ? "rejected" : input.decision === "cancel" ? "cancelled" : "submitted"}`, input.op, {

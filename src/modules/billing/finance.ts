@@ -74,7 +74,7 @@ export async function applyStripeRefundTx(tx: Tx, refund: Stripe.Refund, eventAt
   if (!exp) return ignored("NOT_MAWICA_REFUND", "E2E_REFUND");
   if (!exp.chargeRef || exp.chargeRef !== chargeRef || refund.currency !== "aud" || refund.amount !== exp.amountMinor) return ignored("REFUND_MISMATCH", "E2E_REFUND");
   if (exp.providerRefundRef && exp.providerRefundRef !== refund.id) return ignored("REFUND_MISMATCH", "E2E_REFUND");
-  if (exp.status === "APPROVED") await adoptProviderRefundTx(tx, claimed, refund.id, now);
+  if (exp.status === "APPROVED" || (exp.status === "AWAITING_PROVIDER" && !exp.providerRefundRef)) await adoptProviderRefundTx(tx, claimed, refund.id, now);
   const outcome = refundOutcomeOf(refund.status);
   try {
     const r = await applyRefundOutcomeTx(tx, {
