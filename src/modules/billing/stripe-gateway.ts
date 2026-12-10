@@ -52,7 +52,7 @@ export class StripeUnavailableError extends Error {
   constructor() { super("Stripe is not configured with a restricted sandbox key"); }
 }
 
-/** Per-request limit. Webhook re-fetches run inside a 15 s transaction, so reads must finish well within it. */
+/** Per-request limit. Webhook re-fetches run before the claim transaction opens; a short limit keeps a slow Stripe read from stalling delivery. */
 export const STRIPE_READ_TIMEOUT_MS = 8_000;
 export const STRIPE_WRITE_TIMEOUT_MS = 15_000;
 
