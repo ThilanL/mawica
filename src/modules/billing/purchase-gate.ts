@@ -86,7 +86,7 @@ export { prepareStagingSandbox, stagingUserAllowed };
 export function stagingSandboxModeFor(user: { email: string; emailVerified: boolean } | null, source: EnvLike = process.env): boolean {
   if (source.MAWICA_DEPLOY_ENV !== "staging" || PAYMENT_GATES.livePayments) return false;
   // Follows the configured staging path, not the kill switch: test users managing a sandbox subscription must still see the banner.
-  const open =stagingPurchaseOpen(PREMIUM_GATES, source) || stagingPurchaseOpen(SUBSCRIPTION_GATES, source);
+  const open = stagingPurchaseOpen(PREMIUM_GATES, source) || stagingPurchaseOpen(SUBSCRIPTION_GATES, source);
   return open && stagingUserAllowed(user, source);
 }
 
