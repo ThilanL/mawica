@@ -1,7 +1,7 @@
 import "server-only";
 import { db } from "@/lib/db";
 import type { StripeEvent } from "@/lib/stripe";
-import { handlerFor, type HandlerContext } from "./handlers";
+import { preparerFor, type HandlerContext, type PreparedEvent } from "./handlers";
 import { logWebhook } from "./log";
 
 export type ProcessResult =
@@ -27,6 +27,12 @@ type DataObject = { id?: unknown; object?: unknown };
  *     transaction commits, so a failure or an interruption (crash, lost connection, timeout) can never leave an event marked done:
  *     the claim rolls back with the effects, the row stays absent or FAILED, the caller answers 5xx, and Stripe's retry reclaims it.
  *  Nothing here stores the payload.
+ *
+ * P2C (D5): no Stripe call runs while the transaction (and so a pooled connection, advisory lock and row locks) is held.
+ *  0. An event already PROCESSED or IGNORED is answered as a duplicate from a plain read, without calling Stripe.
+ *  1a. PREPARE (no transaction): the handler's pre-checks and its authoritative Stripe re-fetch (handlers.ts, PreparedEvent).
+ *  1b-4. as above, with the prepared snapshot applied by `run`. A failed re-fetch never opens the transaction: the event is recorded
+ *     as FAILED and Stripe retries it, exactly as before.
  */
 export async function processStripeEvent(event: StripeEvent): Promise<ProcessResult> {
   const started = Date.now();
@@ -37,6 +43,14 @@ export async function processStripeEvent(event: StripeEvent): Promise<ProcessRes
   const apiVersion = typeof event.api_version === "string" ? event.api_version.slice(0, 40) : null;
 
   try {
+    const [seen] = await db.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "StripeEvent" WHERE id = ${event.id}`;
+    if (seen && (seen.status === "PROCESSED" || seen.status === "IGNORED")) {
+      logWebhook("info", "duplicate event", { eventId: event.id, type: event.type, livemode: event.livemode, status: seen.status, outcome: "DUPLICATE", attempts: null, durationMs: Date.now() - started });
+      return { kind: "duplicate", status: seen.status };
+    }
+    const preparer = preparerFor(event.type);
+    const prepared: PreparedEvent = preparer ? await preparer(event) : { run: async () => ({ status: "IGNORED", outcome: "UNSUPPORTED_TYPE" }) };
+
     const result = await db.$transaction(
       async (tx) => {
         const claimed = await tx.$queryRaw<{ attempts: number }[]>`
@@ -62,8 +76,7 @@ export async function processStripeEvent(event: StripeEvent): Promise<ProcessRes
           ctx.sameSecondEventProcessed = order.same;
         }
 
-        const handler = handlerFor(event.type);
-        const outcome = handler ? await handler(tx, event, ctx) : { status: "IGNORED" as const, outcome: "UNSUPPORTED_TYPE" };
+        const outcome = await prepared.run(tx, event, ctx);
         await tx.$executeRaw`
           UPDATE "StripeEvent" SET status = ${outcome.status}::"StripeEventStatus", outcome = ${outcome.outcome.slice(0, 40)}, "processedAt" = now()
            WHERE id = ${event.id} AND status = 'PROCESSING'`;

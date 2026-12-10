@@ -14,6 +14,7 @@ import { __setStripeGatewayForTests, type StripeGateway } from "@/modules/billin
 import { __setHandlerForTests, type EventHandler } from "@/modules/billing/webhook/handlers";
 import { ensureWallet } from "@/modules/wallet/wallet";
 import { noSubscriptionWrites } from "./stubs/fake-stripe-subscriptions";
+import { callsInsideTransactions, transactionGuardedGateway, type GatewayCall } from "./stubs/tx-detector";
 
 // E2B phase B3: verified fulfilment through the real signed webhook route, the sweep, and the reconciliation checks. Stripe is a fake
 // gateway (no network); orders are created through the B2 service via its gate seam. The committed gates stay closed throughout, which
@@ -481,8 +482,86 @@ describe("B3 source invariants", () => {
   });
   it("fulfilment never trusts the event payload: it applies only a re-fetched session", () => {
     const h = readFileSync("src/modules/billing/webhook/handlers.ts", "utf8");
-    expect(h).toMatch(/retrieveCheckoutSession\(obj\.id\)[\s\S]*applyCheckoutSession\(tx, session/);
+    expect(h).toMatch(/retrieveCheckoutSession\(sessionId\)[\s\S]*applyCheckoutSession\(tx, session/);
     expect(readFileSync("src/modules/billing/checkout/sweep.ts", "utf8")).toMatch(/lockStripeObject\(tx, sessionId\)/);
     expect(typeof lockStripeObject).toBe("function");
+  });
+});
+
+describe("P2C (D5): Premium Pass Stripe calls never run inside a database transaction", () => {
+  it("the detector sees a transaction held open across a gateway call (positive control)", async () => {
+    install();
+    const calls: GatewayCall[] = [];
+    const gw = transactionGuardedGateway(fake.gateway, calls);
+    await db.$transaction(async () => { await gw.listPricesByLookupKey(LOOKUP); });
+    expect(callsInsideTransactions(calls)).toEqual(["listPricesByLookupKey"]);
+  });
+
+  it("checkout creation, the webhook re-fetch, the sweep and the rollback expiry all call Stripe with no transaction open", async () => {
+    install();
+    const calls: GatewayCall[] = [];
+    __setStripeGatewayForTests(transactionGuardedGateway(fake.gateway, calls));
+    const paid = await order("card");
+    const open = await order();
+    fake.set(paid.sessionId, "paid");
+    expect((await send("checkout.session.completed", paid.sessionId)).status).toBe(200);
+    const later = new Date(Date.now() + SWEEP_MIN_AGE_MS + 60_000);
+    await reconcilePendingCheckoutOrders({ now: later, accountId: open.accountId });
+    await expireOpenCheckoutSessions({ accountId: open.accountId });
+    expect(new Set(calls.map((c) => c.method))).toEqual(new Set(["listPricesByLookupKey", "createCustomer", "createCheckoutSession", "retrieveCheckoutSession", "expireCheckoutSession"]));
+    expect(callsInsideTransactions(calls)).toEqual([]);
+    expect(await state(paid.orderId, paid.accountId)).toMatchObject({ passes: 1, payments: 1, grants: 1, order: { status: "PAID" } });
+    expect((await db.billingOrder.findUniqueOrThrow({ where: { id: open.orderId } })).status).toBe("EXPIRED");
+  });
+
+  it("a replayed, already processed event is answered as a duplicate without calling Stripe", async () => {
+    install();
+    const o = await order();
+    fake.set(o.sessionId, "paid");
+    const e = event("checkout.session.completed", o.sessionId);
+    await signedPost(e);
+    const before = fake.calls.retrieve;
+    expect((await signedPost(e)).status).toBe(200);
+    expect(fake.calls.retrieve).toBe(before);
+    expect(await state(o.orderId, o.accountId)).toMatchObject({ passes: 1, payments: 1, grants: 1 });
+  });
+
+  it("out of order: a snapshot fetched before the payment but applied after the paid one changes nothing", async () => {
+    install();
+    const o = await order();
+    let release!: () => void;
+    const held = new Promise<void>((r) => { release = r; });
+    let first = true;
+    const base = fake.gateway;
+    __setStripeGatewayForTests({
+      ...base,
+      async retrieveCheckoutSession(id) {
+        const s = await base.retrieveCheckoutSession(id);
+        if (first) { first = false; await held; } // this delivery's snapshot ("open") is delayed until after the payment is applied
+        return s;
+      },
+    });
+    const stale = event("checkout.session.expired", o.sessionId);
+    const slow = signedPost(stale);
+    while (first) await new Promise((r) => setTimeout(r, 5));
+    fake.set(o.sessionId, "paid");
+    const fresh = event("checkout.session.completed", o.sessionId);
+    expect((await signedPost(fresh)).status).toBe(200);
+    expect(await outcomeOf(fresh.id)).toEqual({ status: "PROCESSED", outcome: "PAID" });
+    release();
+    expect((await slow).status).toBe(200);
+    expect(await outcomeOf(stale.id)).toEqual({ status: "PROCESSED", outcome: "NO_CHANGE" });
+    expect(await state(o.orderId, o.accountId)).toMatchObject({ passes: 1, payments: 1, grants: 1, order: { status: "PAID" } });
+  });
+
+  it("delayed: a payment whose webhook arrives after the session expired locally is still honoured once (late payment, D-3)", async () => {
+    install();
+    const o = await order();
+    await db.$executeRaw`UPDATE "BillingOrder" SET status = 'EXPIRED', "statusReason" = 'SESSION_EXPIRED' WHERE id = ${o.orderId}::uuid`;
+    fake.set(o.sessionId, "paid");
+    const e = event("checkout.session.completed", o.sessionId, { created: Math.floor(Date.now() / 1000) - 3 * 86_400 });
+    await signedPost(e);
+    expect(await outcomeOf(e.id)).toEqual({ status: "PROCESSED", outcome: "PAID" });
+    expect(await state(o.orderId, o.accountId)).toMatchObject({ passes: 1, payments: 1, grants: 1, order: { status: "PAID", statusReason: "PAID_AFTER_EXPIRED" } });
   });
 });

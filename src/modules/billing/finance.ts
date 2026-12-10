@@ -129,7 +129,7 @@ export async function applyStripeDisputeTx(tx: Tx, dispute: Stripe.Dispute, now:
 }
 
 /** Cheap pre-check (no Stripe call): a charge Mawica recorded. */
-export async function isOurCharge(tx: Tx, chargeRef: unknown): Promise<boolean> {
+export async function isOurCharge(tx: Pick<Tx, "$queryRaw">, chargeRef: unknown): Promise<boolean> {
   if (typeof chargeRef !== "string") return false;
   const [r] = await tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM "BillingPayment" WHERE "stripeChargeId" = ${chargeRef}`;
   return r.n > 0;

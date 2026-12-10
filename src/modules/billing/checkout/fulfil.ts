@@ -44,7 +44,7 @@ export async function lockStripeObject(tx: Tx, objectId: string): Promise<void> 
 }
 
 /** Whether a Checkout order exists for this session (cheap pre-check so foreign sessions never cost a Stripe call). */
-export async function hasCheckoutOrder(tx: Tx, sessionId: string): Promise<boolean> {
+export async function hasCheckoutOrder(tx: Pick<Tx, "$queryRaw">, sessionId: string): Promise<boolean> {
   const [r] = await tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM "BillingOrder" WHERE "stripeCheckoutSessionId" = ${sessionId} AND "stripePriceId" IS NOT NULL`;
   return r.n > 0;
 }

@@ -242,7 +242,7 @@ export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Dat
 }
 
 /** Whether a SubscriptionCheckout attempt owns this Checkout Session (cheap pre-check: foreign sessions never cost a Stripe call). */
-export async function hasSubscriptionCheckout(tx: Tx, sessionId: string): Promise<boolean> {
+export async function hasSubscriptionCheckout(tx: Pick<Tx, "$queryRaw">, sessionId: string): Promise<boolean> {
   const [r] = await tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM "SubscriptionCheckout" WHERE "stripeCheckoutSessionId" = ${sessionId}`;
   return r.n > 0;
 }
