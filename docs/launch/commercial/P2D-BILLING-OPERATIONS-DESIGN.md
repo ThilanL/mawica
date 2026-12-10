@@ -12,7 +12,7 @@ This revision corrects two defects in the previous one:
 - **§1.3:** the connection budget ignored the active rollback revision.
 - **§2.1:** operator attribution was not bound to an authenticated human.
 
-Production acceptance of the scheduled jobs still waits for `billingMode()` (P2B, Stream A); see §7.
+The branch is rebased on P2B (`f973dd7`, `feature/p2b-live-mode`): the operator commands and the jobs use P2B's mode and readiness rules (§1.2, §2.2, §7).
 
 ## 1. Jobs (WP-J)
 
@@ -33,9 +33,7 @@ Changes from the earlier draft:
 
 ### 1.2 Mode gate
 
-`job-commands.ts` still refuses `production` with `ENVIRONMENT_NOT_APPROVED`, and a `TODO(P2B merge, P2D)` marks the place.
-
-Once Stream A's `src/modules/billing/mode.ts` lands, production is accepted only when `billingMode()` is live and verified. The purchase kill switch is **not** a precondition. Reconciliation, recovery and refunds must keep running while `MAWICA_NEW_PURCHASES` is closed, and the tests cover that.
+P2B's `job-commands.ts` accepts `production` only on the shared production readiness (`productionEnvironmentCheck`, then `verifyProductionAccount` against Stripe). The purchase kill switch is **not** a precondition. Reconciliation, recovery and refunds must keep running while `MAWICA_NEW_PURCHASES` is closed, and the tests cover that.
 
 ### 1.3 Connection budget (role `mawica_app`, CONNECTION LIMIT 25; the tier and the limit stay as they are)
 
@@ -52,8 +50,8 @@ Once Stream A's `src/modules/billing/mode.ts` lands, production is accepted only
 | Process kind | `web` unless set. Each script sets its own: `billing-job`, `billing-reconcile` and `e2b-sweep` → job; `ops` → ops; `delivery-worker` → worker | Scripts set `MAWICA_PROCESS_KIND ??=` before they import the database. Unknown values throw. |
 | Session `statement_timeout` | web and worker 15 s; job and ops 30 s | Passed as libpq `-c` options at connect time. This tightens the role default of 30 s. |
 | Session `idle_in_transaction_session_timeout` | 45 s for every kind | Same mechanism. A stuck transaction cannot hold a slot for long. |
-| One billing job at a time | Shared `db-slot` lease in `BillingJobLease` (migration `20261211090000_p2d_job_db_slot`) | `runScheduledJob` takes the job lease, then the slot. If the slot is held, the run is recorded as `SKIPPED/DB_SLOT_HELD`. Heartbeats extend both leases, and both are released together. |
-| No pooled connection held across a Stripe call | — | Recovery fetches from Stripe **outside** the transaction, then locks and re-verifies inside it. The one existing exception is described in §7 (D5). |
+| One billing job at a time | Shared `db-slot` lease in `BillingJobLease` (migration `20261211100000_p2d_job_db_slot`) | `runScheduledJob` takes the job lease, then the slot. If the slot is held, the run is recorded as `SKIPPED/DB_SLOT_HELD`. Heartbeats extend both leases, and both are released together. |
+| No pooled connection held across a Stripe call | — | Recovery fetches from Stripe **outside** the transaction, then locks and re-verifies inside it. Refund submission does the same since D5 was resolved (§7). |
 
 **Operating rules (for the owner, enforced through IaC and the runbooks):**
 1. After a successful cut-over, set the previous web revision to **0 replicas, inactive**. A rollback re-activates it and deactivates the faulty revision.
@@ -127,10 +125,18 @@ Every command authenticates first. Mutations are **dry runs by default**: to run
 | `billing finance report [--since] [--until] [--stripe]` | FINANCE | read-only; counts and sums |
 | `billing payments recover [--since ≤ 90 days] [--account <wallet>]` | FINANCE | `<n>x<totalCents>@recover:<hash8>`, a hash of the exact plan |
 | `billing reconcile`: one pass through `runScheduledJob("reconcile","manual")`, so the leases apply | FINANCE | `reconcile` |
+| `billing mode show` | FINANCE | read-only: the deployment's mode, the database's `BillingEnvironment` row, and P2B's set-live plan |
+| `billing mode set-live --reason <text>` (P2B `mode-admin.ts`: production only, every shared condition, all billing tables empty, then locked) | **OWNER** | `live@<live account id>`, offered only after Stripe has confirmed that account |
 
 Request keys are deterministic (`ops-<digest>`), so repeating a command is idempotent. Every command works while `MAWICA_NEW_PURCHASES` is closed, and the tests cover that.
 
-The environment comes from a port in `billing-environment.ts`. In production it reports `disabled / PRODUCTION_MODE_PENDING_P2B` until it is merged with `billingMode()`.
+The environment comes from `billing-environment.ts`, an adapter over P2B. It is disabled when any of these holds:
+- the deployment is unknown;
+- `--env` and the deployment disagree;
+- the database's mode row differs from the deployment's mode (a production database before set-live);
+- the production readiness or Stripe's account confirmation fails.
+
+`billing mode …` is the only command that skips this check, because it exists to make a production database live. P2B's audit row (`billing.mode_set_live`) records the operator as `op:<handle>:<oid>`, and P2D adds `billing.mode_set_live_operator` with the token evidence.
 
 ## 3. Missing-webhook recovery (Premium Pass, Release A)
 
@@ -219,20 +225,21 @@ Steps:
 
 ## 7. Merge notes and open items
 
-- **Placeholder for Stream A:** `src/modules/ops/billing-environment.ts` contains `placeholderBillingEnvironment`. At merge:
-  - replace it with an adapter over `billingMode()`;
-  - resolve the `TODO(P2B merge, P2D)` in `job-commands.ts`.
-
-  This branch does not create `mode.ts` and does not touch `purchase-gate.ts` or the `livemode` literals.
+- **P2B merged in:** this branch is rebased on `f973dd7`. The placeholder is gone; `billing-environment.ts` adapts P2B's `mode.ts` and `readiness.ts`, and `billing mode set-live` wires up `mode-admin.ts`. This branch does not edit `mode.ts`, `readiness.ts`, `mode-admin.ts` or `purchase-gate.ts`.
 - **Gateway surface:** `stripe-gateway.ts` gains one read, `checkout.sessions.list`. The allowlist test in `tests/e2b-b1.test.ts` is updated to match.
-- **D5:** `refund submit` uses the Phase 3F `submitRefund`, which calls Stripe while it holds one ops connection (bounded by the timeouts). That fits within the ops budget of 2. Moving the call outside the transaction is a Phase 3F change and is deferred.
-- **Production migration:** `20261211090000_p2d_job_db_slot` only widens a CHECK constraint. It must be applied before the jobs run.
+- **D5 (resolved):** `submitRefund` no longer calls Stripe inside a transaction. It works in three steps:
+  1. Record the intent: APPROVED → AWAITING_PROVIDER, with no provider ref yet. From this point the refund can no longer be cancelled.
+  2. Call the provider with no transaction open, using the deterministic idempotency key.
+  3. Record the provider ref exactly once.
+
+  If a submission is interrupted, submitting again resumes it with the same key, so there is no second refund. The verified refund event also adopts the ref, and reconciliation reports `SUBMISSION_UNCONFIRMED` after 15 minutes. Tests cover a timeout after Stripe applied the refund, a connection error before Stripe received it, resume idempotency, and no row lock being held during the provider call.
+- **Production migration:** `20261211100000_p2d_job_db_slot` only widens a CHECK constraint, and it runs after P2B's `20261211090000_p2b_billing_mode_consistency`. It must be applied before the jobs run.
 
 ## 8. Effort remaining
 
 | Item | Release | Remaining |
 |---|---|---|
-| Merge with P2B `billingMode()`: the adapter, the production branch in `job-commands`, and tests | A | 0.5 d |
+| Merge with P2B (done on this branch); merging the branches into the release line | A | 0.25 d |
 | Owner actions: registry oids, migration, What-If and apply, the rollback-revision deactivation rule | A | 0.5 d (owner) |
 | Subscription reconciliation hardening and missed-subscription-checkout recovery | B | 1.5–2 d |
 | L1 dedicated audience, then L2 PG Entra operators | after B | 1 d + owner |

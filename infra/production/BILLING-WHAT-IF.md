@@ -17,7 +17,7 @@ after explicit approval. Claude does not run any of it.
 1. P2B is merged: `billingMode()` reports production as live and verified. Until then every production billing command and job refuses
    (`PRODUCTION_MODE_PENDING_P2B`, `ENVIRONMENT_NOT_APPROVED`).
 2. P2D is merged into the same release, and the release's jobs image is in the production registry (`<tag>`).
-3. The production migration containing `20261211090000_p2d_job_db_slot` is applied (separately approved `prod.sh migrate <tag>`).
+3. The production migration containing `20261211100000_p2d_job_db_slot` is applied (separately approved `prod.sh migrate <tag>`).
 4. P3 has stored the restricted live key in Key Vault as `stripe-secret-key`. Without it the template creates no grant for that
    secret and the jobs cannot read it: what-if shows this.
 5. The web app runs a release with the P2D pool ceilings (web pool 3 per replica, clamped in code), and the rollback revision is
