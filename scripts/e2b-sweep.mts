@@ -7,6 +7,8 @@
 // Uses the server's STRIPE_SECRET_KEY from .env.local, which must be a restricted sandbox key (the app refuses anything else).
 // Prints counts only: no ids, amounts, customer data or secrets.
 try { process.loadEnvFile(".env.local"); } catch { /* real environment */ }
+// P2D connection budget: this process's pool ceiling and session limits (src/lib/db-pool.ts). Set before the database module loads.
+process.env.MAWICA_PROCESS_KIND ??= "job";
 const mode = process.argv[2] ?? "pending";
 if (!["pending", "expire-open", "subscriptions", "refunds", "finance-report"].includes(mode)) { console.error("usage: e2b-sweep.mts [pending|expire-open|subscriptions|refunds|finance-report]"); process.exit(2); }
 if (process.env.NODE_ENV === "production" || (process.env.MAWICA_DEPLOY_ENV ?? "local") !== "local") { console.error("Refusing: E2B sweep runs only locally (D-1)."); process.exit(2); }

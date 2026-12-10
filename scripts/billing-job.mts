@@ -9,6 +9,8 @@
 // Allowed locally (not a production build; Stripe jobs need the restricted sandbox key) and in staging under the staging conditions
 // with the verified authoritative sandbox account (src/modules/billing/job-commands.ts). Refused everywhere else.
 try { process.loadEnvFile(".env.local"); } catch { /* real environment */ }
+// P2D connection budget: this process's pool ceiling and session limits (src/lib/db-pool.ts). Set before the database module loads.
+process.env.MAWICA_PROCESS_KIND ??= "job";
 const { isBillingJob } = await import("../src/modules/billing/jobs");
 const job = process.argv[2] ?? "";
 const extra = process.argv.slice(3).filter((a) => a !== "--manual");

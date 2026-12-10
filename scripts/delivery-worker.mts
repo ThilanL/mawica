@@ -6,6 +6,8 @@
 // It is a command-line process only: there is no HTTP endpoint that can trigger delivery. A future Azure Functions timer trigger calls runDeliveryCycle() instead.
 // Runs only against the isolated local database (the same guard as the app). Logs counts only: never card text, names, addresses, tokens or secrets.
 try { process.loadEnvFile(".env.local"); } catch { /* real environment */ }
+// P2D connection budget: this process's pool ceiling and session limits (src/lib/db-pool.ts). Set before the database module loads.
+process.env.MAWICA_PROCESS_KIND ??= "worker";
 const args = process.argv.slice(2);
 const mode = args[0] ?? "once";
 const opt = (name: string) => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };

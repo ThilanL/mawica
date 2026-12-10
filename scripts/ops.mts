@@ -10,6 +10,8 @@ import { assertOpsEnvironment, OpsRefusal } from "../src/modules/ops/guard";
 const argv = process.argv.slice(2);
 // Local runs read .env.local (never in the jobs image, which has no such file and whose settings come from the job).
 if (process.env.MAWICA_DEPLOY_ENV === "test") { try { process.loadEnvFile(".env.local"); } catch { /* exported environment */ } }
+// P2D connection budget: the operator's pool ceiling (2) and session limits (src/lib/db-pool.ts). Set before the database module loads.
+process.env.MAWICA_PROCESS_KIND ??= "ops";
 // Fail before importing anything that reads the environment or opens a database pool (src/lib/env.ts, src/lib/db.ts).
 const { decodeArgv, parseArgs, runOps } = await import("../src/modules/ops/cli");
 let code: number;
