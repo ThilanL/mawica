@@ -23,7 +23,7 @@ vi.mock("@/modules/billing/purchase-gate", async (importActual) => {
 import MembershipPage from "@/app/(site)/account/membership/page";
 import { MembershipView, describeMembership } from "@/components/billing/MembershipView";
 import { SUBSCRIBE_KEY, isStripePortalUrl, keepMembership, openBillingPortal, requestChange, startSubscription, withdrawChange, type MembershipStatus } from "@/components/billing/membership";
-import { CATALOGUE, formatAud } from "@/modules/billing/catalogue";
+import { CATALOGUE } from "@/modules/billing/catalogue";
 import { PAYMENT_GATES } from "@/modules/billing/flags";
 import { membershipOffer } from "@/modules/billing/membership-offer";
 
@@ -85,13 +85,15 @@ describe("gate open (sandbox window)", () => {
 });
 
 describe("offer", () => {
-  it("comes from the approved catalogue: Free and Plus only, AUD labels, no price for undecided plans", () => {
+  it("comes from the approved catalogue: Free and Plus only, AUD labels, and no other plan is named or promised (O-10)", () => {
     const o = membershipOffer();
     const month = CATALOGUE.find((e) => e.code === "plus_month")!;
     const year = CATALOGUE.find((e) => e.code === "plus_year")!;
-    expect(o.plus).toMatchObject({ monthly: formatAud(month.amountCents), annual: formatAud(year.amountCents), annualMonths: 6, sends: 50, premium: 5 });
+    expect(o.plus).toMatchObject({ monthly: `AUD ${(month.amountCents / 100).toFixed(2)}`, annual: `AUD ${(year.amountCents / 100).toFixed(2)}`, annualMonths: 6, sends: 50, premium: 5 });
+    expect(o.plus).toMatchObject({ monthly: "AUD 10.00", annual: "AUD 60.00" });
     expect(o.free).toEqual({ sends: 10, premium: 0 });
-    expect(o.later).toEqual(["Corporate", "Unlimited"]);
+    expect(Object.keys(o).sort()).toEqual(["free", "plus"]);
+    expect(JSON.stringify(o)).not.toMatch(/Corporate|Unlimited|Event/);
     expect(JSON.stringify(o)).not.toMatch(/price_|lookup|mawica_/);
   });
 });

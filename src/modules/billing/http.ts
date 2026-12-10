@@ -24,7 +24,7 @@ export function notFound(): Response {
 
 /** P2C: the kill switch is closed. New purchases only; everything an existing customer needs keeps working. */
 export function purchasesPaused(): Response {
-  return json({ error: "New purchases are paused for a short while. Your membership, passes and cards are not affected. Please try again later.", code: "PURCHASES_PAUSED" }, 503, { "Retry-After": "900" });
+  return json({ error: "New purchases are paused for a short while. No payment was taken, and everything you already have is unaffected: your cards, premium passes, credits and membership work as normal. Please try again later.", code: "PURCHASES_PAUSED" }, 503, { "Retry-After": "900" });
 }
 
 /**
@@ -75,7 +75,7 @@ const MESSAGES: Partial<Record<string, string>> = {
   NOT_CANCELLING: "Your membership is not set to end.",
   PORTAL_UNAVAILABLE: "Billing management is not available yet.",
   NO_BILLING_ACCOUNT: "There is no billing account to manage yet.",
-  PURCHASES_PAUSED: "Upgrades are paused for a short while. Your current membership is not affected. Please try again later.",
+  PURCHASES_PAUSED: "Upgrades are paused for a short while. No payment was taken, and your current membership, cards and passes are unaffected. You can still cancel or change at renewal. Please try again later.",
 };
 
 /** Maps billing errors to short, safe responses. Unknown errors become a generic 500 and are never echoed. */
