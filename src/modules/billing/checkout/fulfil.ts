@@ -6,6 +6,7 @@ import { CATALOGUE } from "@/modules/billing/catalogue";
 import { resolveOwnership } from "@/modules/billing/ownership";
 import { logWebhook } from "@/modules/billing/webhook/log";
 import { grantPremiumPasses, type Actor } from "@/modules/wallet/passes";
+import { billingLivemode, modeMatches } from "@/modules/billing/mode";
 
 /**
  * E2B phase B3: applies the AUTHORITATIVE state of a re-fetched Checkout Session to its Premium Pass order (plan §4, §7–§9, §11).
@@ -44,7 +45,7 @@ export async function lockStripeObject(tx: Tx, objectId: string): Promise<void> 
 }
 
 /** Whether a Checkout order exists for this session (cheap pre-check so foreign sessions never cost a Stripe call). */
-export async function hasCheckoutOrder(tx: Tx, sessionId: string): Promise<boolean> {
+export async function hasCheckoutOrder(tx: Pick<Tx, "$queryRaw">, sessionId: string): Promise<boolean> {
   const [r] = await tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM "BillingOrder" WHERE "stripeCheckoutSessionId" = ${sessionId} AND "stripePriceId" IS NOT NULL`;
   return r.n > 0;
 }
@@ -67,10 +68,10 @@ const idOf = (v: unknown): string | null => (typeof v === "string" ? v : v && ty
 
 /** Identity checks shared by every transition: the session is the one this order created, for this wallet's own Customer. */
 async function identityProblem(tx: Tx, s: Stripe.Checkout.Session, o: OrderRow): Promise<CheckoutOutcome | null> {
-  if (s.livemode || o.livemode) return "LIVE_MODE";
+  if (!modeMatches(s.livemode) || !modeMatches(o.livemode)) return "LIVE_MODE";
   if (o.kind !== "PREMIUM_PASS" || s.mode !== "payment") return "ORDER_MISMATCH";
   if (s.client_reference_id !== o.id || s.metadata?.mawica_order_id !== o.id) return "ORDER_MISMATCH";
-  const own = await resolveOwnership(tx, s as unknown as Record<string, unknown>, false);
+  const own = await resolveOwnership(tx, s as unknown as Record<string, unknown>, billingLivemode());
   if (own.kind !== "owned" || own.accountId !== o.accountId) return "OWNERSHIP_MISMATCH";
   if (!o.customerRef || idOf(s.customer) !== o.customerRef) return "OWNERSHIP_MISMATCH";
   return null;
@@ -86,12 +87,12 @@ function verifyPayment(s: Stripe.Checkout.Session, o: OrderRow): { problem: Chec
     || item.amount_total !== o.amountTotal || item.currency !== o.currency) return { problem: "LINE_ITEMS_MISMATCH" };
   const pi = s.payment_intent;
   if (!pi || typeof pi === "string") return { problem: "PAYMENT_INTENT_MISMATCH" };
-  if (pi.livemode || pi.status !== "succeeded" || pi.amount_received !== o.amountTotal || pi.currency !== o.currency || idOf(pi.customer) !== o.customerRef
+  if (!modeMatches(pi.livemode) || pi.status !== "succeeded" || pi.amount_received !== o.amountTotal || pi.currency !== o.currency || idOf(pi.customer) !== o.customerRef
     || pi.metadata?.mawica_order_id !== o.id) return { problem: "PAYMENT_INTENT_MISMATCH" };
   if (o.stripePaymentIntentId && o.stripePaymentIntentId !== pi.id) return { problem: "PAYMENT_INTENT_MISMATCH" };
   const charge = pi.latest_charge;
   if (!charge || typeof charge === "string") return { problem: "CHARGE_MISMATCH" };
-  if (charge.livemode || !charge.paid || !charge.captured || charge.status !== "succeeded" || charge.amount !== o.amountTotal || charge.currency !== o.currency
+  if (!modeMatches(charge.livemode) || !charge.paid || !charge.captured || charge.status !== "succeeded" || charge.amount !== o.amountTotal || charge.currency !== o.currency
     || idOf(charge.payment_intent) !== pi.id) return { problem: "CHARGE_MISMATCH" };
   return { pi, charge };
 }
@@ -114,7 +115,7 @@ async function markPaid(tx: Tx, o: OrderRow, pi: Stripe.PaymentIntent, charge: S
   }
   await tx.$executeRaw`
     INSERT INTO "BillingPayment" ("accountId","orderId","stripeChargeId","stripePaymentIntentId",amount,currency,"paidAt",livemode,"updatedAt")
-    VALUES (${o.accountId}::uuid, ${o.id}::uuid, ${charge.id}, ${pi.id}, ${charge.amount}, ${charge.currency}, ${paidAt}, false, now())
+    VALUES (${o.accountId}::uuid, ${o.id}::uuid, ${charge.id}, ${pi.id}, ${charge.amount}, ${charge.currency}, ${paidAt}, ${billingLivemode()}, now())
     ON CONFLICT ("stripeChargeId") DO NOTHING`;
   const [pay] = await tx.$queryRaw<{ orderId: string | null; accountId: string }[]>`
     SELECT "orderId"::text AS "orderId", "accountId"::text AS "accountId" FROM "BillingPayment" WHERE "stripeChargeId" = ${charge.id}`;

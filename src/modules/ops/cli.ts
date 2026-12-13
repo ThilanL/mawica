@@ -6,8 +6,10 @@
  * not finished (see output).
  */
 import { assertOpsEnvironment, OpsRefusal, operatorId, redact } from "./guard";
+import { BILLING_USAGE, type BillingCliDeps } from "./billing-cli";
 
-export type OpsIo = { out: (line: string) => void; err: (line: string) => void; now?: () => Date };
+/** `billing` holds the test seams of the billing commands (signing keys, billing environment); production passes nothing. */
+export type OpsIo = { out: (line: string) => void; err: (line: string) => void; now?: () => Date; billing?: BillingCliDeps };
 
 export const USAGE = `Mawica operator CLI (dry run unless --execute --confirm <token>)
   ops --env production|staging|test [--operator <handle>] <command>
@@ -25,9 +27,10 @@ export const USAGE = `Mawica operator CLI (dry run unless --execute --confirm <t
   retention execute --run <runId> [--execute --confirm <planHash>]
   retention report                                                                   read-only
   restore check                                  read-only: registry integrity vs this database (exit 4 until clean)
-  restore replay [--execute --confirm <token>]   only with MAWICA_RESTORE_LOCK=1 on the job (after a database restore)`;
+  restore replay [--execute --confirm <token>]   only with MAWICA_RESTORE_LOCK=1 on the job (after a database restore)
+${BILLING_USAGE}`;
 
-const BOOLEAN = new Set(["execute", "show-content", "acknowledge-forfeiture", "help"]);
+const BOOLEAN = new Set(["execute", "show-content", "acknowledge-forfeiture", "help", "open", "stripe"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SLUG = /^[A-Za-z0-9_-]{4,16}$/;
 const REFERENCE = /^MWC-[0-9A-Z]{4}-[0-9A-Z]{4}$/;
@@ -84,6 +87,14 @@ export async function runOps(rawArgv: string[], env: Record<string, string | und
     if (execute && typeof flags.confirm !== "string") throw new OpsRefusal("Refusing: --execute needs --confirm <token from the dry run>");
     const S = await import("./service");
     const reason = () => { const r = str("reason", /^[^\n]{3,120}$/, "<3-120 characters, no personal data>"); return r; };
+
+    if (words[0] === "billing") {
+      // P2D: the billing commands authenticate the operator themselves (operator-auth.ts) and carry their own confirmations.
+      const { runBillingCommand } = await import("./billing-cli");
+      code = await runBillingCommand({ words, flags, env, opsEnv, now, out, deps: io.billing ?? {} });
+      io.out(`OPS_DONE exit=${code}`);
+      return code;
+    }
 
     switch (cmd) {
       case "account lookup": {

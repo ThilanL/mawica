@@ -3,6 +3,7 @@ import { db } from "@/lib/db";
 import { bucketsUsage, freeUsageAt, plannedSubscriptionGrants, subscriptionPeriod, type Membership } from "@/modules/wallet/allowances";
 import { audit, lifecycleStateOf, lockSubscription, type SubRow, type Tx } from "./lifecycle-core";
 import { AccountClosedError, assertWalletOpen } from "@/modules/wallet/engine";
+import { modeMatches } from "@/modules/billing/mode";
 
 /**
  * Subscription switching (Stripe Phase 3D) on the ONE subscription record. Every change has a durable identity (SubscriptionChange)
@@ -97,7 +98,7 @@ export async function requestSubscriptionChange(input: { accountId: string; subs
     const s = await lockSubscription(tx, { id: input.subscriptionId });
     if (!s) throw new SwitchRejectedError("NOT_FOUND", "No such subscription");
     if (s.accountId !== input.accountId) throw new SwitchRejectedError("OWNERSHIP", "Not this account's subscription");
-    if (s.livemode) throw new SwitchRejectedError("LIVE_MODE", "Live-mode subscriptions are refused (release gate E1)");
+    if (!modeMatches(s.livemode)) throw new SwitchRejectedError("LIVE_MODE", "Subscriptions from another billing mode are refused (P2B)");
     try { await assertWalletOpen(tx, s.accountId); } catch (e) { // Phase 3F: a closed account never switches (subscription → wallet order)
       if (e instanceof AccountClosedError) throw new SwitchRejectedError("NOT_ALLOWED_IN_STATE", "This account is closed");
       throw e;

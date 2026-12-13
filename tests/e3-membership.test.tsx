@@ -12,13 +12,18 @@ vi.mock("@/modules/auth/session", () => ({ getSessionUser: async () => session.u
 const gate = vi.hoisted(() => ({ forceOpen: false }));
 vi.mock("@/modules/billing/purchase-gate", async (importActual) => {
   const actual = await importActual<typeof import("@/modules/billing/purchase-gate")>();
-  return { ...actual, subscriptionCheckoutOpen: () => gate.forceOpen || actual.subscriptionCheckoutOpen() };
+  return {
+    ...actual,
+    subscriptionCheckoutOpen: () => gate.forceOpen || actual.subscriptionCheckoutOpen(),
+    subscriptionManagementOpen: () => gate.forceOpen || actual.subscriptionManagementOpen(),
+    newPurchasesOpen: () => gate.forceOpen || actual.newPurchasesOpen(),
+  };
 });
 
 import MembershipPage from "@/app/(site)/account/membership/page";
 import { MembershipView, describeMembership } from "@/components/billing/MembershipView";
 import { SUBSCRIBE_KEY, isStripePortalUrl, keepMembership, openBillingPortal, requestChange, startSubscription, withdrawChange, type MembershipStatus } from "@/components/billing/membership";
-import { CATALOGUE, formatAud } from "@/modules/billing/catalogue";
+import { CATALOGUE } from "@/modules/billing/catalogue";
 import { PAYMENT_GATES } from "@/modules/billing/flags";
 import { membershipOffer } from "@/modules/billing/membership-offer";
 
@@ -59,7 +64,7 @@ describe("committed state: memberships are closed", () => {
   it("the account page links to the membership page only behind the gate", () => {
     const page = read("src/app/(site)/account/page.tsx");
     // C-2: behind the gate AND, in staging, only for an allowlisted test user (stagingUserAllowed is always true outside staging).
-    expect(page).toContain("const membership = subscriptionCheckoutOpen() && stagingUserAllowed(user);");
+    expect(page).toContain("const membership = subscriptionManagementOpen() && stagingUserAllowed(user);");
     expect(page).toMatch(/\{membership && \(\s*<Link href="\/account\/membership"/);
   });
 });
@@ -80,13 +85,15 @@ describe("gate open (sandbox window)", () => {
 });
 
 describe("offer", () => {
-  it("comes from the approved catalogue: Free and Plus only, AUD labels, no price for undecided plans", () => {
+  it("comes from the approved catalogue: Free and Plus only, AUD labels, and no other plan is named or promised (O-10)", () => {
     const o = membershipOffer();
     const month = CATALOGUE.find((e) => e.code === "plus_month")!;
     const year = CATALOGUE.find((e) => e.code === "plus_year")!;
-    expect(o.plus).toMatchObject({ monthly: formatAud(month.amountCents), annual: formatAud(year.amountCents), annualMonths: 6, sends: 50, premium: 5 });
+    expect(o.plus).toMatchObject({ monthly: `AUD ${(month.amountCents / 100).toFixed(2)}`, annual: `AUD ${(year.amountCents / 100).toFixed(2)}`, annualMonths: 6, sends: 50, premium: 5 });
+    expect(o.plus).toMatchObject({ monthly: "AUD 10.00", annual: "AUD 60.00" });
     expect(o.free).toEqual({ sends: 10, premium: 0 });
-    expect(o.later).toEqual(["Corporate", "Unlimited"]);
+    expect(Object.keys(o).sort()).toEqual(["free", "plus"]);
+    expect(JSON.stringify(o)).not.toMatch(/Corporate|Unlimited|Event/);
     expect(JSON.stringify(o)).not.toMatch(/price_|lookup|mawica_/);
   });
 });

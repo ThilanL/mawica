@@ -4,8 +4,11 @@ import { assertMawicaDatabaseUrl } from "./db-guard";
 
 const schema = z.object({
   DATABASE_URL: z.string().url(),
-  /** Max PostgreSQL connections per process (pg pool). Small servers (Azure B1ms) allow few connections; staging sets 5. Default 10 (pg default). */
-  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).default(10),
+  /**
+   * Max PostgreSQL connections per process (pg pool). Unset = the process kind's default. In staging and production it is clamped to
+   * the kind's ceiling (src/lib/db-pool.ts: web 3, job 2, ops 2, worker 1) so the role's 25-connection budget holds whatever is set.
+   */
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(50).optional(),
   RATE_LIMIT_SALT: z.string().min(16),
   ADMIN_TOKEN: z.string().min(24).optional(),
   /** Staging only: enables /api/_proxy-debug (needs ADMIN_TOKEN). Must be unset in production. */

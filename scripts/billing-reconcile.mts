@@ -11,6 +11,8 @@
 // Prints counts only (steps and problems by check): no ids, amounts, customer data or secrets. Exit 1 when any step failed or any
 // integrity problem exists, so a scheduler can alert; 2 when refused.
 try { process.loadEnvFile(".env.local"); } catch { /* real environment */ }
+// P2D connection budget: this process's pool ceiling and session limits (src/lib/db-pool.ts). Set before the database module loads.
+process.env.MAWICA_PROCESS_KIND ??= "job";
 const local = process.argv.includes("--local");
 if (process.argv.includes("--scheduled")) {
   if (local || process.argv.includes("--now")) { console.error("Refusing: --scheduled runs every step at the real time; it cannot be combined with --local or --now."); process.exit(2); }

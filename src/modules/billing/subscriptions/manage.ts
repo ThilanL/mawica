@@ -8,6 +8,9 @@ import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { cancelSubscriptionChange, requestSubscriptionChange, SwitchRejectedError, type ChangeView } from "@/modules/billing/switching";
 import { ProviderSubmissionError, releaseOrphanSchedule, revokeCancellation, submitChange } from "@/modules/billing/subscriptions/provider";
 import { assertWalletOpen } from "@/modules/wallet/engine";
+import { newPurchasesOpen } from "@/modules/billing/purchase-gate";
+import { billingLivemode } from "@/modules/billing/mode";
+import { modeMatches } from "@/modules/billing/mode";
 
 /**
  * E2D customer-facing subscription management for the caller's OWN membership (sandbox, gated by the routes):
@@ -28,12 +31,12 @@ export type PlanChangeInput = z.infer<typeof planChangeSchema>;
 export type SubscriptionManageErrorCode =
   | "NO_SUBSCRIPTION" | "NOT_FOUND" | "NO_CHANGE" | "CANCELLATION_SCHEDULED" | "CHANGE_IN_PROGRESS" | "NOT_ALLOWED_IN_STATE" | "UNSUPPORTED"
   | "KEY_REUSED" | "INVALID_IDEMPOTENCY_KEY" | "CATALOGUE_UNAVAILABLE" | "PROVIDER_UNAVAILABLE" | "NOT_CANCELLING" | "PORTAL_UNAVAILABLE"
-  | "NO_BILLING_ACCOUNT" | "PROVIDER_RESPONSE_INVALID";
+  | "NO_BILLING_ACCOUNT" | "PROVIDER_RESPONSE_INVALID" | "PURCHASES_PAUSED";
 
 const STATUS: Record<SubscriptionManageErrorCode, number> = {
   NO_SUBSCRIPTION: 404, NOT_FOUND: 404, NO_CHANGE: 409, CANCELLATION_SCHEDULED: 409, CHANGE_IN_PROGRESS: 409, NOT_ALLOWED_IN_STATE: 409, UNSUPPORTED: 422,
   KEY_REUSED: 422, INVALID_IDEMPOTENCY_KEY: 400, CATALOGUE_UNAVAILABLE: 503, PROVIDER_UNAVAILABLE: 503, NOT_CANCELLING: 409, PORTAL_UNAVAILABLE: 503,
-  NO_BILLING_ACCOUNT: 404, PROVIDER_RESPONSE_INVALID: 502,
+  NO_BILLING_ACCOUNT: 404, PROVIDER_RESPONSE_INVALID: 502, PURCHASES_PAUSED: 503,
 };
 
 export class SubscriptionManageError extends Error {
@@ -45,14 +48,14 @@ export class SubscriptionManageError extends Error {
 export const CHANGE_KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-type OwnSub = { id: string; accountId: string; ref: string; cancelAtPeriodEnd: boolean };
+type OwnSub = { id: string; accountId: string; ref: string; cancelAtPeriodEnd: boolean; interval: string };
 type OpenRow = { id: string; kind: string; status: string; effectiveMode: string; requestKey: string; toPlan: string; toInterval: string; providerSubmittedAt: Date | null };
 
 async function ownSubscription(userId: string): Promise<OwnSub | null> {
   const [s] = await db.$queryRaw<OwnSub[]>`
-    SELECT s.id::text, s."accountId"::text AS "accountId", s."stripeSubscriptionId" AS ref, s."cancelAtPeriodEnd"
+    SELECT s.id::text, s."accountId"::text AS "accountId", s."stripeSubscriptionId" AS ref, s."cancelAtPeriodEnd", s.interval::text AS interval
       FROM "BillingSubscription" s JOIN "CreditAccount" a ON a.id = s."accountId"
-     WHERE a."userId" = ${userId}::uuid AND s.livemode = false AND s."entitlementState" <> 'ENDED'
+     WHERE a."userId" = ${userId}::uuid AND s.livemode = ${billingLivemode()} AND s."entitlementState" <> 'ENDED'
      ORDER BY (s."entitlementState" IN ('PENDING','ACTIVE','GRACE')) DESC, s."updatedAt" DESC LIMIT 1`;
   return s ?? null;
 }
@@ -86,7 +89,7 @@ async function submitOrExplain(changeId: string, now: Date): Promise<void> {
 export type PlanChangeResult = { change: ChangeView; submitted: boolean; replay: boolean };
 
 /** Requests a plan change for the caller's own membership and sends it to Stripe. Idempotent per Idempotency-Key. */
-export async function requestPlanChange(user: SessionUser, input: PlanChangeInput, opts: { idempotencyKey: string; now?: Date }): Promise<PlanChangeResult> {
+export async function requestPlanChange(user: SessionUser, input: PlanChangeInput, opts: { idempotencyKey: string; now?: Date; upgradesOpen?: () => boolean }): Promise<PlanChangeResult> {
   const now = opts.now ?? new Date();
   if (!CHANGE_KEY_RE.test(opts.idempotencyKey)) throw new SubscriptionManageError("INVALID_IDEMPOTENCY_KEY");
   const s = await ownSubscription(user.id);
@@ -99,6 +102,10 @@ export async function requestPlanChange(user: SessionUser, input: PlanChangeInpu
     const open = await openChangeOf(s.id);
     // A change already sent to Stripe that is waiting for payment or confirmation cannot be replaced (Stripe would still act on it).
     if (open?.providerSubmittedAt && (open.effectiveMode === "IMMEDIATE" || open.kind === "TO_FREE")) throw new SubscriptionManageError("CHANGE_IN_PROGRESS");
+    // P2C (O-5): monthly → annual charges the prorated difference today, so it is a NEW purchase and the kill switch applies. Moving to
+    // Free and annual → monthly (at renewal) charge nothing now and stay available. A retry of a change recorded earlier is not blocked.
+    const upgrade = input.plan === "plus" && input.interval === "year" && s.interval !== "YEAR";
+    if (upgrade && !(opts.upgradesOpen ?? newPurchasesOpen)()) throw new SubscriptionManageError("PURCHASES_PAUSED");
   }
   let priceId: string | null = null;
   if (input.plan === "plus") {
@@ -163,7 +170,7 @@ export async function createOwnPortalSession(user: SessionUser, opts: { siteUrl?
     const [c] = await tx.$queryRaw<{ accountId: string; ref: string; refType: string; livemode: boolean }[]>`
       SELECT bc."accountId"::text AS "accountId", bc."stripeCustomerRef" AS ref, bc."refType"::text AS "refType", bc.livemode
         FROM "BillingCustomer" bc JOIN "CreditAccount" a ON a.id = bc."accountId" WHERE a."userId" = ${user.id}::uuid`;
-    if (!c || c.livemode || c.refType !== "CUSTOMER" || !c.ref.startsWith("cus_")) throw new SubscriptionManageError("NO_BILLING_ACCOUNT");
+    if (!c || !modeMatches(c.livemode) || c.refType !== "CUSTOMER" || !c.ref.startsWith("cus_")) throw new SubscriptionManageError("NO_BILLING_ACCOUNT");
     await assertWalletOpen(tx, c.accountId);
     return c;
   });
@@ -172,7 +179,7 @@ export async function createOwnPortalSession(user: SessionUser, opts: { siteUrl?
   try {
     session = await stripeGateway().createPortalSession({ customer: customer.ref, configuration, return_url: `${siteUrl}/account/membership` });
   } catch { throw new SubscriptionManageError("PROVIDER_UNAVAILABLE"); }
-  if (session.livemode || session.customer !== customer.ref || typeof session.url !== "string" || !session.url.startsWith("https://billing.stripe.com/")) {
+  if (!modeMatches(session.livemode) || session.customer !== customer.ref || typeof session.url !== "string" || !session.url.startsWith("https://billing.stripe.com/")) {
     throw new SubscriptionManageError("PROVIDER_RESPONSE_INVALID");
   }
   return { url: session.url };

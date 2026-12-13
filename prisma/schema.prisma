@@ -712,6 +712,9 @@ model BillingSubscription {
   livemode             Boolean
   createdAt            DateTime                @default(now()) @db.Timestamptz(3)
   updatedAt            DateTime                @updatedAt @db.Timestamptz(3)
+  /// P2C (D1): when the reconciliation sweep last re-checked this subscription at Stripe (success or failure). Round-robin cursor
+  /// only: never used for entitlements. NULL = never swept (checked first).
+  lastSweptAt          DateTime?               @db.Timestamptz(3)
   payments             BillingPayment[]
   lifecycleEvents      SubscriptionLifecycleEvent[]
   changes              SubscriptionChange[]
@@ -719,6 +722,7 @@ model BillingSubscription {
   refundRequests       RefundRequest[]
   @@index([accountId, entitlementState])
   @@index([customerId])
+  @@index([lastSweptAt])
 }
 
 /// One-time purchases (AUD $2.99 premium pass, Event package). Grants will be keyed "purchase:<order id>:<n>" (Phase 3).
@@ -841,6 +845,15 @@ model StripeEvent {
 
   @@index([status, receivedAt])
   @@index([objectId, stripeCreatedAt])
+}
+
+/// P2C (D5): snapshot generation per Stripe object. Stripe objects are re-fetched before the transaction that applies them; the
+/// apply claims the generation read before the fetch (compare-and-set), so an older snapshot is never applied after a newer one.
+/// CHECK stripe_object_sync_generation_positive (generation >= 0) is in the migration SQL.
+model StripeObjectSync {
+  objectId   String   @id @db.VarChar(255)
+  generation Int      @default(0)
+  updatedAt  DateTime @default(now()) @db.Timestamptz(3)
 }
 
 // ============================ Premium passes (Stripe Phase 3A) ============================
@@ -1397,4 +1410,16 @@ model BillingJobLease {
   runId      String   @db.Uuid
   acquiredAt DateTime @db.Timestamptz(3)
   expiresAt  DateTime @db.Timestamptz(3)
+}
+
+/// P2B: this database's billing mode (one row). Sandbox (false) by default; switched to live only by the audited operator command
+/// `billing mode set-live` while every billing table is empty, then locked. Enforced on every billing row by the billing_mode_matches
+/// trigger (migration 20261211090000_p2b_billing_mode_consistency).
+model BillingEnvironment {
+  id        Int       @id @default(1) @db.SmallInt
+  livemode  Boolean   @default(false)
+  lockedAt  DateTime? @db.Timestamptz(3)
+  changedBy String?
+  reason    String?
+  updatedAt DateTime  @default(now()) @db.Timestamptz(3)
 }

@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { Button } from "@/components/ui/Button";
-import { PASS_PRICE_LABEL, startPremiumPurchase, type PurchaseBody } from "@/components/billing/purchase";
+import { PASS_PRICE_LABEL, PRICE_TAX_NOTE, PURCHASES_PAUSED_NOTICE, startPremiumPurchase, type PurchaseBody } from "@/components/billing/purchase";
 
 /**
  * "Buy a premium pass" (E2B). Rendered only when the server says purchasing is open (both gates AND the D-1 runtime guard); the
@@ -28,8 +28,17 @@ export function BuyPremiumPass({ body, beforeLeave, size = "lg" }: { body: Purch
       <Button size={size} onClick={buy} disabled={busy} aria-busy={busy}>
         {busy ? "Opening secure checkout…" : `Buy a premium pass (${PASS_PRICE_LABEL})`}
       </Button>
-      <p className="text-sm text-ink-soft">One premium card. Paid securely with Stripe. The pass doesn&rsquo;t expire.</p>
+      <p className="text-sm text-ink-soft">One-off payment for one premium card. The pass doesn&rsquo;t expire. Paid securely with Stripe.</p>
+      <p className="text-xs text-ink-soft">{PRICE_TAX_NOTE}</p>
       {error && <p role="alert" className="text-sm font-medium text-[#8a1c3d]">{error}</p>}
     </div>
   );
+}
+
+/**
+ * P2C/P2E: shown where the buy button would be when the premium billing path is configured but the server-only kill switch has paused
+ * new purchases. It offers nothing to click and says that what the customer already has is unaffected.
+ */
+export function PurchasesPausedNote() {
+  return <p role="status" className="rounded-2xl bg-[#f3ebfb] px-4 py-3 text-sm text-midnight">{PURCHASES_PAUSED_NOTICE}</p>;
 }

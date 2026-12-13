@@ -1,0 +1,34 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "P2D LATER STEP L2 (PREPARED, NOT APPLIED; owner approval and what-if required): Microsoft Entra authentication on the production PostgreSQL server, so billing operations can connect AS THE HUMAN OPERATOR (session_user = the operator's Entra principal; MAWICA_OPERATOR_AUTH=pg-session). Two parts: (1) this template sets an Entra GROUP as the server's Entra administrator (a child resource: the server itself is not redeployed); (2) enabling Entra authentication alongside password authentication is a server property, applied with `az postgres flexible-server update --microsoft-entra-auth Enabled --password-auth Enabled` (see BILLING-WHAT-IF.md, step L2), because a partial PUT of the server resource could reset other properties. Then pg-entra-operators.sql creates one login per operator. PREREQUISITE: the operator token audience is moved off the PostgreSQL resource first (step L1), so a token handed to the billing job can never double as a database sign-in."
+  },
+  "parameters": {
+    "adminGroupObjectId": {
+      "type": "string",
+      "metadata": {
+        "description": "Object id of the Entra group 'mawica-pg-admins' (owner only). A group, never an individual, so membership can be reviewed and removed."
+      }
+    },
+    "adminGroupName": {
+      "type": "string",
+      "defaultValue": "mawica-pg-admins"
+    }
+  },
+  "variables": {
+    "pgName": "[concat('psql-mawica-prd-', take(uniqueString(resourceGroup().id), 5))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.DBforPostgreSQL/flexibleServers/administrators",
+      "apiVersion": "2024-08-01",
+      "name": "[concat(variables('pgName'), '/', parameters('adminGroupObjectId'))]",
+      "properties": {
+        "principalType": "Group",
+        "principalName": "[parameters('adminGroupName')]",
+        "tenantId": "[subscription().tenantId]"
+      }
+    }
+  ]
+}

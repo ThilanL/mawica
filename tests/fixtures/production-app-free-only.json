@@ -1,0 +1,1367 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Mawica PRODUCTION workload: database-role and migration jobs, the web container app (free-only: no Stripe settings or secrets at all; MAWICA_DEPLOY_ENV=production keeps every purchase gate closed), per-secret Key Vault grants, GitHub's narrow deploy permissions, and the health/error alerts. Deployed only with owner approval through infra/production/prod.sh. The B12 operator path (operator identity, caj-mawica-prd-ops job, deletion-registry storage) is deployed only with deployAdminJob=true (prod.sh ops-what-if / ops-deploy)."
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "australiaeast"
+    },
+    "webImage": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "<acr>.azurecr.io/mawica/web@sha256:<digest> (deployed by digest)"
+      }
+    },
+    "migrateImage": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "<acr>.azurecr.io/mawica/migrate@sha256:<digest>"
+      }
+    },
+    "rolesImage": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "<acr>.azurecr.io/mirror/postgres@sha256:<digest> (postgres:17 imported into ACR)"
+      }
+    },
+    "rolesSqlB64": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "base64 of infra/staging/sql/roles.sql (shared with staging; not secret)."
+      }
+    },
+    "pgRootCasB64": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "base64 of infra/staging/sql/azure-pg-roots.crt (public root CAs; the postgres image has no CA bundle). Used for sslmode=verify-full."
+      }
+    },
+    "appDbPassword": {
+      "type": "secureString",
+      "defaultValue": "",
+      "metadata": {
+        "description": "New password for mawica_app. Empty: keep the current Key Vault secrets (no rotation)."
+      }
+    },
+    "migrateDbPassword": {
+      "type": "secureString",
+      "defaultValue": ""
+    },
+    "deployWebApp": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "false until roles and migrations have run."
+      }
+    },
+    "siteUrl": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Public https origin of the web app (NEXT_PUBLIC_SITE_URL and BETTER_AUTH_URL at runtime). Empty: the Azure-generated https://ca-mawica-prd.<environment default domain>. Must match the URL the image was built with (STAGING_URL)."
+      }
+    },
+    "authTrustedOrigins": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Comma-separated EXTRA https origins allowed to call auth and write APIs (AUTH_TRUSTED_ORIGINS), e.g. the Azure hostname during a domain cutover. Empty: only siteUrl. Never '*': entries are parsed as URLs and anything else is ignored by the app; app.sh refuses non-https or wildcard values."
+      }
+    },
+    "customDomainName": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Custom hostname bound to the web app (www.mawica.com at launch). Empty: no custom domain. prod.sh passes the LIVE binding automatically, because a full deployment replaces the ingress and would otherwise remove it."
+      }
+    },
+    "customDomainCertificateId": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Resource ID of the certificate for customDomainName (an environment managedCertificates/... or certificates/... resource). Required when customDomainName is set."
+      }
+    },
+    "emailProvider": {
+      "type": "string",
+      "defaultValue": "resend",
+      "allowedValues": [
+        "none",
+        "resend"
+      ],
+      "metadata": {
+        "description": "EMAIL_PROVIDER for the web app. resend also wires RESEND_API_KEY from Key Vault (secret resend-api-key). Production has no recipient allowlist."
+      }
+    },
+    "emailFromAuth": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "EMAIL_FROM_AUTH: plain sender address on a Resend-verified domain (only used with emailProvider=resend)."
+      }
+    },
+    "moderationNotifyEmail": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "MODERATION_NOTIFY_EMAIL (OL-06): one plain address that gets a short notice when a card is reported (e.g. hello@mawica.com). Configuration, not a secret. Empty = no notice. Only used with emailProvider=resend."
+      }
+    },
+    "disableExternalEmail": {
+      "type": "string",
+      "defaultValue": "0",
+      "allowedValues": [
+        "0",
+        "1"
+      ],
+      "metadata": {
+        "description": "MAWICA_DISABLE_EXTERNAL_EMAIL kill switch. 1 = no external email whatever the provider settings."
+      }
+    },
+    "ingressAllowCidrs": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Pre-launch access: [{name, cidr, description?}]. 'owner' (the owner's /32) and, only while the www managed certificate is issued (prod.sh CERT_VALIDATION=yes), temporary 'certval-NN' DigiCert validation ranges. Empty = public (launch)."
+      }
+    },
+    "liveRevision": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "The revision that serves 100% of traffic now (set by prod.sh from the live app). Non-empty: Multiple revision mode, traffic stays pinned to it, and the new revision starts at 0% until `prod.sh promote`; every previous revision stays active for rollback. Empty (first deployment only): Single mode, latest revision 100%."
+      }
+    },
+    "existingSecrets": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Names of secrets that already exist in the vault (app.sh reads them, names only). Secret-scoped grants are made only for these and for secrets this deployment creates: Azure cannot assign a role on a secret that does not exist."
+      }
+    },
+    "emailDeliveryEnabled": {
+      "type": "string",
+      "defaultValue": "0",
+      "allowedValues": [
+        "0",
+        "1"
+      ],
+      "metadata": {
+        "description": "Card-delivery email (owner decision). Sign-in codes are separate and always on."
+      }
+    },
+    "betaAllowlistReady": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "When true, the web app reads MAWICA_BETA_ALLOWLIST from Key Vault secret beta-tester-allowlist. When false the variable is unset and production registration stays closed."
+      }
+    },
+    "registrationMode": {
+      "type": "string",
+      "defaultValue": "invite",
+      "allowedValues": [
+        "invite",
+        "public"
+      ],
+      "metadata": {
+        "description": "Who may register: invite (closed beta, MAWICA_BETA_ALLOWLIST) or public (anyone). public needs the turnstile-secret-key secret and turnstileSiteKey (the app refuses to send codes otherwise); prod.sh also requires public ingress."
+      }
+    },
+    "releaseMode": {
+      "type": "string",
+      "defaultValue": "beta",
+      "allowedValues": [
+        "beta",
+        "public"
+      ],
+      "metadata": {
+        "description": "The one release setting (MAWICA_RELEASE, read by the app at request time; src/modules/release). beta: not indexed (robots.txt Disallow, empty sitemap, X-Robots-Tag on every response) and the Beta label. public: marketing pages indexable, sitemap listed, cards/account/sign-in/lab/API noindex, no Beta label. prod.sh sets public only with PUBLIC=yes."
+      }
+    },
+    "restoreLock": {
+      "type": "string",
+      "defaultValue": "0",
+      "allowedValues": ["0", "1"],
+      "metadata": { "description": "OL-30 restore lock (MAWICA_RESTORE_LOCK=1 on the web app): no sessions, no dispatch and no public card content. 1 for a web app on a restored database until the deletion registry is replayed and reconciled (operator-runbook.md, restore procedure); prod.sh carries the live value forward." }
+    },
+    "turnstileEnabled": {
+      "type": "string",
+      "defaultValue": "1",
+      "allowedValues": ["1", "0"],
+      "metadata": { "description": "TURNSTILE_ENABLED on the web app. 1 (default): the Turnstile bot check runs whenever it is configured, and public registration requires it (fail closed). 0: Turnstile is deferred by owner decision: no widget and no siteverify; every other sign-in control stays. prod.sh carries the live value forward; TURNSTILE=on|off changes it." }
+    },
+    "turnstileSiteKey": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Cloudflare Turnstile SITE key (public). Rendered on /sign-in only when the turnstile-secret-key secret is also wired."
+      }
+    },
+    "minReplicas": {
+      "type": "int",
+      "defaultValue": 1,
+      "minValue": 0,
+      "maxValue": 3
+    },
+    "maxReplicas": {
+      "type": "int",
+      "defaultValue": 3,
+      "minValue": 1,
+      "maxValue": 10
+    },
+    "alertEmail": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Health/error alert recipient (prompted by prod.sh). Empty: no alerts are created."
+      }
+    },
+    "deployAdminJob": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "B12 operator path: identity id-mawica-prd-ops, the manual job caj-mawica-prd-ops (operator CLI, scripts/ops.mts) and the deletion-registry storage account. false (default): nothing of it is deployed or changed, so prod.sh app-what-if / web / roles / migrate behave exactly as before. Only prod.sh ops-what-if / ops-deploy set it to true."
+      }
+    },
+    "jobsImage": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "<acr>.azurecr.io/mawica/jobs@sha256:<digest> (Dockerfile target jobs; built by deploy-production.yml). Used only with deployAdminJob=true."
+      }
+    },
+    "registryImmutabilityDays": {
+      "type": "int",
+      "defaultValue": 365,
+      "minValue": 1,
+      "maxValue": 3650,
+      "metadata": {
+        "description": "Time-based retention (WORM) of the deletion-registry container, from each blob's creation. Deployed UNLOCKED (can still be shortened or removed); locking is a separate, irreversible owner step (runbook)."
+      }
+    }
+  },
+  "variables": {
+    "suffix": "[take(uniqueString(resourceGroup().id), 5)]",
+    "tags": {
+      "app": "mawica",
+      "env": "production",
+      "managedBy": "infra/production/app.json"
+    },
+    "pgName": "[concat('psql-mawica-prd-', variables('suffix'))]",
+    "kvName": "[concat('kv-mawica-prd-', variables('suffix'))]",
+    "kvUri": "[concat('https://', variables('kvName'), '.vault.azure.net/secrets/')]",
+    "envName": "cae-mawica-prd",
+    "appName": "ca-mawica-prd",
+    "rolesJob": "caj-mawica-prd-dbroles",
+    "migrateJob": "caj-mawica-prd-migrate",
+    "appId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mawica-prd-app')]",
+    "rolesIdName": "id-mawica-prd-dbroles",
+    "migrateIdName": "id-mawica-prd-migrate",
+    "rolesId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mawica-prd-dbroles')]",
+    "migrateId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mawica-prd-migrate')]",
+    "acrName": "[concat('acrmawicaprd', variables('suffix'))]",
+    "acrServer": "[concat('acrmawicaprd', variables('suffix'), '.azurecr.io')]",
+    "acrPull": "7f951dda-4ed3-4680-a7ca-43fe172d538d",
+    "kvSecretsUser": "4633458b-17de-408a-b874-0445c86b69e6",
+    "customDomains": "[if(empty(parameters('customDomainName')), createArray(), createArray(createObject('name', parameters('customDomainName'), 'bindingType', 'SniEnabled', 'certificateId', parameters('customDomainCertificateId'))))]",
+    "rotatedSecrets": [
+      "pg-app-password",
+      "pg-migrate-password",
+      "database-app-url",
+      "database-migrate-url"
+    ],
+    "secretGrants": [
+      {
+        "identity": "id-mawica-prd-app",
+        "secret": "database-app-url"
+      },
+      {
+        "identity": "id-mawica-prd-app",
+        "secret": "better-auth-secret"
+      },
+      {
+        "identity": "id-mawica-prd-app",
+        "secret": "welcome-pepper"
+      },
+      {
+        "identity": "id-mawica-prd-app",
+        "secret": "rate-limit-salt"
+      },
+      {
+        "identity": "id-mawica-prd-dbroles",
+        "secret": "database-url"
+      },
+      {
+        "identity": "id-mawica-prd-dbroles",
+        "secret": "pg-app-password"
+      },
+      {
+        "identity": "id-mawica-prd-dbroles",
+        "secret": "pg-migrate-password"
+      },
+      {
+        "identity": "id-mawica-prd-migrate",
+        "secret": "database-migrate-url"
+      },
+      {
+        "identity": "id-mawica-prd-app",
+        "secret": "resend-api-key"
+      },
+      {
+        "identity": "id-mawica-prd-app",
+        "secret": "beta-tester-allowlist"
+      },
+      {
+        "identity": "id-mawica-prd-app",
+        "secret": "turnstile-secret-key"
+      }
+    ],
+    "ghIdName": "id-mawica-prd-github",
+    "contributor": "b24988ac-6180-42a0-ab88-20f7382dd24c",
+    "joinRoleName": "[guid(resourceGroup().id, 'mawica-aca-environment-join')]",
+    "pgHost": "[concat(variables('pgName'), '.postgres.database.azure.com')]",
+    "rotate": "[not(empty(parameters('appDbPassword')))]",
+    "kvSecret": {
+      "admin": "[concat(variables('kvUri'), 'database-url')]",
+      "app": "[concat(variables('kvUri'), 'database-app-url')]",
+      "migrate": "[concat(variables('kvUri'), 'database-migrate-url')]",
+      "appPw": "[concat(variables('kvUri'), 'pg-app-password')]",
+      "migratePw": "[concat(variables('kvUri'), 'pg-migrate-password')]"
+    },
+    "copy": [
+      {
+        "name": "ipRules",
+        "count": "[length(parameters('ingressAllowCidrs'))]",
+        "input": {
+          "name": "[parameters('ingressAllowCidrs')[copyIndex('ipRules')].name]",
+          "ipAddressRange": "[parameters('ingressAllowCidrs')[copyIndex('ipRules')].cidr]",
+          "action": "Allow",
+          "description": "[if(contains(parameters('ingressAllowCidrs')[copyIndex('ipRules')], 'description'), parameters('ingressAllowCidrs')[copyIndex('ipRules')].description, 'production pre-launch access (removed at launch)')]"
+        }
+      }
+    ],
+    "aiName": "appi-mawica-prd",
+    "lawName": "log-mawica-prd",
+    "appIdName": "id-mawica-prd-app",
+    "opsJob": "caj-mawica-prd-ops",
+    "opsIdName": "id-mawica-prd-ops",
+    "opsId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mawica-prd-ops')]",
+    "regName": "[concat('stmawicaprdreg', variables('suffix'))]",
+    "regContainer": "deletion-registry",
+    "regBlobUrl": "[concat('https://', variables('regName'), '.blob.core.windows.net/', variables('regContainer'), '/registry.jsonl')]",
+    "blobContributor": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
+    "vnetName": "vnet-mawica-prd",
+    "acaSubnetId": "[resourceId('Microsoft.Network/virtualNetworks/subnets', 'vnet-mawica-prd', 'snet-aca')]",
+    "opsSecretGrants": [
+      {
+        "identity": "id-mawica-prd-ops",
+        "secret": "database-app-url"
+      },
+      {
+        "identity": "id-mawica-prd-ops",
+        "secret": "welcome-pepper"
+      },
+      {
+        "identity": "id-mawica-prd-ops",
+        "secret": "rate-limit-salt"
+      }
+    ]
+  },
+  "resources": [
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[variables('rolesIdName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[variables('migrateIdName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', variables('acrName')), variables('rolesIdName'), variables('acrPull'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "copy": {
+        "name": "rolesAcrPull",
+        "count": 1
+      },
+      "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
+      "dependsOn": [
+        "[variables('rolesId')]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('acrPull'))]",
+        "principalId": "[reference(variables('rolesId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "Role-setup job: pull images from the Mawica registry only."
+      }
+    },
+    {
+      "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', variables('acrName')), variables('migrateIdName'), variables('acrPull'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "copy": {
+        "name": "migrateAcrPull",
+        "count": 1
+      },
+      "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
+      "dependsOn": [
+        "[variables('migrateId')]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('acrPull'))]",
+        "principalId": "[reference(variables('migrateId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "Migration job: pull images from the Mawica registry only."
+      }
+    },
+    {
+      "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', variables('acrName')), variables('appIdName'), variables('acrPull'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "copy": {
+        "name": "appAcrPull",
+        "count": 1
+      },
+      "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('acrPull'))]",
+        "principalId": "[reference(variables('appId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "The Mawica web app may pull images from this registry only (created before the app; the app pulls by digest)."
+      }
+    },
+    {
+      "copy": {
+        "name": "secretGrants",
+        "count": "[length(variables('secretGrants'))]"
+      },
+      "condition": "[or(contains(parameters('existingSecrets'), variables('secretGrants')[copyIndex()].secret), and(variables('rotate'), contains(variables('rotatedSecrets'), variables('secretGrants')[copyIndex()].secret)))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), variables('secretGrants')[copyIndex()].secret), variables('secretGrants')[copyIndex()].identity, variables('kvSecretsUser'))]",
+      "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/', variables('secretGrants')[copyIndex()].secret)]",
+      "dependsOn": [
+        "[variables('rolesId')]",
+        "[variables('migrateId')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'pg-app-password')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'pg-migrate-password')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'database-app-url')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'database-migrate-url')]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('kvSecretsUser'))]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('secretGrants')[copyIndex()].identity), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "[concat('Read this one secret only (', variables('secretGrants')[copyIndex()].identity, ').')]"
+      }
+    },
+    {
+      "condition": "[variables('rotate')]",
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[concat(variables('kvName'), '/pg-app-password')]",
+      "properties": {
+        "contentType": "password for database role mawica_app (runtime)",
+        "value": "[parameters('appDbPassword')]"
+      }
+    },
+    {
+      "condition": "[variables('rotate')]",
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[concat(variables('kvName'), '/pg-migrate-password')]",
+      "properties": {
+        "contentType": "password for database role mawica_migrator (migrations only)",
+        "value": "[parameters('migrateDbPassword')]"
+      }
+    },
+    {
+      "condition": "[variables('rotate')]",
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[concat(variables('kvName'), '/database-app-url')]",
+      "properties": {
+        "contentType": "runtime connection string: role mawica_app, TLS with full certificate verification",
+        "value": "[concat('postgresql://mawica_app:', parameters('appDbPassword'), '@', variables('pgHost'), ':5432/mawica?sslmode=verify-full')]"
+      }
+    },
+    {
+      "condition": "[variables('rotate')]",
+      "type": "Microsoft.KeyVault/vaults/secrets",
+      "apiVersion": "2023-07-01",
+      "name": "[concat(variables('kvName'), '/database-migrate-url')]",
+      "properties": {
+        "contentType": "migration connection string: role mawica_migrator, TLS required",
+        "value": "[concat('postgresql://mawica_migrator:', parameters('migrateDbPassword'), '@', variables('pgHost'), ':5432/mawica?sslmode=require&sslaccept=strict')]"
+      }
+    },
+    {
+      "condition": true,
+      "type": "Microsoft.App/jobs",
+      "apiVersion": "2024-03-01",
+      "name": "[variables('rolesJob')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[variables('rolesId')]": {}
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'pg-app-password')]",
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'pg-migrate-password')]",
+        "secretGrants",
+        "rolesAcrPull"
+      ],
+      "properties": {
+        "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "registries": [
+            {
+              "server": "[variables('acrServer')]",
+              "identity": "[variables('rolesId')]"
+            }
+          ],
+          "triggerType": "Manual",
+          "replicaTimeout": 300,
+          "replicaRetryLimit": 0,
+          "manualTriggerConfig": {
+            "parallelism": 1,
+            "replicaCompletionCount": 1
+          },
+          "secrets": [
+            {
+              "name": "admin-url",
+              "keyVaultUrl": "[variables('kvSecret').admin]",
+              "identity": "[variables('rolesId')]"
+            },
+            {
+              "name": "app-pw",
+              "keyVaultUrl": "[variables('kvSecret').appPw]",
+              "identity": "[variables('rolesId')]"
+            },
+            {
+              "name": "migrate-pw",
+              "keyVaultUrl": "[variables('kvSecret').migratePw]",
+              "identity": "[variables('rolesId')]"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "roles",
+              "image": "[parameters('rolesImage')]",
+              "resources": {
+                "cpu": 0.25,
+                "memory": "0.5Gi"
+              },
+              "command": [
+                "/bin/sh",
+                "-c",
+                "set -e; echo \"$ROLES_SQL_B64\" | base64 -d > /tmp/roles.sql; echo \"$PG_ROOT_CAS_B64\" | base64 -d > /tmp/roots.pem; TLS='sslmode=verify-full sslrootcert=/tmp/roots.pem'; H=$(printf %s \"$ADMIN_URL\" | sed -E 's#^[^@]*@([^:/?]+).*#\\1#'); case \"$H\" in *.postgres.database.azure.com) ;; *) echo 'unexpected database host'; exit 1 ;; esac; psql \"$ADMIN_URL&sslmode=verify-full&sslrootcert=/tmp/roots.pem\" -X -q -v ON_ERROR_STOP=1 -v app_password=\"$APP_PW\" -v migrate_password=\"$MIGRATE_PW\" -v dbname=mawica -f /tmp/roles.sql; echo ROLES_OK; PGPASSWORD=\"$APP_PW\" psql \"host=$H port=5432 dbname=mawica user=mawica_app $TLS\" -X -q -v ON_ERROR_STOP=1 -c \"DO \\$c\\$ BEGIN IF current_user <> 'mawica_app' OR current_database() <> 'mawica' OR NOT (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()) OR NOT has_schema_privilege('public','USAGE') OR has_schema_privilege('public','CREATE') OR has_database_privilege(current_database(),'CREATE') OR (SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname = current_user) THEN RAISE EXCEPTION 'APP_CHECK failed'; END IF; END \\$c\\$;\"; echo APP_CHECK_OK; PGPASSWORD=\"$MIGRATE_PW\" psql \"host=$H port=5432 dbname=mawica user=mawica_migrator $TLS\" -X -q -v ON_ERROR_STOP=1 -c \"DO \\$c\\$ BEGIN IF current_user <> 'mawica_migrator' OR current_database() <> 'mawica' OR NOT (SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()) OR NOT has_schema_privilege('public','CREATE') OR has_database_privilege(current_database(),'CREATE') OR (SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname = current_user) THEN RAISE EXCEPTION 'MIGRATOR_CHECK failed'; END IF; END \\$c\\$;\"; echo MIGRATOR_CHECK_OK; rm -f /tmp/roles.sql /tmp/roots.pem; echo CHECKS_OK"
+              ],
+              "env": [
+                {
+                  "name": "ADMIN_URL",
+                  "secretRef": "admin-url"
+                },
+                {
+                  "name": "APP_PW",
+                  "secretRef": "app-pw"
+                },
+                {
+                  "name": "MIGRATE_PW",
+                  "secretRef": "migrate-pw"
+                },
+                {
+                  "name": "ROLES_SQL_B64",
+                  "value": "[parameters('rolesSqlB64')]"
+                },
+                {
+                  "name": "PG_ROOT_CAS_B64",
+                  "value": "[parameters('pgRootCasB64')]"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "condition": true,
+      "type": "Microsoft.App/jobs",
+      "apiVersion": "2024-03-01",
+      "name": "[variables('migrateJob')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[variables('migrateId')]": {}
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'database-migrate-url')]",
+        "secretGrants",
+        "migrateAcrPull"
+      ],
+      "properties": {
+        "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "registries": [
+            {
+              "server": "[variables('acrServer')]",
+              "identity": "[variables('migrateId')]"
+            }
+          ],
+          "triggerType": "Manual",
+          "replicaTimeout": 600,
+          "replicaRetryLimit": 0,
+          "manualTriggerConfig": {
+            "parallelism": 1,
+            "replicaCompletionCount": 1
+          },
+          "secrets": [
+            {
+              "name": "database-migrate-url",
+              "keyVaultUrl": "[variables('kvSecret').migrate]",
+              "identity": "[variables('migrateId')]"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "migrate",
+              "image": "[parameters('migrateImage')]",
+              "resources": {
+                "cpu": 0.5,
+                "memory": "1Gi"
+              },
+              "env": [
+                {
+                  "name": "NODE_ENV",
+                  "value": "production"
+                },
+                {
+                  "name": "DATABASE_URL",
+                  "secretRef": "database-migrate-url"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "condition": "[parameters('deployWebApp')]",
+      "type": "Microsoft.App/containerApps",
+      "apiVersion": "2024-03-01",
+      "name": "[variables('appName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[variables('appId')]": {}
+        }
+      },
+      "dependsOn": [
+        "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'database-app-url')]",
+        "secretGrants",
+        "appAcrPull"
+      ],
+      "properties": {
+        "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "registries": [
+            {
+              "server": "[variables('acrServer')]",
+              "identity": "[variables('appId')]"
+            }
+          ],
+          "activeRevisionsMode": "[if(empty(parameters('liveRevision')), 'Single', 'Multiple')]",
+          "ingress": "[union(createObject('external', true(), 'targetPort', 8080, 'transport', 'auto', 'allowInsecure', false()), if(empty(parameters('customDomainName')), createObject(), createObject('customDomains', variables('customDomains'))), if(empty(parameters('ingressAllowCidrs')), createObject(), createObject('ipSecurityRestrictions', variables('ipRules'))), createObject('traffic', if(empty(parameters('liveRevision')), createArray(createObject('latestRevision', true(), 'weight', 100)), createArray(createObject('revisionName', parameters('liveRevision'), 'weight', 100)))))]",
+          "secrets": "[concat(createArray(createObject('name', 'database-app-url', 'keyVaultUrl', variables('kvSecret').app, 'identity', variables('appId')), createObject('name', 'better-auth-secret', 'keyVaultUrl', concat(variables('kvUri'), 'better-auth-secret'), 'identity', variables('appId')), createObject('name', 'welcome-pepper', 'keyVaultUrl', concat(variables('kvUri'), 'welcome-pepper'), 'identity', variables('appId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('appId'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'resend-api-key', 'keyVaultUrl', concat(variables('kvUri'), 'resend-api-key'), 'identity', variables('appId'))), createArray()), if(parameters('betaAllowlistReady'), createArray(createObject('name', 'beta-tester-allowlist', 'keyVaultUrl', concat(variables('kvUri'), 'beta-tester-allowlist'), 'identity', variables('appId'))), createArray()), if(contains(parameters('existingSecrets'), 'turnstile-secret-key'), createArray(createObject('name', 'turnstile-secret-key', 'keyVaultUrl', concat(variables('kvUri'), 'turnstile-secret-key'), 'identity', variables('appId'))), createArray()))]"
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "web",
+              "image": "[parameters('webImage')]",
+              "resources": {
+                "cpu": 0.5,
+                "memory": "1Gi"
+              },
+              "env": "[concat(createArray(createObject('name', 'NODE_ENV', 'value', 'production'), createObject('name', 'HOSTNAME', 'value', '0.0.0.0'), createObject('name', 'PORT', 'value', '8080'), createObject('name', 'DATABASE_URL', 'secretRef', 'database-app-url'), createObject('name', 'DATABASE_POOL_MAX', 'value', '5'), createObject('name', 'BETTER_AUTH_SECRET', 'secretRef', 'better-auth-secret'), createObject('name', 'WELCOME_PEPPER', 'secretRef', 'welcome-pepper'), createObject('name', 'RATE_LIMIT_SALT', 'secretRef', 'rate-limit-salt')), createArray(createObject('name', 'NEXT_PUBLIC_SITE_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl'))), createObject('name', 'BETTER_AUTH_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl')))), createArray(createObject('name', 'MAWICA_DEPLOY_ENV', 'value', 'production'), createObject('name', 'TRUSTED_PROXY_HOPS', 'value', '1'), createObject('name', 'EMAIL_PROVIDER', 'value', parameters('emailProvider')), createObject('name', 'MAWICA_DISABLE_EXTERNAL_EMAIL', 'value', parameters('disableExternalEmail')), createObject('name', 'EMAIL_DELIVERY_ENABLED', 'value', parameters('emailDeliveryEnabled'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'EMAIL_FROM_AUTH', 'value', parameters('emailFromAuth')), createObject('name', 'RESEND_API_KEY', 'secretRef', 'resend-api-key')), createArray()), if(or(empty(parameters('moderationNotifyEmail')), not(equals(parameters('emailProvider'), 'resend'))), createArray(), createArray(createObject('name', 'MODERATION_NOTIFY_EMAIL', 'value', parameters('moderationNotifyEmail')))), if(empty(parameters('authTrustedOrigins')), createArray(), createArray(createObject('name', 'AUTH_TRUSTED_ORIGINS', 'value', parameters('authTrustedOrigins')))), if(parameters('betaAllowlistReady'), createArray(createObject('name', 'MAWICA_BETA_ALLOWLIST', 'secretRef', 'beta-tester-allowlist')), createArray()), createArray(createObject('name', 'MAWICA_REGISTRATION_MODE', 'value', parameters('registrationMode')), createObject('name', 'MAWICA_RELEASE', 'value', parameters('releaseMode')), createObject('name', 'TURNSTILE_ENABLED', 'value', parameters('turnstileEnabled'))), if(and(contains(parameters('existingSecrets'), 'turnstile-secret-key'), not(empty(parameters('turnstileSiteKey')))), createArray(createObject('name', 'TURNSTILE_SITE_KEY', 'value', parameters('turnstileSiteKey')), createObject('name', 'TURNSTILE_SECRET_KEY', 'secretRef', 'turnstile-secret-key')), createArray()), if(equals(parameters('restoreLock'), '1'), createArray(createObject('name', 'MAWICA_RESTORE_LOCK', 'value', '1')), createArray()))]",
+              "probes": [
+                {
+                  "type": "Startup",
+                  "httpGet": {
+                    "path": "/api/health",
+                    "port": 8080
+                  },
+                  "initialDelaySeconds": 3,
+                  "periodSeconds": 5,
+                  "timeoutSeconds": 5,
+                  "failureThreshold": 24
+                },
+                {
+                  "type": "Readiness",
+                  "httpGet": {
+                    "path": "/api/health",
+                    "port": 8080
+                  },
+                  "periodSeconds": 15,
+                  "timeoutSeconds": 5,
+                  "failureThreshold": 3
+                },
+                {
+                  "type": "Liveness",
+                  "httpGet": {
+                    "path": "/api/health",
+                    "port": 8080
+                  },
+                  "periodSeconds": 30,
+                  "timeoutSeconds": 5,
+                  "failureThreshold": 3
+                }
+              ]
+            }
+          ],
+          "scale": {
+            "minReplicas": "[parameters('minReplicas')]",
+            "maxReplicas": "[parameters('maxReplicas')]",
+            "rules": [
+              {
+                "name": "http",
+                "http": {
+                  "metadata": {
+                    "concurrentRequests": "30"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "condition": true,
+      "type": "Microsoft.Authorization/roleDefinitions",
+      "apiVersion": "2022-04-01",
+      "name": "[variables('joinRoleName')]",
+      "properties": {
+        "roleName": "[concat('Mawica production: join Container Apps environment (', resourceGroup().name, ')')]",
+        "description": "Lets the GitHub deploy identity attach app/job revisions to cae-mawica-prd. Nothing else.",
+        "type": "CustomRole",
+        "assignableScopes": [
+          "[resourceGroup().id]"
+        ],
+        "permissions": [
+          {
+            "actions": [
+              "Microsoft.App/managedEnvironments/read",
+              "Microsoft.App/managedEnvironments/join/action"
+            ],
+            "notActions": []
+          }
+        ]
+      }
+    },
+    {
+      "condition": true,
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.App/managedEnvironments', variables('envName')), variables('ghIdName'), variables('joinRoleName'))]",
+      "scope": "[concat('Microsoft.App/managedEnvironments/', variables('envName'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Authorization/roleDefinitions', variables('joinRoleName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[resourceId('Microsoft.Authorization/roleDefinitions', variables('joinRoleName'))]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('ghIdName')), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal"
+      }
+    },
+    {
+      "condition": true,
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.App/jobs', variables('migrateJob')), variables('ghIdName'), variables('contributor'))]",
+      "scope": "[concat('Microsoft.App/jobs/', variables('migrateJob'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.App/jobs', variables('migrateJob'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('contributor'))]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('ghIdName')), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "GitHub Actions may update the image of, and start, the migration job only."
+      }
+    },
+    {
+      "condition": "[parameters('deployWebApp')]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.App/containerApps', variables('appName')), variables('ghIdName'), variables('contributor'))]",
+      "scope": "[concat('Microsoft.App/containerApps/', variables('appName'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.App/containerApps', variables('appName'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('contributor'))]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('ghIdName')), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "GitHub Actions may update this one container app only."
+      }
+    },
+    {
+      "condition": "[not(empty(parameters('alertEmail')))]",
+      "type": "Microsoft.Insights/actionGroups",
+      "apiVersion": "2023-01-01",
+      "name": "ag-mawica-prd",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "properties": {
+        "groupShortName": "mawicaprd",
+        "enabled": true,
+        "emailReceivers": [
+          {
+            "name": "owner",
+            "emailAddress": "[parameters('alertEmail')]",
+            "useCommonAlertSchema": true
+          }
+        ]
+      }
+    },
+    {
+      "condition": "[and(not(empty(parameters('alertEmail'))), empty(parameters('ingressAllowCidrs')))]",
+      "type": "Microsoft.Insights/webtests",
+      "apiVersion": "2022-06-15",
+      "name": "webtest-mawica-prd-health",
+      "location": "[parameters('location')]",
+      "tags": "[union(variables('tags'), createObject(concat('hidden-link:', resourceId('Microsoft.Insights/components', variables('aiName'))), 'Resource'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.App/containerApps', variables('appName'))]"
+      ],
+      "properties": {
+        "SyntheticMonitorId": "webtest-mawica-prd-health",
+        "Name": "mawica production /api/health",
+        "Enabled": true,
+        "Frequency": 900,
+        "Timeout": 30,
+        "Kind": "standard",
+        "RetryEnabled": true,
+        "Locations": [
+          {
+            "Id": "emea-au-syd-edge"
+          },
+          {
+            "Id": "apac-sg-sin-azr"
+          }
+        ],
+        "Request": {
+          "RequestUrl": "[concat(if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl')), '/api/health')]",
+          "HttpVerb": "GET",
+          "ParseDependentRequests": false
+        },
+        "ValidationRules": {
+          "ExpectedHttpStatusCode": 200,
+          "SSLCheck": true,
+          "SSLCertRemainingLifetimeCheck": 14
+        }
+      }
+    },
+    {
+      "condition": "[and(not(empty(parameters('alertEmail'))), empty(parameters('ingressAllowCidrs')))]",
+      "type": "Microsoft.Insights/metricAlerts",
+      "apiVersion": "2018-03-01",
+      "name": "alert-mawica-prd-health-down",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/webtests', 'webtest-mawica-prd-health')]",
+        "[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-prd')]"
+      ],
+      "properties": {
+        "description": "Production /api/health failing from both test locations.",
+        "severity": 1,
+        "enabled": true,
+        "scopes": [
+          "[resourceId('Microsoft.Insights/webtests', 'webtest-mawica-prd-health')]",
+          "[resourceId('Microsoft.Insights/components', variables('aiName'))]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "odata.type": "Microsoft.Azure.Monitor.WebtestLocationAvailabilityCriteria",
+          "webTestId": "[resourceId('Microsoft.Insights/webtests', 'webtest-mawica-prd-health')]",
+          "componentId": "[resourceId('Microsoft.Insights/components', variables('aiName'))]",
+          "failedLocationCount": 2
+        },
+        "actions": [
+          {
+            "actionGroupId": "[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-prd')]"
+          }
+        ]
+      }
+    },
+    {
+      "condition": "[not(empty(parameters('alertEmail')))]",
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-server-errors",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-prd')]"
+      ],
+      "properties": {
+        "description": "More than 10 server errors (instrumentation onRequestError, scope=server_error) in 15 minutes.",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[resourceId('Microsoft.OperationalInsights/workspaces', variables('lawName'))]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "union isfuzzy=true ContainerAppConsoleLogs_CL, (datatable(TimeGenerated:datetime, Log_s:string, Reason_s:string)[]) | where column_ifexists('ContainerAppName_s', '') == 'ca-mawica-prd' and Log_s has '\"scope\":\"server_error\"'",
+              "timeAggregation": "Count",
+              "operator": "GreaterThan",
+              "threshold": 10,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              }
+            }
+          ]
+        },
+        "actions": {
+          "actionGroups": [
+            "[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-prd')]"
+          ]
+        }
+      }
+    },
+    {
+      "condition": "[not(empty(parameters('alertEmail')))]",
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-auth-abuse",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-prd')]"
+      ],
+      "properties": {
+        "description": "Abnormal sign-in activity in 15 minutes: more than 30 sign-in code emails, any email send refused by the global email cap (cost protection), or more than 50 failed Turnstile checks. Counts fixed log codes only (no addresses).",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[resourceId('Microsoft.OperationalInsights/workspaces', variables('lawName'))]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "union isfuzzy=true ContainerAppConsoleLogs_CL, (datatable(TimeGenerated:datetime, Log_s:string, Reason_s:string)[]) | where column_ifexists('ContainerAppName_s', '') == 'ca-mawica-prd' and (Log_s has '\"event\":\"email.send\"' or Log_s has '\"event\":\"turnstile.verify\"') | summarize codes=countif(Log_s has '\"purpose\":\"auth-code\"'), capped=countif(Log_s has '\"outcome\":\"rate_limited\"'), challengeFails=countif(Log_s has '\"event\":\"turnstile.verify\"' and Log_s has '\"outcome\":\"fail\"') | where codes > 30 or capped > 0 or challengeFails > 50",
+              "timeAggregation": "Count",
+              "operator": "GreaterThan",
+              "threshold": 0,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              }
+            }
+          ]
+        },
+        "actions": {
+          "actionGroups": [
+            "[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-prd')]"
+          ]
+        }
+      }
+    },
+    {
+      "condition": "[not(empty(parameters('alertEmail')))]",
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-restarts",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-prd')]"
+      ],
+      "properties": {
+        "description": "Web container restarted or failed probes 3+ times in 15 minutes.",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[resourceId('Microsoft.OperationalInsights/workspaces', variables('lawName'))]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "union isfuzzy=true ContainerAppSystemLogs_CL, (datatable(TimeGenerated:datetime, Log_s:string, Reason_s:string)[]) | where column_ifexists('ContainerAppName_s', '') == 'ca-mawica-prd' and (Reason_s in ('ContainerTerminated','ContainerCrashing','ProbeFailed') or Log_s has 'Probe of')",
+              "timeAggregation": "Count",
+              "operator": "GreaterThanOrEqual",
+              "threshold": 3,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              }
+            }
+          ]
+        },
+        "actions": {
+          "actionGroups": [
+            "[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-prd')]"
+          ]
+        }
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[variables('opsIdName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', variables('acrName')), variables('opsIdName'), variables('acrPull'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "copy": {
+        "name": "opsAcrPull",
+        "count": 1
+      },
+      "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
+      "dependsOn": [
+        "[variables('opsId')]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('acrPull'))]",
+        "principalId": "[reference(variables('opsId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "Operator job: pull images from the Mawica registry only."
+      }
+    },
+    {
+      "copy": {
+        "name": "opsSecretGrants",
+        "count": "[length(variables('opsSecretGrants'))]"
+      },
+      "condition": "[and(parameters('deployAdminJob'), contains(parameters('existingSecrets'), variables('opsSecretGrants')[copyIndex()].secret))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), variables('opsSecretGrants')[copyIndex()].secret), variables('opsSecretGrants')[copyIndex()].identity, variables('kvSecretsUser'))]",
+      "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/', variables('opsSecretGrants')[copyIndex()].secret)]",
+      "dependsOn": [
+        "[variables('opsId')]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('kvSecretsUser'))]",
+        "principalId": "[reference(variables('opsId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "[concat('Operator job: read this one secret only (', variables('opsSecretGrants')[copyIndex()].secret, ').')]"
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.Network/virtualNetworks/subnets",
+      "apiVersion": "2024-05-01",
+      "name": "[concat(variables('vnetName'), '/snet-aca')]",
+      "properties": {
+        "addressPrefix": "10.50.0.0/27",
+        "delegations": [
+          {
+            "name": "aca",
+            "properties": {
+              "serviceName": "Microsoft.App/environments"
+            }
+          }
+        ],
+        "serviceEndpoints": [
+          {
+            "service": "Microsoft.Storage",
+            "locations": [
+              "[parameters('location')]"
+            ]
+          }
+        ]
+      },
+      "metadata": {
+        "description": "The Container Apps environment subnet exactly as main.json defines it (address prefix, delegation), plus a Microsoft.Storage service endpoint so the deletion-registry storage firewall can allow this subnet only."
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.Storage/storageAccounts",
+      "apiVersion": "2023-05-01",
+      "name": "[variables('regName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "sku": {
+        "name": "Standard_LRS"
+      },
+      "kind": "StorageV2",
+      "dependsOn": [
+        "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnetName'), 'snet-aca')]"
+      ],
+      "properties": {
+        "accessTier": "Hot",
+        "allowBlobPublicAccess": false,
+        "allowSharedKeyAccess": false,
+        "defaultToOAuthAuthentication": true,
+        "allowCrossTenantReplication": false,
+        "minimumTlsVersion": "TLS1_2",
+        "supportsHttpsTrafficOnly": true,
+        "publicNetworkAccess": "Enabled",
+        "networkAcls": {
+          "defaultAction": "Deny",
+          "bypass": "None",
+          "ipRules": [],
+          "virtualNetworkRules": [
+            {
+              "id": "[variables('acaSubnetId')]",
+              "action": "Allow"
+            }
+          ]
+        },
+        "encryption": {
+          "keySource": "Microsoft.Storage",
+          "services": {
+            "blob": {
+              "enabled": true
+            }
+          }
+        }
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.Storage/storageAccounts/blobServices",
+      "apiVersion": "2023-05-01",
+      "name": "[concat(variables('regName'), '/default')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts', variables('regName'))]"
+      ],
+      "properties": {
+        "deleteRetentionPolicy": {
+          "enabled": true,
+          "days": 30
+        },
+        "containerDeleteRetentionPolicy": {
+          "enabled": true,
+          "days": 30
+        }
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+      "apiVersion": "2023-05-01",
+      "name": "[concat(variables('regName'), '/default/', variables('regContainer'))]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('regName'), 'default')]"
+      ],
+      "properties": {
+        "publicAccess": "None"
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.Storage/storageAccounts/blobServices/containers/immutabilityPolicies",
+      "apiVersion": "2023-05-01",
+      "name": "[concat(variables('regName'), '/default/', variables('regContainer'), '/default')]",
+      "dependsOn": [
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('regName'), 'default', variables('regContainer'))]"
+      ],
+      "properties": {
+        "immutabilityPeriodSinceCreationInDays": "[parameters('registryImmutabilityDays')]",
+        "allowProtectedAppendWrites": true
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('regName'), 'default', variables('regContainer')), variables('opsIdName'), variables('blobContributor'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "copy": {
+        "name": "opsRegistryWriter",
+        "count": 1
+      },
+      "scope": "[concat('Microsoft.Storage/storageAccounts/', variables('regName'), '/blobServices/default/containers/', variables('regContainer'))]",
+      "dependsOn": [
+        "[variables('opsId')]",
+        "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('regName'), 'default', variables('regContainer'))]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('blobContributor'))]",
+        "principalId": "[reference(variables('opsId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "Operator job: append to and read the deletion registry (this container only; the WORM policy forbids changing or deleting entries)."
+      }
+    },
+    {
+      "condition": "[parameters('deployAdminJob')]",
+      "type": "Microsoft.App/jobs",
+      "apiVersion": "2024-03-01",
+      "name": "[variables('opsJob')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[variables('opsId')]": {}
+        }
+      },
+      "dependsOn": [
+        "opsSecretGrants",
+        "opsAcrPull",
+        "opsRegistryWriter"
+      ],
+      "properties": {
+        "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "registries": [
+            {
+              "server": "[variables('acrServer')]",
+              "identity": "[variables('opsId')]"
+            }
+          ],
+          "triggerType": "Manual",
+          "replicaTimeout": 1800,
+          "replicaRetryLimit": 0,
+          "manualTriggerConfig": {
+            "parallelism": 1,
+            "replicaCompletionCount": 1
+          },
+          "secrets": [
+            {
+              "name": "database-app-url",
+              "keyVaultUrl": "[variables('kvSecret').app]",
+              "identity": "[variables('opsId')]"
+            },
+            {
+              "name": "welcome-pepper",
+              "keyVaultUrl": "[concat(variables('kvUri'), 'welcome-pepper')]",
+              "identity": "[variables('opsId')]"
+            },
+            {
+              "name": "rate-limit-salt",
+              "keyVaultUrl": "[concat(variables('kvUri'), 'rate-limit-salt')]",
+              "identity": "[variables('opsId')]"
+            }
+          ]
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "ops",
+              "image": "[parameters('jobsImage')]",
+              "resources": {
+                "cpu": 0.5,
+                "memory": "1Gi"
+              },
+              "command": [
+                "node_modules/.bin/tsx",
+                "--conditions=react-server",
+                "scripts/ops.mts"
+              ],
+              "args": [
+                "help"
+              ],
+              "env": [
+                {
+                  "name": "NODE_ENV",
+                  "value": "production"
+                },
+                {
+                  "name": "MAWICA_DEPLOY_ENV",
+                  "value": "production"
+                },
+                {
+                  "name": "DATABASE_URL",
+                  "secretRef": "database-app-url"
+                },
+                {
+                  "name": "DATABASE_POOL_MAX",
+                  "value": "2"
+                },
+                {
+                  "name": "WELCOME_PEPPER",
+                  "secretRef": "welcome-pepper"
+                },
+                {
+                  "name": "RATE_LIMIT_SALT",
+                  "secretRef": "rate-limit-salt"
+                },
+                {
+                  "name": "MAWICA_DELETION_REGISTRY_BLOB_URL",
+                  "value": "[variables('regBlobUrl')]"
+                },
+                {
+                  "name": "AZURE_CLIENT_ID",
+                  "value": "[reference(variables('opsId'), '2023-01-31').clientId]"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "outputs": {
+    "appUrl": {
+      "type": "string",
+      "value": "[if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl'))]"
+    },
+    "rolesJob": {
+      "type": "string",
+      "value": "[variables('rolesJob')]"
+    },
+    "migrateJob": {
+      "type": "string",
+      "value": "[variables('migrateJob')]"
+    },
+    "opsJob": {
+      "type": "string",
+      "value": "[if(parameters('deployAdminJob'), variables('opsJob'), '')]"
+    },
+    "deletionRegistryBlobUrl": {
+      "type": "string",
+      "value": "[if(parameters('deployAdminJob'), variables('regBlobUrl'), '')]"
+    }
+  }
+}

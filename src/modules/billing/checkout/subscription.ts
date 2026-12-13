@@ -13,6 +13,8 @@ import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { assertWalletOpen, requestHash } from "@/modules/wallet/engine";
 import { lifecycleStateOf } from "@/modules/billing/lifecycle-core";
 import { IDEMPOTENCY_KEY_RE } from "@/modules/wallet/publish";
+import { billingLivemode } from "@/modules/billing/mode";
+import { modeMatches } from "@/modules/billing/mode";
 
 /**
  * E2C: Plus subscription hosted Checkout (master plan §5). Creates a SubscriptionCheckout attempt and a `mode: "subscription"`
@@ -82,7 +84,7 @@ export function subscriptionCheckoutParams(o: { checkoutId: string; accountId: s
 
 /** The session Stripe returned must be exactly the one we asked for; otherwise nothing is handed to the customer. */
 export function checkSubscriptionSession(s: Stripe.Checkout.Session, o: { checkoutId: string; customerRef: string; price: ResolvedPrice }): string | null {
-  if (s.livemode) return null;
+  if (!modeMatches(s.livemode)) return null;
   if (s.mode !== "subscription" || s.client_reference_id !== o.checkoutId || s.metadata?.mawica_subscription_checkout_id !== o.checkoutId) return null;
   const customer = typeof s.customer === "string" ? s.customer : s.customer?.id;
   if (customer !== o.customerRef) return null;
@@ -143,7 +145,7 @@ export async function createSubscriptionCheckout(user: SessionUser, input: Subsc
     }
     const [row] = await tx.$queryRaw<AttemptRow[]>`
       INSERT INTO "SubscriptionCheckout" ("accountId","customerId","catalogueCode","stripePriceId","amountTotal",currency,"idempotencyKey","requestHash",livemode,"updatedAt")
-      VALUES (${customer.accountId}::uuid, ${customer.billingCustomerId}::uuid, ${code}, ${price.priceId}, ${price.amountCents}, ${price.currency}, ${opts.idempotencyKey}, ${hash}, false, now())
+      VALUES (${customer.accountId}::uuid, ${customer.billingCustomerId}::uuid, ${code}, ${price.priceId}, ${price.amountCents}, ${price.currency}, ${opts.idempotencyKey}, ${hash}, ${billingLivemode()}, now())
       RETURNING id::text, status::text AS status, "requestHash", "catalogueCode", "stripeCheckoutSessionId", "checkoutExpiresAt"`;
     return { kind: "attempt", attempt: row, created: true };
   }, { timeout: 15_000, maxWait: 15_000 });
@@ -221,7 +223,7 @@ export async function getOwnSubscriptionStatus(user: SessionUser, checkoutId: st
     const [s] = await tx.$queryRaw<{ planKey: string; interval: string; state: string; paidThrough: Date | null; cancelAtPeriodEnd: boolean; graceEndsAt: Date | null; graceStartedAt: Date | null; graceInvoiceId: string | null; id: string; accountId: string; livemode: boolean; billingAnchor: Date | null; lastStripeEventAt: Date | null }[]>`
       SELECT id::text, "accountId"::text AS "accountId", "planKey", "interval"::text AS "interval", "entitlementState"::text AS state, livemode, "billingAnchor", "paidThrough",
              "graceStartedAt", "graceEndsAt", "graceInvoiceId", "cancelAtPeriodEnd", "lastStripeEventAt"
-        FROM "BillingSubscription" WHERE "accountId" = ${acc.id}::uuid AND livemode = false AND "entitlementState" <> 'ENDED'
+        FROM "BillingSubscription" WHERE "accountId" = ${acc.id}::uuid AND livemode = ${billingLivemode()} AND "entitlementState" <> 'ENDED'
        ORDER BY ("entitlementState" IN ('PENDING','ACTIVE','GRACE')) DESC, "updatedAt" DESC LIMIT 1`;
     const out: OwnSubscriptionStatus = {
       subscription: s ? {

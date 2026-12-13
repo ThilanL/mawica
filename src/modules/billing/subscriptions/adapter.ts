@@ -1,13 +1,16 @@
 import "server-only";
 import type Stripe from "stripe";
 import type { Prisma } from "@/generated/prisma/client";
+import { db } from "@/lib/db";
 import { CATALOGUE } from "@/modules/billing/catalogue";
 import { lockStripeObject } from "@/modules/billing/checkout/fulfil";
 import { recordInvoicePaymentsTx } from "@/modules/billing/finance";
 import { applyBillingFactTx, BillingFactRejectedError, type VerifiedBillingFact } from "@/modules/billing/lifecycle";
 import { resolveOwnership } from "@/modules/billing/ownership";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
+import { claimSnapshot, snapshotToken, withFreshSnapshot } from "@/modules/billing/stripe-object-sync";
 import { logWebhook } from "@/modules/billing/webhook/log";
+import { billingLivemode, modeMatches, mismatchOutcome } from "@/modules/billing/mode";
 
 /**
  * E2C: the AUTHORITATIVE Stripe → Mawica subscription adapter (master plan §5). It never trusts a webhook payload: it re-fetches the
@@ -29,12 +32,18 @@ import { logWebhook } from "@/modules/billing/webhook/log";
  * (subscription_update) for an IMMEDIATE change → CHANGE_SETTLED / CHANGE_PAYMENT_FAILED; a renewal at the target price of an
  * AT_RENEWAL change → PAYMENT_SUCCEEDED with that price (Phase 3D applies the change at the renewal). Any other price is refused.
  * Callers hold no lock: this takes the per-subscription advisory lock, then Phase 3C locks subscription → wallet.
+ *
+ * P2C (D5): Stripe is read BEFORE the transaction opens (`fetchSubscriptionSnapshot`), and the transaction only applies that snapshot
+ * (`applySubscriptionSnapshot`). The snapshot carries the subscription's sync generation read before the first Stripe read; the apply
+ * claims it (stripe-object-sync.ts), so a snapshot that another one overtook is refused and fetched again, never applied backwards.
+ * P2C (D4): the sweep's snapshot also lists the subscription's paid invoices and retrieves those not yet recorded as payments, so a
+ * missed invoice.paid for an older invoice still becomes exactly one BillingPayment (payment record only: no entitlement fact).
  */
 
 type Tx = Prisma.TransactionClient;
 
 export type SubscriptionSyncOutcome =
-  | "SYNCED" | "NO_CHANGE" | "NOT_MAWICA_SUBSCRIPTION" | "LIVE_MODE" | "OWNERSHIP_MISMATCH" | "PRICE_MISMATCH" | "INVOICE_MISMATCH"
+  | "SYNCED" | "NO_CHANGE" | "NOT_MAWICA_SUBSCRIPTION" | "LIVE_MODE" | "TEST_MODE" | "OWNERSHIP_MISMATCH" | "PRICE_MISMATCH" | "INVOICE_MISMATCH"
   | "SECOND_LIVE_SUBSCRIPTION" | "CHECKOUT_EXPIRED" | "AWAITING_PAYMENT" | "FACT_REJECTED";
 
 export type SubscriptionSyncResult = { status: "PROCESSED" | "IGNORED"; outcome: SubscriptionSyncOutcome; applied: string[] };
@@ -62,7 +71,7 @@ export type OpenChangePrice = { id: string; effectiveMode: "IMMEDIATE" | "AT_REN
 
 /** Pure: the facts one invoice proves for one local subscription (exported for tests). `change`: its open IMMEDIATE change, if any. */
 export function invoiceFacts(invoice: Stripe.Invoice, local: { accountId: string; subscriptionRef: string; priceId: string; amount: number }, failedAt: Date, change?: OpenChangePrice): VerifiedBillingFact[] | "MISMATCH" | "SKIP" {
-  if (invoice.livemode || subscriptionOfInvoice(invoice) !== local.subscriptionRef) return "MISMATCH";
+  if (!modeMatches(invoice.livemode) || subscriptionOfInvoice(invoice) !== local.subscriptionRef) return "MISMATCH";
   if (invoice.billing_reason === "subscription_update") {
     if (!change || change.effectiveMode !== "IMMEDIATE") return "SKIP"; // not a Mawica-requested change: never treated as settlement
     const line = lineFor(invoice, change.priceId);
@@ -152,20 +161,67 @@ function ignored(outcome: SubscriptionSyncOutcome): SubscriptionSyncResult {
   return { status: "IGNORED", outcome, applied: [] };
 }
 
+/** Everything one sync needs from Stripe, read with no transaction open. `token`: the generation read before the first Stripe read. */
+export type SubscriptionSnapshot = { ref: string; token: number; sub: Stripe.Subscription; invoices: Stripe.Invoice[]; history: Stripe.Invoice[] };
+
+/** How far back the D4 history scan starts, before the local subscription row was created (Stripe and our clocks differ slightly). */
+const HISTORY_SLACK_S = 2 * 86_400;
+/** At most this many pages of 100 paid invoices per subscription and run (about 8 years of monthly invoices per page). */
+const HISTORY_MAX_PAGES = 3;
+
 /**
- * Re-fetches subscription `ref` (and `invoice` when given, plus the subscription's latest invoice) and applies what they prove.
+ * Reads subscription `ref` (and `invoice`, when the caller already re-fetched it, plus the subscription's latest invoice) from Stripe.
+ * `token` must have been read BEFORE any Stripe read in this operation (callers that re-fetch an invoice first pass it in).
+ * `history`: also list paid invoices since the local row's creation and retrieve those without a recorded payment (D4, sweep only).
+ */
+export async function fetchSubscriptionSnapshot(ref: string, opts: { invoice?: Stripe.Invoice; token?: number; history?: boolean } = {}): Promise<SubscriptionSnapshot> {
+  const token = opts.token ?? await snapshotToken(ref);
+  const gw = stripeGateway();
+  const sub = await gw.retrieveSubscription(ref);
+  const invoices: Stripe.Invoice[] = [];
+  if (opts.invoice?.id) invoices.push(opts.invoice);
+  const latest = idOf(sub.latest_invoice);
+  if (latest && latest !== opts.invoice?.id) invoices.push(await gw.retrieveInvoice(latest));
+  const history: Stripe.Invoice[] = [];
+  if (opts.history && modeMatches(sub.livemode) && sub.id === ref) {
+    const [row] = await db.$queryRaw<{ createdAt: Date }[]>`SELECT "createdAt" FROM "BillingSubscription" WHERE "stripeSubscriptionId" = ${ref}`;
+    if (row) {
+      const known = new Set(invoices.map((i) => i.id));
+      const missing: string[] = [];
+      let after: string | undefined;
+      for (let page = 0; page < HISTORY_MAX_PAGES; page++) {
+        const res = await gw.listPaidSubscriptionInvoices(ref, { createdGte: Math.floor(row.createdAt.getTime() / 1000) - HISTORY_SLACK_S, startingAfter: after });
+        const ids = res.data.map((i) => i.id).filter((id): id is string => typeof id === "string" && !known.has(id));
+        if (ids.length) {
+          const recorded = await db.$queryRaw<{ id: string }[]>`SELECT DISTINCT "stripeInvoiceId" AS id FROM "BillingPayment" WHERE "stripeInvoiceId" = ANY(${ids}::text[])`;
+          const have = new Set(recorded.map((r) => r.id));
+          missing.push(...ids.filter((id) => !have.has(id)));
+        }
+        if (!res.hasMore || res.data.length === 0) break;
+        after = res.data[res.data.length - 1].id;
+      }
+      for (const id of missing) history.push(await gw.retrieveInvoice(id));
+    }
+  }
+  return { ref, token, sub, invoices, history };
+}
+
+/**
+ * Applies a snapshot inside the caller's transaction (the webhook claim, or the sweep's own). No Stripe call. Throws
+ * StaleSnapshotError when another snapshot of the subscription was applied since this one was fetched (the caller fetches again).
  * `eventAt` is Stripe's time for the triggering event (the failure time for a payment_failed event; the sweep passes its clock).
  */
-export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Date; now: Date; invoice?: Stripe.Invoice }): Promise<SubscriptionSyncResult> {
+export async function applySubscriptionSnapshot(tx: Tx, snap: SubscriptionSnapshot, opts: { eventAt: Date; now: Date }): Promise<SubscriptionSyncResult> {
+  const ref = snap.ref;
   await lockStripeObject(tx, ref);
-  const sub = await stripeGateway().retrieveSubscription(ref);
-  if (sub.livemode) return ignored("LIVE_MODE");
+  await claimSnapshot(tx, ref, snap.token);
+  const sub = snap.sub;
+  if (!modeMatches(sub.livemode)) return ignored(mismatchOutcome(sub.livemode));
   if (sub.id !== ref) return ignored("NOT_MAWICA_SUBSCRIPTION");
-
   let local = await localRow(tx, ref);
   const attempt = await attemptFor(tx, sub);
   if (!local && !attempt) return { status: "IGNORED", outcome: "NOT_MAWICA_SUBSCRIPTION", applied: [] };
-  const owner = await resolveOwnership(tx, sub as unknown as Record<string, unknown>, false);
+  const owner = await resolveOwnership(tx, sub as unknown as Record<string, unknown>, billingLivemode());
   const accountId = local?.accountId ?? attempt!.accountId;
   if (owner.kind !== "owned" || owner.accountId !== accountId || (attempt && (attempt.accountId !== accountId || attempt.customerId !== owner.billingCustomerId))) return ignored("OWNERSHIP_MISMATCH");
 
@@ -189,7 +245,7 @@ export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Dat
     }
     await tx.$executeRaw`
       INSERT INTO "BillingSubscription" ("accountId","customerId","stripeSubscriptionId","stripePriceId","catalogueCode","planKey","interval","stripeStatus","entitlementState",livemode,"updatedAt")
-      VALUES (${accountId}::uuid, ${attempt!.customerId}::uuid, ${sub.id}, ${priceId}, ${entry.code}, ${entry.plan}, ${entry.interval === "year" ? "YEAR" : "MONTH"}::"BillingInterval", ${sub.status.slice(0, 32)}, 'PENDING', false, now())`;
+      VALUES (${accountId}::uuid, ${attempt!.customerId}::uuid, ${sub.id}, ${priceId}, ${entry.code}, ${entry.plan}, ${entry.interval === "year" ? "YEAR" : "MONTH"}::"BillingInterval", ${sub.status.slice(0, 32)}, 'PENDING', ${billingLivemode()}, now())`;
     local = (await localRow(tx, ref))!;
   }
   // The amount every create/cycle invoice must show for the CURRENT plan: the attempt's server-resolved amount while the plan is the one
@@ -209,13 +265,8 @@ export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Dat
   };
 
   // Invoices first (activation, renewal, failure), then status (cancellation, suspension, end), so an end never precedes a payment.
-  const invoiceIds = new Set<string>();
-  const invoices: Stripe.Invoice[] = [];
-  if (opts.invoice?.id) { invoiceIds.add(opts.invoice.id); invoices.push(opts.invoice); }
-  const latest = idOf(sub.latest_invoice);
-  if (latest && !invoiceIds.has(latest)) invoices.push(await stripeGateway().retrieveInvoice(latest));
   let mismatch = false;
-  for (const inv of invoices) {
+  for (const inv of snap.invoices) {
     let facts = invoiceFacts(inv, { accountId, subscriptionRef: sub.id, priceId, amount }, opts.eventAt, change);
     if (facts === "MISMATCH" && change?.effectiveMode === "AT_RENEWAL") {
       facts = invoiceFacts(inv, { accountId, subscriptionRef: sub.id, priceId: change.priceId, amount: change.amount }, opts.eventAt);
@@ -225,6 +276,17 @@ export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Dat
     for (const f of facts) await apply(f);
     // E2E: a verified paid invoice is also a payment record (refunds and reconciliation); idempotent on the charge.
     if (inv.status === "paid") await recordInvoicePaymentsTx(tx, inv, { accountId, subscriptionId: local!.id });
+  }
+  // D4: older paid invoices whose webhook was missed become payment records (idempotent on the charge). Payment records only: their
+  // periods are already covered or superseded, and Phase 3C never moves coverage backwards.
+  let historical = 0;
+  for (const inv of snap.history) {
+    if (!modeMatches(inv.livemode) || inv.status !== "paid" || subscriptionOfInvoice(inv) !== sub.id) continue;
+    historical += await recordInvoicePaymentsTx(tx, inv, { accountId, subscriptionId: local.id });
+  }
+  if (historical > 0) {
+    applied.push("HISTORICAL_PAYMENT");
+    logWebhook("info", "missed subscription payments recorded", { code: "D4_HISTORICAL_PAYMENT", outcome: String(historical) });
   }
   local = (await localRow(tx, ref))!;
   for (const f of statusFacts(sub, local, opts.eventAt)) await apply(f);
@@ -241,18 +303,32 @@ export async function syncSubscription(tx: Tx, ref: string, opts: { eventAt: Dat
   return { status: "PROCESSED", outcome: "SYNCED", applied };
 }
 
+/** Fetch (no transaction) → apply (own transaction), again while a newer snapshot overtakes this one. For the sweep and tooling. */
+export async function syncSubscription(ref: string, opts: { eventAt: Date; now: Date; history?: boolean }): Promise<SubscriptionSyncResult> {
+  return withFreshSnapshot(async () => {
+    const snap = await fetchSubscriptionSnapshot(ref, { history: opts.history });
+    return db.$transaction((tx) => applySubscriptionSnapshot(tx, snap, opts), { timeout: 30_000, maxWait: 15_000 });
+  });
+}
+
 /** Whether a SubscriptionCheckout attempt owns this Checkout Session (cheap pre-check: foreign sessions never cost a Stripe call). */
-export async function hasSubscriptionCheckout(tx: Tx, sessionId: string): Promise<boolean> {
+export async function hasSubscriptionCheckout(tx: Pick<Tx, "$queryRaw">, sessionId: string): Promise<boolean> {
   const [r] = await tx.$queryRaw<{ n: number }[]>`SELECT count(*)::int AS n FROM "SubscriptionCheckout" WHERE "stripeCheckoutSessionId" = ${sessionId}`;
   return r.n > 0;
 }
 
+/** The subscription a re-fetched Checkout Session created, once it is complete (null otherwise). */
+export function subscriptionOfCompletedSession(session: Stripe.Checkout.Session): string | null {
+  return session.status === "complete" ? idOf(session.subscription) : null;
+}
+
 /**
  * A re-fetched subscription-mode Checkout Session: expired → the attempt closes (nothing was created); complete → its subscription
- * is synced (which also records the attempt as completed); open → nothing yet.
+ * is synced from `snap` (which also records the attempt as completed); open → nothing yet. `snap` must be the snapshot of
+ * `subscriptionOfCompletedSession(session)`, fetched before the transaction (D5); it is not used otherwise.
  */
-export async function applySubscriptionCheckoutSession(tx: Tx, session: Stripe.Checkout.Session, opts: { eventAt: Date; now: Date }): Promise<SubscriptionSyncResult> {
-  if (session.livemode) return ignored("LIVE_MODE");
+export async function applySubscriptionCheckoutSession(tx: Tx, session: Stripe.Checkout.Session, snap: SubscriptionSnapshot | null, opts: { eventAt: Date; now: Date }): Promise<SubscriptionSyncResult> {
+  if (!modeMatches(session.livemode)) return ignored(mismatchOutcome(session.livemode));
   await lockStripeObject(tx, session.id);
   const [attempt] = await tx.$queryRaw<{ id: string; accountId: string; status: string }[]>`
     SELECT id::text, "accountId"::text AS "accountId", status::text AS status FROM "SubscriptionCheckout" WHERE "stripeCheckoutSessionId" = ${session.id}`;
@@ -262,7 +338,17 @@ export async function applySubscriptionCheckoutSession(tx: Tx, session: Stripe.C
     await tx.$executeRaw`UPDATE "SubscriptionCheckout" SET status = 'EXPIRED', "statusReason" = 'SESSION_EXPIRED', "updatedAt" = now() WHERE id = ${attempt.id}::uuid AND status = 'OPEN'`;
     return { status: "PROCESSED", outcome: "CHECKOUT_EXPIRED", applied: [] };
   }
-  const subRef = idOf(session.subscription);
-  if (session.status !== "complete" || !subRef) return { status: "PROCESSED", outcome: "AWAITING_PAYMENT", applied: [] };
-  return syncSubscription(tx, subRef, opts);
+  const subRef = subscriptionOfCompletedSession(session);
+  if (!subRef) return { status: "PROCESSED", outcome: "AWAITING_PAYMENT", applied: [] };
+  if (!snap || snap.ref !== subRef) throw new Error("subscription snapshot missing for a completed checkout session");
+  return applySubscriptionSnapshot(tx, snap, opts);
+}
+
+/** Sweep path: the session (already re-fetched) and, when complete, its subscription snapshot are applied in one short transaction. */
+export async function syncSubscriptionCheckoutSession(session: Stripe.Checkout.Session, opts: { eventAt: Date; now: Date }): Promise<SubscriptionSyncResult> {
+  const subRef = !modeMatches(session.livemode) ? null : subscriptionOfCompletedSession(session);
+  return withFreshSnapshot(async () => {
+    const snap = subRef ? await fetchSubscriptionSnapshot(subRef) : null;
+    return db.$transaction((tx) => applySubscriptionCheckoutSession(tx, session, snap, opts), { timeout: 30_000, maxWait: 15_000 });
+  });
 }

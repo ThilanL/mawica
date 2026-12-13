@@ -10,11 +10,11 @@ stdin JSON:
    "live": {"exists": bool, "customDomains": [{"name", "certificateId", "bindingType"}], "env": {"NEXT_PUBLIC_SITE_URL", "AUTH_TRUSTED_ORIGINS"}},
    "request": {"SITE_URL", "AUTH_TRUSTED_ORIGINS", "CUSTOM_DOMAIN", "CUSTOM_DOMAIN_CERT_ID", "REPLACE_DOMAIN",
                "EMAIL_PROVIDER", "EMAIL_FROM_AUTH", "MAWICA_DISABLE_EXTERNAL_EMAIL", "MAWICA_EMAIL_ALLOWLIST_REQUIRED",
-               "STRIPE_SANDBOX", "STAGING_SANDBOX_PAYMENTS", "STAGING_GATES", "STRIPE_PORTAL_CONFIGURATION_ID", "INGRESS_RULES"}}
+               "STRIPE_SANDBOX", "STAGING_SANDBOX_PAYMENTS", "STAGING_GATES", "STRIPE_PORTAL_CONFIGURATION_ID", "NEW_PURCHASES", "INGRESS_RULES"}}
                (empty = not requested; live also carries "ipSecurityRestrictions" and the billing env values)
   "secrets": [Key Vault secret NAMES] (for the resend precondition; values are never read)
 stdout JSON: {"siteUrl", "authTrustedOrigins", "customDomainName", "customDomainCertificateId", email..., "stripeSandbox",
-              "stagingSandboxPayments", "stagingGates", "stripePortalConfigurationId", "ingressAllowCidrs"}; exit 1 with "STOP: ..." on stderr.
+              "stagingSandboxPayments", "stagingGates", "stripePortalConfigurationId", "newPurchases", "ingressAllowCidrs"}; exit 1 with "STOP: ..." on stderr.
 
 Rules:
   - siteUrl "" means the Azure default (the template computes it), so the default deployment stays byte-identical.
@@ -24,6 +24,8 @@ Rules:
   - Billing (staging readiness I-2/I-3/I-4) is carried forward from the live app like the domain, so a redeploy can never silently drop
     the ingress allowlist or re-open purchasing. Staging sandbox payments (STAGING_SANDBOX_PAYMENTS=1) need the Stripe secrets wired,
     at least one gate, the site at https://staging.mawica.com AND a non-empty ingress allowlist (access restricted during testing).
+  - The P2C purchase switch (MAWICA_NEW_PURCHASES) is wired with the Stripe sandbox only. NEW_PURCHASES=open|closed, else the live value,
+    else closed; open needs STAGING_SANDBOX_PAYMENTS=1. Closing it stops new checkouts while sandbox customers keep management.
 """
 import json
 import re
@@ -118,6 +120,10 @@ def billing(req, live, live_env, secrets, site):
     if portal and not re.fullmatch(r"bpc_[A-Za-z0-9]{8,64}", portal):
         raise Stop("STRIPE_PORTAL_CONFIGURATION_ID must look like bpc_...: %r" % portal)
 
+    new_purchases = req.get("NEW_PURCHASES") or ("open" if live_env.get("MAWICA_NEW_PURCHASES") == "open" else "closed")
+    if new_purchases not in ("open", "closed"):
+        raise Stop("NEW_PURCHASES must be open or closed")
+
     raw_rules = req.get("INGRESS_RULES")
     if raw_rules == "public":
         rules = []
@@ -145,8 +151,10 @@ def billing(req, live, live_env, secrets, site):
             raise Stop("staging sandbox payments run only at %s" % STAGING_SITE)
         if not rules:
             raise Stop("staging sandbox payments need the ingress allowlist (INGRESS_RULES from ingress_rules.py): access must be restricted")
+    if new_purchases == "open" and payments != "1":
+        raise Stop("NEW_PURCHASES=open needs the staging sandbox payment window (STAGING_SANDBOX_PAYMENTS=1)")
     return {"stripeSandbox": stripe, "stagingSandboxPayments": payments, "stagingGates": ",".join(names) if stripe else "",
-            "stripePortalConfigurationId": portal if stripe else "", "ingressAllowCidrs": rules}
+            "stripePortalConfigurationId": portal if stripe else "", "newPurchases": new_purchases if stripe else "closed", "ingressAllowCidrs": rules}
 
 
 SENDER = re.compile(r"^[^\s@<>,;\"]+@" + HOST + r"$")

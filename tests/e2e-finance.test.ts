@@ -7,7 +7,7 @@ import { SWEEP_MIN_AGE_MS } from "@/modules/billing/checkout/sweep";
 import { refundOutcomeOf, stripeFinancialReport, stripeRefundAdapter, submitApprovedRefundToStripe, sweepRefunds } from "@/modules/billing/finance";
 import { reconcileAll } from "@/modules/billing/integrity";
 import { clearPriceCache } from "@/modules/billing/prices";
-import { applyRefundOutcome, approveRefund, openExceptionalRefund, submitRefund, type RefundActor } from "@/modules/billing/refunds";
+import { applyRefundOutcome, approveRefund, cancelRefund, openExceptionalRefund, reconcileRefunds, submitRefund, type RefundActor, type RefundProviderAdapter } from "@/modules/billing/refunds";
 import { __setStripeGatewayForTests, restrictedKeyGateway, StripeUnavailableError } from "@/modules/billing/stripe-gateway";
 import { reconcileSubscriptions } from "@/modules/billing/subscriptions/sweep";
 import { ensureWallet } from "@/modules/wallet/wallet";
@@ -127,17 +127,75 @@ describe("refunds through Stripe", () => {
     expect((await db.billingPayment.findUniqueOrThrow({ where: { id: pay.id } })).amountRefunded).toBe(0);
   });
 
-  it("a timeout after Stripe created the refund: the request stays APPROVED, and the verified event adopts and completes it", async () => {
+  it("a timeout after Stripe created the refund: the intent is recorded (no cancellation possible), and the verified event adopts and completes it", async () => {
     install();
     const m = await member();
     const { refundId } = await approvedRefund(m, 300);
     fake.knobs.failNext = "after";
     await expect(submitApprovedRefundToStripe(refundId)).rejects.toThrow();
-    expect((await db.refundRequest.findUniqueOrThrow({ where: { id: refundId } })).status).toBe("APPROVED");
+    // P2D: the intent was committed before the provider call; the apply step never ran.
+    expect(await db.refundRequest.findUniqueOrThrow({ where: { id: refundId } })).toMatchObject({ status: "AWAITING_PROVIDER", providerRefundRef: null });
+    await expect(cancelRefund({ refundId, actor: STAFF, now: new Date() })).rejects.toMatchObject({ code: "STATE" });
     const reId = [...fake.refunds.keys()].find((k) => fake.refunds.get(k)!.metadata.mawica_refund_id === refundId)!;
     expect(await sendEvent("refund.created", refundObj(reId))).toMatchObject({ outcome: "REFUND_APPLIED" });
     expect(await db.refundRequest.findUniqueOrThrow({ where: { id: refundId } })).toMatchObject({ status: "REFUNDED", providerRefundRef: reId });
     expect(fake.writes.filter((x) => x.op === "refund")).toHaveLength(1);
+  });
+
+  it("P2D interrupted submission: reconciliation reports it, and submitting again resumes with the same idempotency key (one Stripe refund)", async () => {
+    install();
+    const m = await member();
+    const { refundId } = await approvedRefund(m, 350);
+    fake.knobs.failNext = "after"; // Stripe applied the refund, the answer was lost
+    await expect(submitApprovedRefundToStripe(refundId)).rejects.toThrow();
+    const later = new Date(Date.now() + 16 * 60_000);
+    expect(await db.$transaction((tx) => reconcileRefunds(tx, later, m.accountId))).toEqual([{ refundId, problem: "SUBMISSION_UNCONFIRMED" }]);
+    expect(await db.$transaction((tx) => reconcileRefunds(tx, new Date(), m.accountId))).toEqual([]); // young: not yet reported
+    const resumed = await submitApprovedRefundToStripe(refundId);
+    expect(resumed.status).toBe("AWAITING_PROVIDER");
+    expect(resumed.providerRefundRef).toMatch(/^re_fake_/);
+    expect(fake.writes.filter((x) => x.op === "refund")).toHaveLength(1);
+    expect([...fake.refunds.values()].filter((r) => r.metadata.mawica_refund_id === refundId)).toHaveLength(1);
+    expect(await submitApprovedRefundToStripe(refundId)).toMatchObject({ providerRefundRef: resumed.providerRefundRef }); // repeat: no-op
+    const events = await db.refundEvent.findMany({ where: { refundId }, orderBy: { occurredAt: "asc" } });
+    expect(events.map((e) => e.reason)).toEqual(expect.arrayContaining(["submission started (provider call pending)", "submitted to the provider (resumed)"]));
+    expect(await sendEvent("refund.created", refundObj(resumed.providerRefundRef!))).toMatchObject({ outcome: "REFUND_APPLIED" });
+    expect(await db.refundRequest.findUniqueOrThrow({ where: { id: refundId } })).toMatchObject({ status: "REFUNDED" });
+    expect(await db.$transaction((tx) => reconcileRefunds(tx, later, m.accountId))).toEqual([]);
+  });
+
+  it("P2D interrupted before Stripe received it (connection error): the resume creates exactly one refund", async () => {
+    install();
+    const m = await member();
+    const { refundId } = await approvedRefund(m, 120);
+    fake.knobs.failNext = "before";
+    await expect(submitApprovedRefundToStripe(refundId)).rejects.toThrow();
+    expect(fake.writes.filter((x) => x.op === "refund")).toHaveLength(0);
+    expect(await db.refundRequest.findUniqueOrThrow({ where: { id: refundId } })).toMatchObject({ status: "AWAITING_PROVIDER", providerRefundRef: null });
+    const s = await submitApprovedRefundToStripe(refundId);
+    expect(fake.writes.filter((x) => x.op === "refund")).toHaveLength(1);
+    await sendEvent("refund.created", refundObj(s.providerRefundRef!));
+    expect((await db.refundRequest.findUniqueOrThrow({ where: { id: refundId } })).status).toBe("REFUNDED");
+  });
+
+  it("P2D: no database transaction holds the refund while the provider is called", async () => {
+    install();
+    const m = await member();
+    const { refundId } = await approvedRefund(m, 90);
+    let lockedElsewhere: boolean | null = null;
+    const probe: RefundProviderAdapter = {
+      async submit(r) {
+        // Another connection can lock the refund row immediately: nothing is open on it during the provider call.
+        lockedElsewhere = await db.$transaction(async (tx) => {
+          try { await tx.$queryRawUnsafe(`SELECT id FROM "RefundRequest" WHERE id = $1::uuid FOR UPDATE NOWAIT`, r.refundId); return false; } catch { return true; }
+        });
+        return stripeRefundAdapter.submit(r);
+      },
+    };
+    const v = await submitRefund({ refundId, now: new Date(), adapter: probe });
+    expect(lockedElsewhere).toBe(false);
+    await sendEvent("refund.created", refundObj(v.providerRefundRef!));
+    expect((await db.refundRequest.findUniqueOrThrow({ where: { id: refundId } })).status).toBe("REFUNDED");
   });
 
   it("a missed refund webhook is recovered by the refund sweep", async () => {

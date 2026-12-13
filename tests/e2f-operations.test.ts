@@ -52,10 +52,16 @@ async function member() {
 }
 
 let savedSecret: string | undefined;
-beforeAll(() => { savedSecret = process.env.STRIPE_WEBHOOK_SECRET; process.env.STRIPE_WEBHOOK_SECRET = SECRET; });
+// P2C: these suites model an open sandbox window, so the kill switch is open (a closed switch is covered in p2c-payment-controls).
+let savedSwitch: string | undefined;
+beforeAll(() => {
+  savedSecret = process.env.STRIPE_WEBHOOK_SECRET; process.env.STRIPE_WEBHOOK_SECRET = SECRET;
+  savedSwitch = process.env.MAWICA_NEW_PURCHASES; process.env.MAWICA_NEW_PURCHASES = "open";
+});
 afterEach(() => { __setStripeGatewayForTests(null); clearPriceCache(); });
 afterAll(async () => {
   if (savedSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET; else process.env.STRIPE_WEBHOOK_SECRET = savedSecret;
+  if (savedSwitch === undefined) delete process.env.MAWICA_NEW_PURCHASES; else process.env.MAWICA_NEW_PURCHASES = savedSwitch;
   await db.$disconnect();
 });
 

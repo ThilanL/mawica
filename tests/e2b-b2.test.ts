@@ -17,7 +17,12 @@ vi.mock("@/modules/auth/session", () => ({
 const gate = vi.hoisted(() => ({ forceOpen: false }));
 vi.mock("@/modules/billing/purchase-gate", async (importActual) => {
   const actual = await importActual<typeof import("@/modules/billing/purchase-gate")>();
-  return { ...actual, premiumCheckoutOpen: (...a: Parameters<typeof actual.premiumCheckoutOpen>) => gate.forceOpen || actual.premiumCheckoutOpen(...a) };
+  return {
+    ...actual,
+    premiumCheckoutOpen: (...a: Parameters<typeof actual.premiumCheckoutOpen>) => gate.forceOpen || actual.premiumCheckoutOpen(...a),
+    premiumBillingAvailable: (...a: Parameters<typeof actual.premiumBillingAvailable>) => gate.forceOpen || actual.premiumBillingAvailable(...a),
+    newPurchasesOpen: (...a: Parameters<typeof actual.newPurchasesOpen>) => gate.forceOpen || actual.newPurchasesOpen(...a),
+  };
 });
 
 import { POST } from "@/app/api/billing/checkout/premium-pass/route";
@@ -54,6 +59,7 @@ function fakeGateway(opts: FakeOpts = {}) {
   const byKey = new Map<string, Stripe.Checkout.Session>();
   const byId = new Map<string, Stripe.Checkout.Session>();
   const gateway: StripeGateway = {
+    async retrieveOwnAccount() { return { id: "acct_fake0000000000000", country: "AU", default_currency: "aud", charges_enabled: true }; }, // P2B
     async listPricesByLookupKey() { calls.listPrices++; return opts.prices ? opts.prices() : [goodPrice()]; },
     async createCustomer({ accountId }, k) {
       calls.createCustomer++;

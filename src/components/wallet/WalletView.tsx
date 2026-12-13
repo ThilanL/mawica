@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { BuyPremiumPass } from "@/components/billing/BuyPremiumPass";
+import { BuyPremiumPass, PurchasesPausedNote } from "@/components/billing/BuyPremiumPass";
+import { SUPPORT_EMAIL } from "@/components/billing/purchase";
 
 type Wallet = {
   plan: { key: string; name: string; purchasable: boolean };
@@ -29,7 +30,11 @@ async function getJson(path: string) {
 
 /** `purchaseEnabled` comes from the server (E2B gates AND the D-1 runtime guard); false in committed code, so no buy button renders. */
 /** `plusAvailable`: the server's subscription gates for this user (same as /account/membership); false in production while Plus is closed. */
-export function WalletView({ purchaseEnabled = false, plusAvailable = false }: { purchaseEnabled?: boolean; plusAvailable?: boolean } = {}) {
+/**
+ * `purchasePaused` (P2C/P2E): the premium billing path is configured but the server-only kill switch has paused new purchases. The
+ * wallet then says so instead of offering a button. False in committed code (the billing path is closed), so nothing renders.
+ */
+export function WalletView({ purchaseEnabled = false, plusAvailable = false, purchasePaused = false }: { purchaseEnabled?: boolean; plusAvailable?: boolean; purchasePaused?: boolean } = {}) {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [attempt, setAttempt] = useState(0);
 
@@ -81,6 +86,8 @@ export function WalletView({ purchaseEnabled = false, plusAvailable = false }: {
           </p>
           <PassesLine passes={w.premium.passes ?? 0} forAnyCard={w.premium.passesForAnyCard ?? 0} />
           {purchaseEnabled && <div className="mt-5"><BuyPremiumPass body={{ purpose: "general" }} size="md" /></div>}
+          {!purchaseEnabled && purchasePaused && <div className="mt-5"><PurchasesPausedNote /></div>}
+          <PurchaseHelp show={purchaseEnabled || purchasePaused || (w.premium.passes ?? 0) > 0} />
         </section>
         <section aria-labelledby="w-usage" className={card}>
           <h2 id="w-usage" className={eyebrow}>This month</h2>
@@ -138,9 +145,20 @@ export function PlusOffer({ plusAvailable }: { plusAvailable: boolean }) {
     <section aria-labelledby="w-plus" className="relative overflow-hidden rounded-[1.75rem] bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] p-6 ring-1 ring-midnight/5 sm:p-8">
       <p className="text-sm font-semibold uppercase tracking-[0.18em]" style={{ color: "#a63d78" }}>Available now</p>
       <h2 id="w-plus" className="mt-2 font-display text-3xl">Mawica Plus</h2>
-      <p className="mt-3 max-w-md text-ink-soft">More cards each month, premium cards included, and scheduling up to 12 months ahead. Choose monthly or annual on your membership page.</p>
+      <p className="mt-3 max-w-md text-ink-soft">More cards each month, premium cards included. Choose monthly or annual on your membership page.</p>
       <Link href="/account/membership" className="mt-5 inline-flex rounded-full bg-midnight px-6 py-3 text-sm font-semibold text-ivory hover:bg-midnight/90">See Mawica Plus</Link>
     </section>
+  );
+}
+
+/** P2E (CX-4): where to ask about a purchase. Only once passes can be (or have been) bought; never in the free-only service. */
+export function PurchaseHelp({ show }: { show: boolean }) {
+  if (!show) return null;
+  return (
+    <p className="mt-4 text-xs text-ink-soft">
+      Questions about a pass you bought? Email <a className="font-semibold text-midnight underline underline-offset-4" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a> with
+      the order reference from your payment confirmation page, or the date you paid.
+    </p>
   );
 }
 

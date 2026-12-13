@@ -1,5 +1,6 @@
 import "server-only";
 import { db } from "@/lib/db";
+import { recoverMissedPayments } from "@/modules/billing/checkout/recovery";
 import { reconcilePendingCheckoutOrders, type SweepSummary } from "@/modules/billing/checkout/sweep";
 import { sweepRefunds } from "@/modules/billing/finance";
 import { reconcileAll } from "@/modules/billing/integrity";
@@ -11,6 +12,7 @@ import { reconcileSubscriptions } from "@/modules/billing/subscriptions/sweep";
  * processed (same adapters and locks); a failing step is counted and the remaining steps still run, so one Stripe outage never hides
  * an integrity problem.
  *   1. Premium Pass checkout orders still PENDING                  → their sessions' verified state (E2B)
+ *   1b. P2D missing-webhook recovery: paid sessions whose order was never settled (unrecorded session, closed order, missing pass)
  *   2. subscriptions: checkouts, sync, unconfirmed changes, schedules, refund-ended cancellations (E2C/E2D/E2E)
  *   3. refunds awaiting Stripe                                      → their verified outcome (E2E)
  *   4. lifecycle clock: grace deadlines and period-end cancellations (Phase 3C; no Stripe call)
@@ -32,6 +34,7 @@ export async function runBillingReconciliation(opts: { now?: Date; accountId?: s
   };
   if (opts.stripe !== false) {
     await step("checkoutOrders", () => reconcilePendingCheckoutOrders({ now, accountId: opts.accountId }));
+    await step("paymentRecovery", () => recoverMissedPayments({ now, accountId: opts.accountId }));
     await step("subscriptions", () => reconcileSubscriptions({ now, accountId: opts.accountId }));
     await step("refunds", () => sweepRefunds({ now, accountId: opts.accountId }));
   }

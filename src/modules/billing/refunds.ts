@@ -247,21 +247,51 @@ async function chargeOf(tx: Tx, r: Row): Promise<string | null> {
 }
 
 /**
- * Submits an approved refund through the provider adapter (simulated by default; E2E: stripe-refunds.ts). The refund row stays locked
- * while the provider is called, so a concurrent cancellation can never race a submission. The provider call carries a deterministic
- * idempotency key: if this transaction fails after the provider accepted the refund, a retry returns the same provider refund, and
- * the verified provider event adopts it (adoptProviderRefundTx) even if no retry happens.
+ * Submits an approved refund through the provider adapter (simulated by default; E2E: stripe-refunds.ts). P2D: three steps, and NO
+ * database transaction is open while the provider is called:
+ *  1. intent (one short transaction): APPROVED → AWAITING_PROVIDER with no provider ref yet. From here the refund can no longer be
+ *     cancelled or rejected (the status trigger forbids it), which is what the old row lock across the provider call guaranteed.
+ *  2. the provider call, outside any transaction, with a deterministic idempotency key (the refund id): repeating it after an
+ *     interruption returns the same provider refund, never a second one.
+ *  3. apply (one short transaction): record the provider ref exactly once; a concurrent or repeated apply is a no-op, and a different
+ *     ref for the same refund is refused.
+ * Interrupted between 1 and 3 (crash, timeout, provider error): the refund stays AWAITING_PROVIDER without a ref. Calling submitRefund
+ * again resumes at step 2; the verified provider event adopts the ref on its own (adoptProviderRefundTx); refund reconciliation
+ * reports SUBMISSION_UNCONFIRMED until one of those happens.
  */
 export async function submitRefund(input: { refundId: string; now: Date; adapter?: RefundProviderAdapter }): Promise<RefundView> {
+  const adapter = input.adapter ?? simulatedRefundAdapter;
+  const intent = await db.$transaction(async (tx) => {
+    const r = await lockRefund(tx, input.refundId);
+    if (r.status === "AWAITING_PROVIDER" && !r.providerRefundRef) return { r, chargeRef: await chargeOf(tx, r), resume: true };
+    if (r.status === "AWAITING_PROVIDER" || r.status === "REFUNDED" || r.status === "FAILED") return { r, chargeRef: null, done: true };
+    if (r.status !== "APPROVED") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
+    const chargeRef = await chargeOf(tx, r);
+    if (!chargeRef && adapter !== simulatedRefundAdapter) throw new RefundRejectedError("STATE", "No recorded payment to refund");
+    await transition(tx, r, "AWAITING_PROVIDER", { type: "SYSTEM", id: "refund-adapter" }, input.now, { reason: "submission started (provider call pending)" });
+    return { r, chargeRef, resume: false };
+  }, { timeout: 15_000, maxWait: 15_000 });
+  if ("done" in intent) return view(intent.r);
+
+  const { providerRefundRef } = await adapter.submit({ refundId: intent.r.id, amountMinor: intent.r.amountMinor, currency: "aud", chargeRef: intent.chargeRef });
+
   return db.$transaction(async (tx) => {
     const r = await lockRefund(tx, input.refundId);
-    if (r.status === "AWAITING_PROVIDER" || r.status === "REFUNDED" || r.status === "FAILED") return view(r);
-    if (r.status !== "APPROVED") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
-    const adapter = input.adapter ?? simulatedRefundAdapter;
-    const { providerRefundRef } = await adapter.submit({ refundId: r.id, amountMinor: r.amountMinor, currency: "aud", chargeRef: await chargeOf(tx, r) });
-    await transition(tx, r, "AWAITING_PROVIDER", { type: "SYSTEM", id: "refund-adapter" }, input.now, { providerRefundRef, reason: adapter === simulatedRefundAdapter ? "submitted (simulated provider)" : "submitted to the provider" });
+    if (r.providerRefundRef === providerRefundRef) return view(r); // already recorded (the webhook adopted it, or a parallel resume)
+    if (r.providerRefundRef) throw new RefundRejectedError("STATE", "A different provider refund is already recorded for this refund");
+    if (r.status !== "AWAITING_PROVIDER") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
+    await recordProviderRef(tx, r, providerRefundRef, input.now, adapter === simulatedRefundAdapter ? "submitted (simulated provider)" : intent.resume ? "submitted to the provider (resumed)" : "submitted to the provider");
     return view(r);
-  }, { timeout: 30_000, maxWait: 15_000 });
+  }, { timeout: 15_000, maxWait: 15_000 });
+}
+
+/** Sets the provider ref of a refund that is AWAITING_PROVIDER without one (no status change), with a history row. */
+async function recordProviderRef(tx: Tx, r: Row, providerRefundRef: string, now: Date, reason: string): Promise<void> {
+  await tx.$executeRaw`UPDATE "RefundRequest" SET "providerRefundRef" = ${providerRefundRef}, "updatedAt" = ${now} WHERE id = ${r.id}::uuid AND "providerRefundRef" IS NULL`;
+  await tx.$executeRaw`
+    INSERT INTO "RefundEvent" ("refundId","fromStatus","toStatus","actorType","actorId",reason,"amountMinor","occurredAt")
+    VALUES (${r.id}::uuid, ${r.status}, ${r.status}, 'SYSTEM', 'refund-adapter', ${reason}, ${r.amountMinor}, ${now})`;
+  r.providerRefundRef = providerRefundRef;
 }
 
 /** E2E: the charge and amount Mawica approved for a refund (for verifying a provider refund that claims to be this one). */
@@ -271,9 +301,17 @@ export async function refundExpectation(tx: Tx, refundId: string): Promise<{ sta
   return r ? { status: r.status, chargeRef: await chargeOf(tx, r), amountMinor: r.amountMinor, providerRefundRef: r.providerRefundRef } : null;
 }
 
-/** E2E: a verified provider refund exists for an APPROVED refund whose submission was never recorded (e.g. a timeout): adopt it. */
+/**
+ * E2E: a verified provider refund exists for a refund whose submission was never recorded (a timeout or crash): adopt it. P2D: that
+ * is a refund AWAITING_PROVIDER without a provider ref (intent recorded, apply step lost); APPROVED is still accepted for refunds
+ * whose intent predates P2D.
+ */
 export async function adoptProviderRefundTx(tx: Tx, refundId: string, providerRefundRef: string, now: Date): Promise<boolean> {
   const r = await lockRefund(tx, refundId);
+  if (r.status === "AWAITING_PROVIDER" && !r.providerRefundRef) {
+    await recordProviderRef(tx, r, providerRefundRef, now, "submission confirmed by the provider");
+    return true;
+  }
   if (r.status !== "APPROVED") return false;
   await transition(tx, r, "AWAITING_PROVIDER", { type: "SYSTEM", id: "refund-provider" }, now, { providerRefundRef, reason: "submission confirmed by the provider" });
   return true;
@@ -364,7 +402,7 @@ export async function listRefunds(tx: Tx, accountId: string): Promise<RefundView
   return (await tx.$queryRawUnsafe<Row[]>(`SELECT ${COLS} FROM "RefundRequest" WHERE "accountId" = $1::uuid ORDER BY "requestedAt" DESC, id`, accountId)).map(view);
 }
 
-export type RefundDrift = { refundId: string; problem: "PASS_STATE_MISMATCH" | "PAYMENT_REFUNDED_MISMATCH" | "OVER_ORIGINAL_PAYMENT" | "STALE_AWAITING_PROVIDER" | "CLOSED_WALLET_OPEN_REFUND_UNRECORDED" };
+export type RefundDrift = { refundId: string; problem: "PASS_STATE_MISMATCH" | "PAYMENT_REFUNDED_MISMATCH" | "OVER_ORIGINAL_PAYMENT" | "STALE_AWAITING_PROVIDER" | "CLOSED_WALLET_OPEN_REFUND_UNRECORDED" | "SUBMISSION_UNCONFIRMED" };
 
 /** Refund reconciliation (expected: no rows). */
 export async function reconcileRefunds(tx: Tx, now: Date, accountId?: string): Promise<RefundDrift[]> {
@@ -390,6 +428,10 @@ export async function reconcileRefunds(tx: Tx, now: Date, accountId?: string): P
     UNION ALL
     SELECT r.id::text, 'STALE_AWAITING_PROVIDER' FROM "RefundRequest" r
      WHERE (${acc}::uuid IS NULL OR r."accountId" = ${acc}::uuid) AND r.status = 'AWAITING_PROVIDER' AND r."updatedAt" < ${new Date(now.getTime() - 7 * 86_400_000)}
+    UNION ALL
+    SELECT r.id::text, 'SUBMISSION_UNCONFIRMED' FROM "RefundRequest" r
+     WHERE (${acc}::uuid IS NULL OR r."accountId" = ${acc}::uuid) AND r.status = 'AWAITING_PROVIDER' AND r."providerRefundRef" IS NULL
+       AND r."updatedAt" < ${new Date(now.getTime() - 15 * 60_000)}
     UNION ALL
     SELECT r.id::text, 'CLOSED_WALLET_OPEN_REFUND_UNRECORDED' FROM "RefundRequest" r JOIN "CreditAccount" a ON a.id = r."accountId"
      WHERE (${acc}::uuid IS NULL OR r."accountId" = ${acc}::uuid) AND a."closedAt" IS NOT NULL AND r.status::text IN ('REQUESTED','UNDER_REVIEW','APPROVED','AWAITING_PROVIDER')

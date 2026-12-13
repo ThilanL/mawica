@@ -4,6 +4,7 @@ import { corporateMonthlyAllocation, CORPORATE_YEAR_PREMIUM, CORPORATE_YEAR_TOTA
 import type { Prisma } from "@/generated/prisma/client";
 import { loadEntitlements } from "./entitlements";
 import { periodFor, type Period } from "./periods";
+import { billingLivemode } from "@/modules/billing/mode";
 
 type Tx = Prisma.TransactionClient;
 
@@ -54,7 +55,7 @@ export async function resolveMembership(tx: Tx, account: AccountRef, now: Date):
   const rows = await tx.$queryRaw<{ id: string; planKey: string; interval: Interval; billingAnchor: Date; paidThrough: Date; state: "ACTIVE" | "GRACE"; graceEndsAt: Date | null; cancelAtPeriodEnd: boolean }[]>`
     SELECT id::text, "planKey", interval::text AS interval, "billingAnchor", "paidThrough", "entitlementState"::text AS state, "graceEndsAt", "cancelAtPeriodEnd"
       FROM "BillingSubscription"
-     WHERE "accountId" = ${account.id}::uuid AND livemode = false AND "entitlementState" IN ('ACTIVE','GRACE')
+     WHERE "accountId" = ${account.id}::uuid AND livemode = ${billingLivemode()} AND "entitlementState" IN ('ACTIVE','GRACE')
        AND "billingAnchor" IS NOT NULL AND "paidThrough" IS NOT NULL
      LIMIT 1`;
   const s = rows[0];

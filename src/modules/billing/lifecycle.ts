@@ -5,6 +5,8 @@ import { syncScheduleHolds } from "@/modules/delivery/holds";
 import { openResolution, resolveCancellationUnconfirmed } from "@/modules/account/resolutions";
 import { simulatedCancellationAdapter, type CancellationAdapter } from "./provider-adapters";
 import { applyScheduledAtRenewal, failChange, onCancellationRevoked, onCancellationScheduled, onSubscriptionEnded, reconcileChanges, recordActivation, settleChange } from "./switching";
+import { billingLivemode } from "@/modules/billing/mode";
+import { modeMatches } from "@/modules/billing/mode";
 
 export { lifecycleStateOf, type LifecycleState } from "./lifecycle-core";
 
@@ -97,7 +99,7 @@ async function applyValidatedFact(tx: Tx, fact: VerifiedBillingFact, now: Date):
     const s = await lockSubscription(tx, { ref: fact.subscriptionRef });
     if (!s) throw new BillingFactRejectedError("UNKNOWN_SUBSCRIPTION", "Unknown subscription");
     if (s.accountId !== fact.accountId) throw new BillingFactRejectedError("OWNERSHIP_MISMATCH", "Fact does not belong to this account");
-    if (s.livemode) throw new BillingFactRejectedError("LIVE_MODE", "Live-mode subscriptions are refused (release gate E1)");
+    if (!modeMatches(s.livemode)) throw new BillingFactRejectedError("LIVE_MODE", "Subscriptions from another billing mode are refused (P2B)");
     const fresh = await audit(tx, s, { kind: "FACT_RECEIVED", dedupeKey: `fact:${fact.factId}`, invoiceRef: "invoiceRef" in fact ? fact.invoiceRef : null, occurredAt: fact.occurredAt, detail: fact.kind });
     if (!fresh) return { outcome: "DUPLICATE", state: lifecycleStateOf(s, now), kinds: [] };
     // Phase 3F: the owner deleted the account. Only facts that END or SUSPEND billing still apply; a delayed payment, recovery or change
@@ -298,7 +300,7 @@ export async function advanceLifecycle(subscriptionId: string, now: Date): Promi
 export async function sweepLifecycle(now: Date): Promise<number> {
   const due = await db.$queryRaw<{ id: string }[]>`
     SELECT id::text FROM "BillingSubscription"
-     WHERE livemode = false AND (("entitlementState" = 'GRACE' AND "graceEndsAt" <= ${now})
+     WHERE livemode = ${billingLivemode()} AND (("entitlementState" = 'GRACE' AND "graceEndsAt" <= ${now})
         OR ("entitlementState" = 'ACTIVE' AND "cancelAtPeriodEnd" AND "paidThrough" <= ${now}))`;
   for (const d of due) await advanceLifecycle(d.id, now);
   return due.length;
@@ -326,7 +328,7 @@ export async function lifecycleSnapshot(tx: Tx, accountId: string, now: Date): P
   const [s] = await tx.$queryRaw<(SubRow & { stripeStatus: string })[]>`
     SELECT id::text, "accountId"::text AS "accountId", "entitlementState"::text AS state, livemode, "billingAnchor", "paidThrough",
            "graceStartedAt", "graceEndsAt", "graceInvoiceId", "cancelAtPeriodEnd", "lastStripeEventAt", "stripeStatus"
-      FROM "BillingSubscription" WHERE "accountId" = ${accountId}::uuid AND livemode = false AND "entitlementState" <> 'ENDED'
+      FROM "BillingSubscription" WHERE "accountId" = ${accountId}::uuid AND livemode = ${billingLivemode()} AND "entitlementState" <> 'ENDED'
      ORDER BY ("entitlementState" IN ('PENDING','ACTIVE','GRACE')) DESC, "updatedAt" DESC LIMIT 1`;
   if (!s) return { subscriptionId: null, state: "NONE", stripeStatus: null, paidThrough: null, grace: null, scheduledDelivery: "ELIGIBLE", recoveredAt: null, reconciliationRequired: false };
   const state = lifecycleStateOf(s, now);

@@ -14,7 +14,7 @@ vi.mock("@/modules/billing/staging-sandbox", async (importActual) => {
 });
 
 import { jobEnvironmentCheck, jobExitCode, runBillingJob, verifyJobEnvironment } from "@/modules/billing/job-commands";
-import { acquireJobLease, BILLING_JOBS, heartbeatJob, isBillingJob, JOB_HISTORY_KEEP_MS, releaseJobLease, runScheduledJob, staleJobProblems, type JobOutcome } from "@/modules/billing/jobs";
+import { acquireJobLease, BILLING_JOBS, JOB_DB_SLOT, heartbeatJob, isBillingJob, JOB_HISTORY_KEEP_MS, releaseJobLease, runScheduledJob, staleJobProblems, type JobOutcome } from "@/modules/billing/jobs";
 import { reconcileAll } from "@/modules/billing/integrity";
 import { STAGING_ORIGIN } from "@/modules/billing/staging-sandbox";
 
@@ -76,7 +76,7 @@ describe("C-6 / C-7 runner: history, overlap, failure, retry, stuck recovery", (
     const slow = new Promise<void>((res) => { release = res; });
     const work = vi.fn(async () => { await slow; return ok(); });
     const first = runScheduledJob("reconcile", "scheduled", work, { clock: () => T0, log });
-    await vi.waitFor(async () => expect(await db.billingJobLease.count()).toBe(1));
+    await vi.waitFor(async () => expect(await db.billingJobLease.count({ where: { job: "reconcile" } })).toBe(1));
     const second = await runScheduledJob("reconcile", "scheduled", work, { clock: () => at(MIN), log });
     expect(second).toMatchObject({ status: "SKIPPED", errorCode: "LEASE_HELD" });
     expect(jobExitCode(second)).toBe(0);
@@ -84,6 +84,22 @@ describe("C-6 / C-7 runner: history, overlap, failure, retry, stuck recovery", (
     expect((await first).status).toBe("SUCCEEDED");
     expect(work).toHaveBeenCalledTimes(1);
     expect((await runs()).map((x) => x.status).sort()).toEqual(["SKIPPED", "SUCCEEDED"]);
+  });
+
+  it("P2D: only one billing job at a time holds the shared database slot; another job is SKIPPED (DB_SLOT_HELD) and its lease is given back", async () => {
+    let release!: () => void;
+    const slow = new Promise<void>((res) => { release = res; });
+    const first = runScheduledJob("reconcile", "scheduled", async () => { await slow; return ok(); }, { clock: () => T0, log });
+    await vi.waitFor(async () => expect(await db.billingJobLease.count({ where: { job: JOB_DB_SLOT } })).toBe(1));
+    const other = vi.fn(async () => ok());
+    const second = await runScheduledJob("deletion-resume", "scheduled", other, { clock: () => at(MIN), log });
+    expect(second).toMatchObject({ status: "SKIPPED", errorCode: "DB_SLOT_HELD" });
+    expect(other).not.toHaveBeenCalled();
+    expect(await db.billingJobLease.count({ where: { job: "deletion-resume" } })).toBe(0); // given back: the next schedule can run it
+    release();
+    expect((await first).status).toBe("SUCCEEDED");
+    expect(await db.billingJobLease.count()).toBe(0);
+    expect((await runScheduledJob("deletion-resume", "scheduled", other, { clock: () => at(2 * MIN), log })).status).toBe("SUCCEEDED");
   });
 
   it("a failure is recorded as FAILED with a code only (never the error text), exits 1, and releases the lease so a retry runs at once", async () => {
@@ -124,9 +140,9 @@ describe("C-6 / C-7 runner: history, overlap, failure, retry, stuck recovery", (
   it("heartbeats while working (lease and run heartbeat move forward)", async () => {
     let seen: Date | null = null;
     await runScheduledJob("reconcile", "manual", async () => {
-      const before = (await db.billingJobLease.findFirst())!.expiresAt;
+      const before = (await db.billingJobLease.findFirst({ where: { job: "reconcile" } }))!.expiresAt;
       await new Promise((res) => setTimeout(res, 150));
-      seen = (await db.billingJobLease.findFirst())!.expiresAt;
+      seen = (await db.billingJobLease.findFirst({ where: { job: "reconcile" } }))!.expiresAt;
       expect(seen.getTime()).toBeGreaterThan(before.getTime());
       return ok();
     }, { log, heartbeatMs: 30 });
@@ -206,16 +222,20 @@ describe("C-3 / C-5 job environments", () => {
     expect(await verifyJobEnvironment("reconcile", STAGING)).toMatchObject({ ok: false, code: "STAGING_ACCOUNT_UNVERIFIED" });
   });
 
-  it("anything else, production included, is refused", () => {
-    for (const deploy of ["production", "prod", "Staging", "preview"]) {
+  it("anything else is refused; production (P2B) is refused unless every production billing condition holds", () => {
+    for (const deploy of ["prod", "Staging", "preview"]) {
       expect(jobEnvironmentCheck("reconcile", { ...STAGING, MAWICA_DEPLOY_ENV: deploy })).toMatchObject({ ok: false, code: "ENVIRONMENT_NOT_APPROVED" });
     }
+    // The staging settings in production: wrong host first; live payments are off in code, so production can never pass today.
+    expect(jobEnvironmentCheck("reconcile", { ...STAGING, MAWICA_DEPLOY_ENV: "production" })).toMatchObject({ ok: false, code: "PRODUCTION_HOST" });
+    const prodHost = { ...STAGING, MAWICA_DEPLOY_ENV: "production", NEXT_PUBLIC_SITE_URL: "https://www.mawica.com", BETTER_AUTH_URL: "https://www.mawica.com" };
+    expect(jobEnvironmentCheck("reconcile", prodHost)).toMatchObject({ ok: false, code: "PRODUCTION_KEY" }); // a sandbox key in production
   });
 
   it("a refused job exits 2 before touching the database, and says why in one line", async () => {
     const r = await runBillingJob("reconcile", "scheduled", { env: { ...STAGING, MAWICA_DEPLOY_ENV: "production" }, log, work: async () => { throw new Error("must not run"); } });
     expect(r.exitCode).toBe(2);
-    expect(JSON.parse(lines[0])).toEqual({ event: "billing_job", job: "reconcile", trigger: "scheduled", status: "REFUSED", errorCode: "ENVIRONMENT_NOT_APPROVED" });
+    expect(JSON.parse(lines[0])).toEqual({ event: "billing_job", job: "reconcile", trigger: "scheduled", status: "REFUSED", errorCode: "PRODUCTION_HOST" });
     expect(await db.billingJobRun.count()).toBe(0);
   });
 
@@ -246,7 +266,7 @@ describe("C-3 scripts: scheduled entry points refuse early", () => {
     expect(run("scripts/billing-reconcile.mts", ["--scheduled", "--now", "2027-01-01T00:00:00Z"], {})).toMatchObject({ code: 2 });
     const prod = run("scripts/billing-reconcile.mts", ["--scheduled"], { MAWICA_DEPLOY_ENV: "production", NODE_ENV: "production" });
     expect(prod.code).toBe(2);
-    expect(prod.out).toContain('"status":"REFUSED","errorCode":"ENVIRONMENT_NOT_APPROVED"');
+    expect(prod.out).toMatch(/"status":"REFUSED","errorCode":"PRODUCTION_[A-Z_]+"/); // P2B: production needs every live condition
   });
   it("billing:job rejects unknown jobs and extra arguments; refuses a staging environment that fails the conditions", () => {
     expect(run("scripts/billing-job.mts", ["drop"], {})).toMatchObject({ code: 2, err: expect.stringContaining("usage") });

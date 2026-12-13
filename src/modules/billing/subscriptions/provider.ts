@@ -3,6 +3,7 @@ import type Stripe from "stripe";
 import { db } from "@/lib/db";
 import type { CancellationAdapter } from "@/modules/billing/provider-adapters";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
+import { modeMatches } from "@/modules/billing/mode";
 
 /**
  * E2D: the only code that asks Stripe to change a Mawica subscription. Every function READS Stripe's state first and only writes
@@ -46,7 +47,7 @@ async function markSubmitted(changeId: string, now: Date, providerRef: string | 
 
 async function liveSubscription(ref: string): Promise<Stripe.Subscription> {
   const sub = await stripeGateway().retrieveSubscription(ref);
-  if (sub.livemode) throw new ProviderSubmissionError("LIVE_MODE", "Live-mode subscriptions are refused");
+  if (!modeMatches(sub.livemode)) throw new ProviderSubmissionError("LIVE_MODE", "Subscriptions from another billing mode are refused (P2B)");
   if (sub.id !== ref || ENDED.has(sub.status)) throw new ProviderSubmissionError("PROVIDER_STATE_MISMATCH", "The subscription is not active at the provider");
   if ((sub.items?.data ?? []).length !== 1) throw new ProviderSubmissionError("PROVIDER_STATE_MISMATCH", "Unexpected subscription items");
   return sub;
@@ -75,7 +76,7 @@ export async function submitChange(changeId: string, now: Date): Promise<"SUBMIT
   const c = await loadChange(changeId);
   if (!c || !OPEN.has(c.status)) return "NOT_OPEN";
   if (c.providerSubmittedAt) return "ALREADY_SUBMITTED";
-  if (c.livemode) throw new ProviderSubmissionError("LIVE_MODE", "Live-mode subscriptions are refused");
+  if (!modeMatches(c.livemode)) throw new ProviderSubmissionError("LIVE_MODE", "Subscriptions from another billing mode are refused (P2B)");
   const gw = stripeGateway();
   const sub = await liveSubscription(c.ref);
   const item = sub.items.data[0];
@@ -141,7 +142,7 @@ export async function submitChange(changeId: string, now: Date): Promise<"SUBMIT
  */
 export async function releaseOrphanSchedule(ref: string): Promise<"NONE" | "KEPT" | "RELEASED" | "FOREIGN"> {
   const sub = await stripeGateway().retrieveSubscription(ref);
-  if (sub.livemode || ENDED.has(sub.status)) return "NONE";
+  if (!modeMatches(sub.livemode) || ENDED.has(sub.status)) return "NONE";
   const scheduleId = idOf(sub.schedule);
   if (!scheduleId) return "NONE";
   const [open] = await db.$queryRaw<{ id: string }[]>`
@@ -171,7 +172,7 @@ export async function revokeCancellation(ref: string, subscriptionId: string): P
 export const stripeCancellationAdapter: CancellationAdapter = {
   async requestCancellation(s) {
     const sub = await stripeGateway().retrieveSubscription(s.stripeSubscriptionId);
-    if (sub.livemode) throw new ProviderSubmissionError("LIVE_MODE", "Live-mode subscriptions are refused");
+    if (!modeMatches(sub.livemode)) throw new ProviderSubmissionError("LIVE_MODE", "Subscriptions from another billing mode are refused (P2B)");
     if (!ENDED.has(sub.status)) await stripeGateway().cancelSubscription(s.stripeSubscriptionId, `mawica-cancel-${s.subscriptionId}`);
     return { requested: true };
   },

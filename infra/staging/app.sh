@@ -18,7 +18,8 @@
 #   infra/staging/app.sh jobs-what-if <tag> preview of the scheduled billing jobs (infra/staging/jobs.json; no changes)
 #   infra/staging/app.sh jobs    <tag>      create/update the scheduled billing jobs and their alerts (I-5; asks for the alert address)
 # Billing settings for `web` / `what-if` (carried forward from the live app unless set; web_params.py): STRIPE_SANDBOX=yes|no,
-# STAGING_SANDBOX_PAYMENTS=0|1, STAGING_GATES=<list>|none, STRIPE_PORTAL_CONFIGURATION_ID=bpc_...|none,
+# STAGING_SANDBOX_PAYMENTS=0|1, STAGING_GATES=<list>|none, STRIPE_PORTAL_CONFIGURATION_ID=bpc_...|none, NEW_PURCHASES=open|closed
+# (P2C purchase switch, default closed; open needs STAGING_SANDBOX_PAYMENTS=1),
 # INGRESS_RULES="$(python3 -I infra/staging/ingress_rules.py people.txt stripe-webhook-ips.txt)" | public.
 # Passwords are generated here and passed to ARM through a pipe (never on disk, never on a command line, never printed).
 set -euo pipefail
@@ -67,7 +68,7 @@ load_web_params() {
   env_id="/subscriptions/$SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.App/managedEnvironments/cae-mawica-stg"
   dom="$(az containerapp env show -g "$RG" -n cae-mawica-stg --query properties.defaultDomain -o tsv)" || { echo "STOP: cannot read the environment" >&2; exit 1; }
   if [[ -n "$(az containerapp list -g "$RG" --query "[?name=='ca-mawica-stg'].name" -o tsv)" ]]; then
-    live="$(az containerapp show -g "$RG" -n ca-mawica-stg --query "{exists: \`true\`, customDomains: properties.configuration.ingress.customDomains, env: {NEXT_PUBLIC_SITE_URL: properties.template.containers[0].env[?name=='NEXT_PUBLIC_SITE_URL'].value | [0], AUTH_TRUSTED_ORIGINS: properties.template.containers[0].env[?name=='AUTH_TRUSTED_ORIGINS'].value | [0], EMAIL_PROVIDER: properties.template.containers[0].env[?name=='EMAIL_PROVIDER'].value | [0], EMAIL_FROM_AUTH: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], MAWICA_DISABLE_EXTERNAL_EMAIL: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0], MAWICA_EMAIL_ALLOWLIST_REQUIRED: properties.template.containers[0].env[?name=='MAWICA_EMAIL_ALLOWLIST_REQUIRED'].value | [0], STRIPE_SECRET_KEY: properties.template.containers[0].env[?name=='STRIPE_SECRET_KEY'].secretRef | [0], MAWICA_STAGING_SANDBOX_PAYMENTS: properties.template.containers[0].env[?name=='MAWICA_STAGING_SANDBOX_PAYMENTS'].value | [0], MAWICA_STAGING_GATES: properties.template.containers[0].env[?name=='MAWICA_STAGING_GATES'].value | [0], STRIPE_PORTAL_CONFIGURATION_ID: properties.template.containers[0].env[?name=='STRIPE_PORTAL_CONFIGURATION_ID'].value | [0]}, ipSecurityRestrictions: properties.configuration.ingress.ipSecurityRestrictions}" -o json)" \
+    live="$(az containerapp show -g "$RG" -n ca-mawica-stg --query "{exists: \`true\`, customDomains: properties.configuration.ingress.customDomains, env: {NEXT_PUBLIC_SITE_URL: properties.template.containers[0].env[?name=='NEXT_PUBLIC_SITE_URL'].value | [0], AUTH_TRUSTED_ORIGINS: properties.template.containers[0].env[?name=='AUTH_TRUSTED_ORIGINS'].value | [0], EMAIL_PROVIDER: properties.template.containers[0].env[?name=='EMAIL_PROVIDER'].value | [0], EMAIL_FROM_AUTH: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], MAWICA_DISABLE_EXTERNAL_EMAIL: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0], MAWICA_EMAIL_ALLOWLIST_REQUIRED: properties.template.containers[0].env[?name=='MAWICA_EMAIL_ALLOWLIST_REQUIRED'].value | [0], STRIPE_SECRET_KEY: properties.template.containers[0].env[?name=='STRIPE_SECRET_KEY'].secretRef | [0], MAWICA_STAGING_SANDBOX_PAYMENTS: properties.template.containers[0].env[?name=='MAWICA_STAGING_SANDBOX_PAYMENTS'].value | [0], MAWICA_STAGING_GATES: properties.template.containers[0].env[?name=='MAWICA_STAGING_GATES'].value | [0], STRIPE_PORTAL_CONFIGURATION_ID: properties.template.containers[0].env[?name=='STRIPE_PORTAL_CONFIGURATION_ID'].value | [0], MAWICA_NEW_PURCHASES: properties.template.containers[0].env[?name=='MAWICA_NEW_PURCHASES'].value | [0]}, ipSecurityRestrictions: properties.configuration.ingress.ipSecurityRestrictions}" -o json)" \
       || { echo "STOP: cannot read the live web app" >&2; exit 1; }
   else
     live='{"exists": false}'
@@ -76,7 +77,7 @@ load_web_params() {
   WEB_PARAMS="$(python3 -I -c 'import json,os,sys; print(json.dumps({"envId": sys.argv[1], "azureDefaultUrl": sys.argv[2], "live": json.loads(sys.argv[3]), "secrets": json.loads(sys.argv[4]),
       "request": {k: os.environ.get(k, "") for k in ("SITE_URL", "AUTH_TRUSTED_ORIGINS", "CUSTOM_DOMAIN", "CUSTOM_DOMAIN_CERT_ID", "REPLACE_DOMAIN",
                                                      "EMAIL_PROVIDER", "EMAIL_FROM_AUTH", "MAWICA_DISABLE_EXTERNAL_EMAIL", "MAWICA_EMAIL_ALLOWLIST_REQUIRED",
-                                                     "STRIPE_SANDBOX", "STAGING_SANDBOX_PAYMENTS", "STAGING_GATES", "STRIPE_PORTAL_CONFIGURATION_ID", "INGRESS_RULES")}}))' \
+                                                     "STRIPE_SANDBOX", "STAGING_SANDBOX_PAYMENTS", "STAGING_GATES", "STRIPE_PORTAL_CONFIGURATION_ID", "NEW_PURCHASES", "INGRESS_RULES")}}))' \
       "$env_id" "https://ca-mawica-stg.$dom" "$live" "$SECRETS_JSON" | python3 -I "$HERE/web_params.py")" || exit 1
 }
 web_params_file() { python3 -I -c 'import json,sys; print(json.dumps({"parameters": {k: {"value": v} for k, v in json.loads(sys.argv[1]).items()}}))' "$WEB_PARAMS"; }

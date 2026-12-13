@@ -2,6 +2,7 @@ import "server-only";
 import { db } from "@/lib/db";
 import { scheduledDeliveryGate, type DeliveryGate, type Tx } from "@/modules/billing/lifecycle-core";
 import { recordInApp, type InAppReason } from "@/modules/notifications/inapp";
+import { billingLivemode } from "@/modules/billing/mode";
 
 /**
  * Scheduled-delivery holds (Stripe Phase 3E). The lifecycle decides; this module only mirrors that decision onto schedule rows and records
@@ -84,7 +85,7 @@ export async function syncDueHolds(now: Date, limit = 100): Promise<number> {
       SELECT DISTINCT r."accountId"::text AS "accountId" FROM "ScheduledDelivery" d JOIN "CreditReservation" r ON r.id = d."reservationId" WHERE d.status = 'PAUSED'
       UNION
       SELECT DISTINCT b."accountId"::text FROM "BillingSubscription" b
-       WHERE b.livemode = false AND (b."entitlementState" = 'SUSPENDED' OR (b."entitlementState" = 'GRACE' AND b."graceEndsAt" <= ${now})
+       WHERE b.livemode = ${billingLivemode()} AND (b."entitlementState" = 'SUSPENDED' OR (b."entitlementState" = 'GRACE' AND b."graceEndsAt" <= ${now})
           OR (b."entitlementState" = 'ACTIVE' AND NOT b."cancelAtPeriodEnd" AND b."paidThrough" <= ${now}))
          AND EXISTS (SELECT 1 FROM "ScheduledDelivery" d JOIN "CreditReservation" r ON r.id = d."reservationId" WHERE r."accountId" = b."accountId" AND d.status = 'SCHEDULED')
     ) a ORDER BY "accountId" LIMIT ${limit}`;

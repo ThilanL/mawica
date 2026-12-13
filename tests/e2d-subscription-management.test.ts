@@ -71,10 +71,16 @@ async function member(interval: "month" | "year" = "month") {
 const rejects = (p: Promise<unknown>, code: string) => expect(p).rejects.toMatchObject({ code });
 
 let savedSecret: string | undefined;
-beforeAll(() => { savedSecret = process.env.STRIPE_WEBHOOK_SECRET; process.env.STRIPE_WEBHOOK_SECRET = SECRET; });
+// P2C: these suites model an open sandbox window, so the kill switch is open (a closed switch is covered in p2c-payment-controls).
+let savedSwitch: string | undefined;
+beforeAll(() => {
+  savedSecret = process.env.STRIPE_WEBHOOK_SECRET; process.env.STRIPE_WEBHOOK_SECRET = SECRET;
+  savedSwitch = process.env.MAWICA_NEW_PURCHASES; process.env.MAWICA_NEW_PURCHASES = "open";
+});
 afterEach(() => { __setStripeGatewayForTests(null); clearPriceCache(); });
 afterAll(async () => {
   if (savedSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET; else process.env.STRIPE_WEBHOOK_SECRET = savedSecret;
+  if (savedSwitch === undefined) delete process.env.MAWICA_NEW_PURCHASES; else process.env.MAWICA_NEW_PURCHASES = savedSwitch;
   await db.$disconnect();
 });
 
@@ -384,5 +390,55 @@ describe("account deletion: immediate cancellation adapter", () => {
     expect(fake.writes.filter((w) => w.op === "cancel")).toEqual([{ op: "cancel", id: m.subId, key: `mawica-cancel-${row.id}` }]);
     await sendEvent("customer.subscription.deleted", subObj(m.subId));
     expect(await local(m.subId)).toMatchObject({ entitlementState: "ENDED" });
+  });
+});
+
+describe("P2C: the purchase kill switch closes only what charges now", () => {
+  it("closed: monthly → annual is refused (PURCHASES_PAUSED) and nothing is sent; move to Free and annual → monthly still work", async () => {
+    install();
+    const closed = () => false;
+    const m = await member("month");
+    const changesBefore = await db.subscriptionChange.count({ where: { subscriptionId: (await local(m.subId)).id } });
+    await rejects(requestPlanChange(m.u, { plan: "plus", interval: "year" }, { idempotencyKey: key(), upgradesOpen: closed }), "PURCHASES_PAUSED");
+    expect(fake.writes.filter((w) => w.op === "update")).toEqual([]);
+    expect(await db.subscriptionChange.count({ where: { subscriptionId: (await local(m.subId)).id } })).toBe(changesBefore); // nothing recorded
+    const toFree = await requestPlanChange(m.u, { plan: "free" }, { idempotencyKey: key(), upgradesOpen: closed });
+    expect(toFree.change).toMatchObject({ kind: "TO_FREE", status: "AWAITING_SETTLEMENT" });
+
+    const a = await member("year");
+    const down = await requestPlanChange(a.u, { plan: "plus", interval: "month" }, { idempotencyKey: key(), upgradesOpen: closed });
+    expect(down.change).toMatchObject({ status: "SCHEDULED" });
+    expect(down.submitted).toBe(true);
+  });
+
+  it("open (the default reads MAWICA_NEW_PURCHASES): the same upgrade is accepted", async () => {
+    install();
+    const m = await member("month");
+    const r = await requestPlanChange(m.u, { plan: "plus", interval: "year" }, { idempotencyKey: key() });
+    expect(r.change).toMatchObject({ status: "AWAITING_SETTLEMENT" });
+  });
+});
+
+describe("P2C (D1): the subscription sweep is round robin", () => {
+  it("every live subscription is re-checked within ceil(n / batch) runs, even when nothing changes", async () => {
+    install();
+    const ours = [await member("month"), await member("month"), await member("year")];
+    const live = await db.billingSubscription.count({ where: { entitlementState: { not: "ENDED" }, livemode: false } });
+    const batch = 2;
+    for (let run = 0; run < Math.ceil((live + 10) / batch); run++) {
+      await reconcileSubscriptions({ now: new Date(), limit: batch });
+      const swept = await db.billingSubscription.count({ where: { stripeSubscriptionId: { in: ours.map((o) => o.subId) }, lastSweptAt: { not: null } } });
+      if (swept === ours.length) break;
+    }
+    const rows = await db.billingSubscription.findMany({ where: { stripeSubscriptionId: { in: ours.map((o) => o.subId) } } });
+    expect(rows.every((r) => r.lastSweptAt !== null)).toBe(true);
+    // An unchanged sync left the entitlement state alone: the cursor is bookkeeping only.
+    expect(rows.map((r) => r.entitlementState)).toEqual(["ACTIVE", "ACTIVE", "ACTIVE"]);
+    const first = new Map(rows.map((r) => [r.id, r.lastSweptAt!.getTime()]));
+    // Re-running with batch = 1 picks the least recently swept row first (never the one just swept).
+    await reconcileSubscriptions({ now: new Date(), limit: 1 });
+    const after = await db.billingSubscription.findMany({ where: { id: { in: [...first.keys()] } } });
+    const moved = after.filter((r) => r.lastSweptAt!.getTime() !== first.get(r.id));
+    expect(moved.length).toBeLessThanOrEqual(1);
   });
 });

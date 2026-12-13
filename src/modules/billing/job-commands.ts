@@ -2,6 +2,7 @@ import "server-only";
 import { PAYMENT_GATES } from "@/modules/billing/flags";
 import { BILLING_JOBS, runScheduledJob, type BillingJob, type JobOutcome, type JobResult, type JobTrigger } from "@/modules/billing/jobs";
 import { purchaseRuntimeAllowed } from "@/modules/billing/purchase-gate";
+import { productionEnvironmentCheck, verifyProductionAccount } from "@/modules/billing/readiness";
 import { stagingOperationsCheck, verifyStagingAccount } from "@/modules/billing/staging-sandbox";
 
 /**
@@ -13,19 +14,28 @@ import { stagingOperationsCheck, verifyStagingAccount } from "@/modules/billing/
  *  - staging (MAWICA_DEPLOY_ENV "staging"): the staging operations conditions (staging-sandbox.ts 1–4: staging host, restricted key
  *            of the authoritative sandbox, live payments off, no test-only switch) AND the authoritative-account verification. The
  *            purchase switch is NOT required: reconciliation and deletion must keep running while purchasing is closed.
- *  - anything else (production included): refused. Scheduled billing jobs in production need their own approval (release gate E4).
+ *  - production (P2B): the shared live readiness (readiness.ts) AND Stripe's authenticated confirmation of the live account. Deploying
+ *            the production jobs still needs the owner's separate approval (P2D); this only makes the code able to run there.
+ *  - anything else: refused.
  * The checks read only the process's own environment; a refused job exits 2 before touching the database.
  */
 
 type Env = Record<string, string | undefined>;
-export type JobEnvCheck = { ok: true; deploy: "local" | "staging" } | { ok: false; code: string; message: string };
+export type JobEnvCheck = { ok: true; deploy: "local" | "staging" | "production" } | { ok: false; code: string; message: string };
 
 const NEEDS_STRIPE_LOCALLY: Record<BillingJob, boolean> = { reconcile: true, "finance-report": true, "deletion-resume": false };
 
 /** Synchronous part (no Stripe call). */
 export function jobEnvironmentCheck(job: BillingJob, env: Env = process.env): JobEnvCheck {
-  if (PAYMENT_GATES.livePayments) return { ok: false, code: "LIVE_PAYMENTS", message: "Refusing: live payments are on." };
   const deploy = env.MAWICA_DEPLOY_ENV?.trim() || "local";
+  // P2B: production runs only on the shared live readiness (key, live account config, live payments on in code). Like staging it
+  // never needs the purchase switch or any product's prices: reconciliation, refunds and deletion must keep running while sales close.
+  if (deploy === "production") {
+    const prod = productionEnvironmentCheck(env);
+    if (!prod.ok) return { ok: false, code: `PRODUCTION_${prod.reason}`, message: `Refusing: the production billing conditions do not hold (${prod.reason}).` };
+    return { ok: true, deploy: "production" };
+  }
+  if (PAYMENT_GATES.livePayments) return { ok: false, code: "LIVE_PAYMENTS", message: "Refusing: live payments are on outside production." };
   if (deploy === "local") {
     if (env.NODE_ENV === "production") return { ok: false, code: "PRODUCTION_BUILD", message: "Refusing: a production build is not the local sandbox; set MAWICA_DEPLOY_ENV=staging on the staging deployment." };
     if (NEEDS_STRIPE_LOCALLY[job] && !purchaseRuntimeAllowed(env)) return { ok: false, code: "LOCAL_KEY", message: "Refusing: STRIPE_SECRET_KEY is not a restricted sandbox key." };
@@ -43,6 +53,10 @@ export function jobEnvironmentCheck(job: BillingJob, env: Env = process.env): Jo
 export async function verifyJobEnvironment(job: BillingJob, env: Env = process.env): Promise<JobEnvCheck> {
   const c = jobEnvironmentCheck(job, env);
   if (!c.ok || c.deploy === "local") return c;
+  if (c.deploy === "production") {
+    if (!(await verifyProductionAccount(env))) return { ok: false, code: "PRODUCTION_ACCOUNT_UNVERIFIED", message: "Refusing: Stripe did not confirm the configured live account for this key." };
+    return c;
+  }
   if (!(await verifyStagingAccount(env))) return { ok: false, code: "STAGING_ACCOUNT_UNVERIFIED", message: "Refusing: the Stripe key could not be verified as the authoritative sandbox." };
   return c;
 }

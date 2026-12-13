@@ -24,6 +24,18 @@
 #     EMAIL=off is the emergency stop for ALL outbound email, sign-in codes included (MAWICA_DISABLE_EXTERNAL_EMAIL=1: no code is sent,
 #     every code request answers 503); EMAIL=on restores it. Carried forward from the live app when unset (default on). Takes effect when
 #     the new revision is promoted (docs/launch/turnstile-deferral.md, "Emergency stop").
+#   P3 live billing secrets (PREPARED; owner only, after the P3 approval; docs/launch/commercial/RC-INFRA-COMMANDS.md):
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh stripe-secret          OWNER: live restricted key rk_live_... (hidden prompt) -> Key Vault
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh stripe-webhook-secret  OWNER: live webhook signing secret whsec_... (hidden prompt)
+#   PURCHASE_ALLOWLIST_FILE=<path> infra/production/prod.sh purchase-allowlist   controlled live acceptance addresses (not printed)
+#     web/app-what-if also take STRIPE_LIVE_ACCOUNT=acct_...|none, STRIPE_LIVE_PRICE_IDS=premium_card=price_...[,plus_month=...,plus_year=...]|none,
+#     STRIPE_PORTAL_CONFIGURATION_ID=bpc_...|none (Plus only) and PURCHASES=open|closed (MAWICA_NEW_PURCHASES; default closed). All are
+#     carried forward from the live app; never given = the free-only app exactly as before. PURCHASES=open needs live billing and either
+#     the purchase-allowlist secret (allowlisted buyers only) or PURCHASE_AUDIENCE=everyone (public activation).
+#   APPROVED=yes ... prod.sh retire <revision>       after a verified promote: the previous web revision inactive (0 replicas; connection
+#                                                     budget, P2D §1.3). Refuses the revision that serves traffic.
+#   APPROVED=yes ... prod.sh reactivate <revision>   rollback step 1: reactivate a retired revision and wait until Healthy (then promote it
+#                                                     and retire the faulty one). docs/launch/commercial/RC-INFRA-COMMANDS.md §7
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh status                app revision, URL, ingress rule count, custom domain
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops-what-if <tag>     B12 operator path: ARM validation + preview with deployAdminJob=true
 #                                                                          (operator identity, caj-mawica-prd-ops, deletion-registry storage);
@@ -39,6 +51,14 @@
 #                                                                          RESTORE_DB_SECRET=database-restore-url against a restored server
 #                                                                          (restore procedure: docs/launch/operator-runbook.md)
 #   Runbook: docs/launch/operator-runbook.md
+#   P2D billing operations (PREPARED; run only after P2B is merged and P3 put the live key in Key Vault; infra/production/BILLING-WHAT-IF.md):
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-what-if <tag>  ARM validation + preview of billing.json (jobs, billing operator
+#                                                                          job, identity, alerts); read-only
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-deploy <tag>   CHARGEABLE: deploys billing.json (APPROVED=yes required;
+#                                                                          SCHEDULES=yes turns the job schedules on; OPERATOR_REGISTRY=<json>)
+#   PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing [<tag>] -- <args>  ONE execution of the operator CLI on caj-mawica-prd-billing-ops
+#                                                                          with your own Entra access token (az login with MFA first), which
+#                                                                          the CLI verifies: e.g. -- billing refund list
 #
 # Settings for app-what-if / web (environment variables; carried forward from the live app when unset):
 #   SITE_URL=https://www.mawica.com (only once the domain is bound)   EMAIL_FROM_AUTH=<sender@mail.mawica.com>   EMAIL_DELIVERY=0|1
@@ -104,7 +124,7 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
   from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
-  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0], te: properties.template.containers[0].env[?name=='TURNSTILE_ENABLED'].value | [0], x: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0], te: properties.template.containers[0].env[?name=='TURNSTILE_ENABLED'].value | [0], x: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0], sa: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_ACCOUNT'].value | [0], sp: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_PRICE_IDS'].value | [0], spc: properties.template.containers[0].env[?name=='STRIPE_PORTAL_CONFIGURATION_ID'].value | [0], np: properties.template.containers[0].env[?name=='MAWICA_NEW_PURCHASES'].value | [0]}" -o json 2>/dev/null || echo '{}')"
   # OL-30 restore lock (MAWICA_RESTORE_LOCK=1: no sessions, no dispatch, no public card content). Carried forward from the live app unless
   # RESTORE_LOCK=0|1 is set, so no later run can clear it by omission; an unreadable live app needs an explicit value.
   if [[ -z "${RESTORE_LOCK:-}" && "$live" == '{}' ]]; then   # no live settings: fine before the first web deployment, never otherwise
@@ -203,6 +223,58 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
     "") eoff="$(printf '%s' "$live" | python3 -I -c 'import json,sys; print("1" if (json.load(sys.stdin).get("x") or "").strip() == "1" else "0")')" ;;
     *) echo "STOP: EMAIL must be on or off" >&2; exit 1 ;;
   esac
+  # P2B/P3 live billing (OPTIONAL, PREPARED: needs the P3 owner approval, the live secrets in Key Vault and PAYMENT_GATES.livePayments in
+  # the image). Each setting is carried forward from the live app; when none was ever given the web app is free-only exactly as before
+  # (no Stripe setting, secret or grant). STRIPE_LIVE_ACCOUNT=none removes live billing (and with it the purchase switch).
+  livejs() { printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1]) or "")' "$1"; }
+  if [[ "${STRIPE_LIVE_ACCOUNT:-}" == none ]]; then sacct=""; else sacct="${STRIPE_LIVE_ACCOUNT:-$(livejs sa)}"; fi
+  if [[ "${STRIPE_LIVE_PRICE_IDS:-}" == none ]]; then sprices=""; else sprices="${STRIPE_LIVE_PRICE_IDS:-$(livejs sp)}"; fi
+  if [[ "${STRIPE_PORTAL_CONFIGURATION_ID:-}" == none ]]; then sportal=""; else sportal="${STRIPE_PORTAL_CONFIGURATION_ID:-$(livejs spc)}"; fi
+  # Emergency purchase switch (MAWICA_NEW_PURCHASES): PURCHASES=open|closed, else the live value, else closed. Only an explicit "open"
+  # in the live app carries forward as open.
+  case "${PURCHASES:-}" in
+    open|closed) npur="$PURCHASES" ;;
+    "") if [[ "$(livejs np)" == open ]]; then npur=open; else npur=closed; fi ;;
+    *) echo "STOP: PURCHASES must be open or closed" >&2; exit 1 ;;
+  esac
+  has_secret() { printf '%s' "$secrets" | python3 -I -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(sys.stdin) else 1)' "$1"; }
+  if [[ -n "$sacct" ]]; then
+    [[ "$sacct" =~ ^acct_[A-Za-z0-9]{8,40}$ ]] || { echo "STOP: STRIPE_LIVE_ACCOUNT must be the live account id acct_... (or none)" >&2; exit 1; }
+    printf '%s' "$sprices" | python3 -I -c '
+import re, sys
+raw = sys.stdin.read().strip()
+parts = [p for p in raw.split(",")] if raw else []
+codes = []
+for p in parts:
+    m = re.fullmatch(r"(premium_card|plus_month|plus_year)=price_[A-Za-z0-9]{8,64}", p)
+    if not m: sys.exit("STOP: STRIPE_LIVE_PRICE_IDS must be code=price_... pairs (premium_card, plus_month, plus_year)")
+    codes.append(m.group(1))
+if len(set(codes)) != len(codes): sys.exit("STOP: STRIPE_LIVE_PRICE_IDS repeats a price code")
+if "premium_card" not in codes: sys.exit("STOP: STRIPE_LIVE_PRICE_IDS needs premium_card (the Premium Pass is released first)")
+if ("plus_month" in codes) != ("plus_year" in codes): sys.exit("STOP: Plus needs both plus_month and plus_year, or neither")
+' || exit 1
+    [[ -z "$sportal" || "$sportal" =~ ^bpc_[A-Za-z0-9]{8,64}$ ]] || { echo "STOP: STRIPE_PORTAL_CONFIGURATION_ID must be bpc_... (or none)" >&2; exit 1; }
+    [[ -z "$sportal" || "$sprices" == *plus_month=* ]] || { echo "STOP: STRIPE_PORTAL_CONFIGURATION_ID is for Plus: give the plus prices too, or none" >&2; exit 1; }
+    for sname in stripe-secret-key stripe-webhook-secret; do
+      has_secret "$sname" || { echo "STOP: live billing needs $sname in Key Vault ($0 stripe-secret / stripe-webhook-secret)" >&2; exit 1; }
+    done
+    if [[ "$sprices" == *plus_month=* ]]; then echo "live billing: account $sacct; products: Premium Pass and Plus."
+    else echo "live billing: account $sacct; products: Premium Pass only (Plus stays unavailable)."; fi
+    if [[ "$npur" == open ]]; then
+      if has_secret purchase-allowlist; then
+        [[ "${PURCHASE_AUDIENCE:-allowlist}" == allowlist ]] || { echo "STOP: PURCHASE_AUDIENCE=everyone needs the purchase-allowlist secret removed first (the allowlist would still apply)" >&2; exit 1; }
+        echo "PURCHASES: OPEN for the addresses in purchase-allowlist only (controlled live acceptance)."
+      else
+        [[ "${PURCHASE_AUDIENCE:-}" == everyone ]] || { echo "STOP: PURCHASES=open without the purchase-allowlist secret opens purchases to EVERYONE: store the allowlist ($0 purchase-allowlist) or confirm with PURCHASE_AUDIENCE=everyone" >&2; exit 1; }
+        echo "PURCHASES: OPEN to everyone (public commercial activation)."
+      fi
+    else
+      echo "PURCHASES: closed (MAWICA_NEW_PURCHASES=closed): no new checkout; existing customers keep access and management. PURCHASES=open opens it."
+    fi
+  else
+    [[ -z "$sprices" && -z "$sportal" ]] || { echo "STOP: STRIPE_LIVE_PRICE_IDS / STRIPE_PORTAL_CONFIGURATION_ID need STRIPE_LIVE_ACCOUNT" >&2; exit 1; }
+    [[ "$npur" == closed ]] || { echo "STOP: PURCHASES=open needs live billing (STRIPE_LIVE_ACCOUNT)" >&2; exit 1; }
+  fi
   [[ "$eoff" == 0 ]] || echo "EMAIL: OFF (MAWICA_DISABLE_EXTERNAL_EMAIL=1): no sign-in codes or other email are sent once this revision serves; EMAIL=on restores it."
   if [[ "$reg" == public ]]; then
     if [[ "${PUBLIC:-}" != yes ]]; then
@@ -222,7 +294,8 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
     rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
     siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}" moderationNotifyEmail="$notify"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$secrets" ingressAllowCidrs="$cidrs"
-    betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" turnstileEnabled="$tsw" disableExternalEmail="$eoff" restoreLock="$rlock" alertEmail="${ALERT_EMAIL:-}")
+    betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" turnstileEnabled="$tsw" disableExternalEmail="$eoff" restoreLock="$rlock" alertEmail="${ALERT_EMAIL:-}"
+    stripeLiveAccount="$sacct" stripeLivePriceIds="$sprices" stripePortalConfigurationId="$sportal" newPurchases="$npur")
   # Revision safety (9 Dec 2026): the app runs in Multiple revision mode with 100% pinned to a named revision. A deployment keeps that
   # revision at 100% and every earlier revision active (rollback); the new revision starts at 0% until `promote`. Without this the
   # template's Single mode deactivated every other revision. Empty only before the first web deployment.
@@ -447,6 +520,38 @@ print("PostgreSQL B1ms available in australiaeast:", "yes" if ok else "NO")'
       --query properties.provisioningState -o tsv
     unset k
     echo "stored turnstile-secret-key (not printed). The next APPROVED web deployment wires it (with TURNSTILE_SITE_KEY)." ;;
+  stripe-secret|stripe-webhook-secret)
+    # P3 (PREPARED; owner only, after the P3 approval): the live restricted key / webhook signing secret at a hidden prompt -> Key Vault.
+    v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG (create first)" >&2; exit 1; }
+    if [[ "$MODE" == stripe-secret ]]; then name=stripe-secret-key; label="Stripe LIVE restricted key (rk_live_..., hidden)"; re='rk_live_[A-Za-z0-9]{20,255}'
+    else name=stripe-webhook-secret; label="Stripe LIVE webhook signing secret (whsec_..., hidden)"; re='whsec_[A-Za-z0-9+/=_-]{16,255}'; fi
+    if secrets_json | grep -q "\"$name\"" && [[ "${ROTATE_STRIPE:-}" != yes ]]; then echo "STOP: $name exists (ROTATE_STRIPE=yes to replace)" >&2; exit 1; fi
+    [[ -t 0 ]] || { echo "STOP: run interactively" >&2; exit 1; }
+    read -r -s -p "$label: " k; echo
+    printf '%s' "$k" | python3 -I -c 'import re,sys; sys.exit(0 if re.fullmatch(sys.argv[1], sys.stdin.read()) else 1)' "$re" \
+      || { unset k; echo "STOP: not a $name of the expected form (a secret key sk_..., a test key or a publishable key is refused); nothing stored" >&2; exit 1; }
+    az deployment group create -g "$RG" -n "mawica-production-$name" --template-file "$HERE/billing-secret.json" \
+      --parameters "@"<(printf '%s' "$k" | python3 -I -c 'import json,sys; print(json.dumps({"parameters":{"secretName":{"value":sys.argv[1]},"secretValue":{"value":sys.stdin.read()}}}))' "$name") \
+      --query properties.provisioningState -o tsv
+    unset k
+    echo "stored $name (not printed). Live billing is wired only by an APPROVED web run with STRIPE_LIVE_ACCOUNT (and billing-deploy for the jobs)." ;;
+  purchase-allowlist)
+    # Controlled live acceptance: only these addresses may purchase while PURCHASES=open (MAWICA_PURCHASE_ALLOWLIST). Values never printed.
+    v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG (create first)" >&2; exit 1; }
+    [[ -n "${PURCHASE_ALLOWLIST_FILE:-}" && -f "$PURCHASE_ALLOWLIST_FILE" ]] || { echo "STOP: set PURCHASE_ALLOWLIST_FILE to a local file of comma-separated email addresses. Do not commit that file." >&2; exit 1; }
+    k="$(python3 -I -c '
+import re, sys
+parts = [p.strip().lower() for p in open(sys.argv[1], encoding="utf-8").read().replace("\n", ",").split(",")]
+parts = list(dict.fromkeys(p for p in parts if p))
+ok = re.compile(r"^[a-z0-9.!#$%&\x27*+/=?^_`{|}~-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}$")
+if not parts or len(parts) > 50 or any(not ok.fullmatch(p) for p in parts):
+    sys.exit("STOP: the allowlist file is empty, has more than 50 addresses, or contains an address that is not a plain email. Nothing was stored.")
+print(",".join(parts))' "$PURCHASE_ALLOWLIST_FILE")" || exit 1
+    az deployment group create -g "$RG" -n mawica-production-purchase-allowlist --template-file "$HERE/billing-secret.json" \
+      --parameters "@"<(printf '%s' "$k" | python3 -I -c 'import json,sys; print(json.dumps({"parameters":{"secretName":{"value":"purchase-allowlist"},"secretValue":{"value":sys.stdin.read()}}}))') \
+      --query properties.provisioningState -o tsv
+    unset k
+    echo "stored purchase-allowlist (the addresses were not printed). The next APPROVED web run with live billing wires it." ;;
   beta-allowlist)
     v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG (create first)" >&2; exit 1; }
     [[ -n "${BETA_ALLOWLIST_FILE:-}" && -f "$BETA_ALLOWLIST_FILE" ]] || { echo "STOP: set BETA_ALLOWLIST_FILE to a local file of comma-separated email addresses. Do not commit that file." >&2; exit 1; }
@@ -480,7 +585,30 @@ PY
     az containerapp ingress traffic set -g "$RG" -n "$APP" --revision-weight "$TAG=100" -o none
     now="$(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName" -o tsv | tr -d '\r')"
     [[ "$now" == "$TAG" ]] || { echo "STOP: traffic did not move to $TAG (now: ${now:-?}); check: az containerapp ingress traffic show -g $RG -n $APP" >&2; exit 1; }
-    echo "promoted: $TAG serves 100% (previous: ${prev:-?}, still active at 0%). Roll back: APPROVED=yes $0 promote ${prev:-<revision>}" ;;
+    echo "promoted: $TAG serves 100% (previous: ${prev:-?}, still active at 0%). Roll back: APPROVED=yes $0 promote ${prev:-<revision>}"
+    echo "once $TAG is verified, retire the previous revision (connection budget): APPROVED=yes $0 retire ${prev:-<revision>}" ;;
+  retire|reactivate)
+    # Connection budget (P2D §1.3, rule 1): after a verified cut-over the previous web revision is retired (inactive, 0 replicas), so at
+    # most two web revisions ever hold database connections. A rollback reactivates it, waits until it is Healthy, promotes it, then
+    # retires the faulty revision. Never retires the revision serving traffic.
+    [[ "${APPROVED:-}" == yes ]] || { echo "STOP: re-run with APPROVED=yes once the owner has approved this revision change" >&2; exit 1; }
+    [[ "$TAG" =~ ^${APP}--[a-z0-9-]{1,40}$ ]] || { echo "usage: APPROVED=yes $0 $MODE ${APP}--<suffix>" >&2; exit 2; }
+    serving="$(az containerapp show -g "$RG" -n "$APP" --query "(properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName) || properties.latestReadyRevisionName" -o tsv | tr -d '\r')"
+    if [[ "$MODE" == retire ]]; then
+      [[ -n "$serving" && "$TAG" != "$serving" ]] || { echo "STOP: $TAG serves traffic (or the serving revision is unknown); promote another revision first" >&2; exit 1; }
+      az containerapp revision deactivate -g "$RG" -n "$APP" --revision "$TAG" -o none
+      echo "retired: $TAG is inactive (0 replicas, no database connections). $serving keeps 100%. Roll back to it: APPROVED=yes $0 reactivate $TAG"
+    else
+      az containerapp revision activate -g "$RG" -n "$APP" --revision "$TAG" -o none
+      for _ in $(seq 1 30); do
+        s="$(az containerapp revision show -g "$RG" -n "$APP" --revision "$TAG" --query "[properties.active, properties.healthState, properties.runningState]" -o tsv 2>/dev/null | tr -d '\r' | tr '\n\t' '  ')"
+        read -r act health run _ <<< "$s"
+        [[ "$act" == true && "$health" == Healthy && "$run" == Running* ]] && break
+        sleep 10
+      done
+      [[ "$act" == true && "$health" == Healthy && "$run" == Running* ]] || { echo "STOP: $TAG did not become Healthy (active=${act:-?} health=${health:-?}); traffic unchanged on $serving" >&2; exit 1; }
+      echo "reactivated: $TAG is Healthy at 0%. Next (approved): APPROVED=yes $0 promote $TAG, then APPROVED=yes $0 retire $serving"
+    fi ;;
   app-what-if)
     need_tag; [[ "${ALERTS:-}" == yes ]] && ask_email "Alert email address"; app_params
     # Full ARM template validation first (what-if alone does not reject e.g. a dependsOn on a resource outside the template; PR #38).
@@ -541,6 +669,31 @@ PY
     [[ "$rc" == 0 ]] || { echo "STOP: the operator-path deployment failed. Azure said:" >&2; printf '%s\n' "$DEPLOY_ERR" | tail -c 2000 >&2
       echo "Resources that succeeded are kept; after fixing the cause, re-running this command is safe (no secret is generated)." >&2; exit 1; }
     echo "operator path deployed: job $OPS_JOB (first check: $0 ops -- help)" ;;
+  billing-what-if|billing-deploy)
+    need_tag
+    BILLING_ARGS=(--template-file "$HERE/billing.json" --parameters jobsImage="$(digest_ref mawica/jobs "$TAG")" existingSecrets="$(secrets_json)"
+      enableSchedules="$([[ "${SCHEDULES:-}" == yes ]] && echo true || echo false)" operatorRegistry="${OPERATOR_REGISTRY:-[]}")
+    if [[ "$MODE" == billing-what-if ]]; then
+      az deployment group validate -g "$RG" -n mawica-production-billing "${BILLING_ARGS[@]}" -o none || { echo "STOP: ARM template validation failed" >&2; exit 1; }
+      echo "ARM template validation: passed (billing.json)"
+      az deployment group what-if -g "$RG" -n mawica-production-billing "${BILLING_ARGS[@]}" --no-pretty-print -o json | python3 -I "$STG/whatif-summary.py"
+    else
+      [[ "${APPROVED:-}" == yes ]] || { echo "STOP: re-run with APPROVED=yes once the owner has approved the billing operations deployment (billing-what-if reviewed)" >&2; exit 1; }
+      rc=0; DEPLOY_ERR="$(az deployment group create -g "$RG" -n mawica-production-billing "${BILLING_ARGS[@]}" -o none 2>&1 >/dev/null)" || rc=$?
+      [[ "$rc" == 0 ]] || { echo "STOP: the billing deployment failed. Azure said:" >&2; printf '%s\n' "$DEPLOY_ERR" | tail -c 2000 >&2; exit 1; }
+      echo "billing operations deployed (schedules: ${SCHEDULES:-no}); first check: $0 billing -- billing refund list"
+    fi ;;
+  billing)
+    set -- "${@:2}"
+    if [[ "${1:-}" != "--" ]]; then set -- "${@:2}"; else TAG=""; fi
+    [[ "${1:-}" == "--" && $# -gt 1 ]] || { echo "usage: $0 billing [<tag>] -- <operator CLI arguments>" >&2; exit 2; }
+    set -- "${@:2}"
+    OPS_JOB="caj-mawica-prd-billing-ops"
+    # The operator's OWN Entra token (never the job's identity): the CLI verifies signature, tenant, audience, MFA and the registry.
+    OPS_OPERATOR_TOKEN="$(az account get-access-token --tenant "$TENANT" --resource "${OPERATOR_TOKEN_AUDIENCE:-https://ossrdbms-aad.database.windows.net}" --query accessToken -o tsv)" \
+      || { echo "STOP: could not get your access token (az login --tenant $TENANT, with MFA)" >&2; exit 1; }
+    export OPS_OPERATOR_TOKEN
+    rc=0; run_ops "$@" || rc=$?; unset OPS_OPERATOR_TOKEN; exit "$rc" ;;
   ops)
     set -- "${@:2}"                                                  # drop the mode
     if [[ "${1:-}" != "--" ]]; then set -- "${@:2}"; else TAG=""; fi # optional image tag
@@ -549,5 +702,5 @@ PY
     rc=0; run_ops "$@" || rc=$?; exit "$rc" ;;
   status)
     az containerapp show -g "$RG" -n "$APP" --query "{revision:properties.latestRevisionName, release:properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`), domain:properties.configuration.ingress.customDomains[0].name}" -o table ;;
-  *) echo "usage: $0 preflight|what-if|create|email-secret|turnstile-secret|beta-allowlist|app-what-if|promote <revision>|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy [tag] | ops [tag] -- <args>" >&2; exit 2 ;;
+  *) echo "usage: $0 preflight|what-if|create|email-secret|turnstile-secret|stripe-secret|stripe-webhook-secret|purchase-allowlist|beta-allowlist|app-what-if|promote <revision>|retire <revision>|reactivate <revision>|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy|billing-what-if|billing-deploy [tag] | ops|billing [tag] -- <args>" >&2; exit 2 ;;
 esac

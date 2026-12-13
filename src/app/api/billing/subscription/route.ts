@@ -1,6 +1,6 @@
 import { authorizeBilling, billingErrorResponse, json } from "@/modules/billing/http";
 import { getOwnSubscriptionStatus } from "@/modules/billing/checkout/subscription";
-import { subscriptionCheckoutOpen } from "@/modules/billing/purchase-gate";
+import { subscriptionManagementOpen } from "@/modules/billing/purchase-gate";
 import { ownOpenChange } from "@/modules/billing/subscriptions/manage";
 
 /**
@@ -9,7 +9,7 @@ import { ownOpenChange } from "@/modules/billing/subscriptions/manage";
  * 404 while subscriptions are closed.
  */
 export async function GET(request: Request) {
-  const a = await authorizeBilling(request, { mutating: false, bucket: "subscription-status", limit: 600, gate: subscriptionCheckoutOpen });
+  const a = await authorizeBilling(request, { mutating: false, bucket: "subscription-status", limit: 600, gate: subscriptionManagementOpen });
   if ("response" in a) return a.response;
   try {
     const status = await getOwnSubscriptionStatus(a.user, new URL(request.url).searchParams.get("checkout"));

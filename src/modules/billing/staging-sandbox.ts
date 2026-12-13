@@ -126,6 +126,11 @@ export async function verifyStagingAccount(env: Env = process.env, now: number =
 /** Called by billing pages and routes before the synchronous gates: verifies once (cached) where staging operations apply. */
 export async function prepareStagingSandbox(env: Env = process.env): Promise<void> {
   if (env.MAWICA_DEPLOY_ENV === "staging" && stagingPurchaseConfig(env).ok) await verifyStagingAccount(env);
+  // P2B: the same hook (called by every billing page and route before the synchronous gates) prepares production readiness.
+  if (env.MAWICA_DEPLOY_ENV === "production") {
+    const { prepareProductionBilling } = await import("@/modules/billing/readiness");
+    await prepareProductionBilling(env);
+  }
 }
 
 /** Staging purchase path for a set of gates: all eight conditions. */
@@ -139,9 +144,23 @@ export function stagingPurchaseOpen(names: readonly PaymentGate[], env: Env = pr
  * email-verified and on the allowlist; a missing or invalid allowlist refuses everyone.
  */
 export function stagingUserAllowed(user: { email: string; emailVerified: boolean } | null, env: Env = process.env): boolean {
+  if (env.MAWICA_DEPLOY_ENV === "production") return productionUserAllowed(user, env);
   if (env.MAWICA_DEPLOY_ENV !== "staging") return true;
   const c = stagingPurchaseConfig(env);
   return !!user && user.emailVerified && c.ok && c.allowlist.has(user.email.trim().toLowerCase());
+}
+
+/**
+ * P2B controlled live acceptance (P4): while MAWICA_PURCHASE_ALLOWLIST is set in production, only those email-verified users reach any
+ * billing surface (others get the same 404 as a closed gate). Unset = everyone (public release). Set but empty or malformed = nobody.
+ */
+export const PRODUCTION_ALLOWLIST_ENV = "MAWICA_PURCHASE_ALLOWLIST";
+export function productionUserAllowed(user: { email: string; emailVerified: boolean } | null, env: Env = process.env): boolean {
+  const raw = env[PRODUCTION_ALLOWLIST_ENV];
+  if (raw === undefined) return true;
+  const emails = raw.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (emails.length === 0 || emails.some((e) => !EMAIL_RE.test(e))) return false;
+  return !!user && user.emailVerified && emails.includes(user.email.trim().toLowerCase());
 }
 
 /** Tests only. */
