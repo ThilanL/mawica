@@ -16,7 +16,8 @@ import { sandboxTestClockId } from "@/modules/billing/purchase-gate";
  */
 export interface StripeGateway {
   listPricesByLookupKey(lookupKey: string): Promise<Stripe.Price[]>;
-  createCustomer(params: { accountId: string }, idempotencyKey: string): Promise<Stripe.Customer>;
+  /** `email`: the user's VERIFIED sign-in address only (P2E, owner decision O-7), so Stripe receipts and payment emails reach them. */
+  createCustomer(params: { accountId: string; email?: string }, idempotencyKey: string): Promise<Stripe.Customer>;
   createCheckoutSession(params: Stripe.Checkout.SessionCreateParams, idempotencyKey: string): Promise<Stripe.Checkout.Session>;
   retrieveCheckoutSession(sessionId: string): Promise<Stripe.Checkout.Session>;
   expireCheckoutSession(sessionId: string): Promise<Stripe.Checkout.Session>;
@@ -76,12 +77,13 @@ export const restrictedKeyGateway: StripeGateway = {
     const res = await client().prices.list({ lookup_keys: [lookupKey], limit: 10, expand: ["data.product"] }, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
     return res.data;
   },
-  async createCustomer({ accountId }, idempotencyKey) {
-    // Opaque wallet id only: no name, email or address is sent by Mawica (E2B decision D-2).
+  async createCustomer({ accountId, email }, idempotencyKey) {
+    // The opaque wallet id, plus (P2E, owner decision O-7, superseding E2B D-2 for email only) the user's verified email so Stripe can
+    // send receipts and failed-payment emails. Never a name, address or phone. The caller passes an email only when it is verified.
     // P-3: a local sandbox window may bind new customers to a test clock (refused everywhere else; see sandboxTestClockId).
     const testClock = sandboxTestClockId();
     return client().customers.create(
-      { description: "Mawica wallet", metadata: { mawica_account_id: accountId }, ...(testClock ? { test_clock: testClock } : {}) },
+      { description: "Mawica wallet", metadata: { mawica_account_id: accountId }, ...(email ? { email } : {}), ...(testClock ? { test_clock: testClock } : {}) },
       { idempotencyKey, timeout: STRIPE_WRITE_TIMEOUT_MS },
     );
   },

@@ -116,7 +116,9 @@ describe("payment feature gates (all purchasing disabled in Phase 2)", () => {
     const offenders = ui.filter((f) => {
       let src = readFileSync(f, "utf8");
       // P2C: the purchase return pages follow the premium billing path (not the kill switch), so an in-flight payment can be followed.
-      if (GATE_ONLY.includes(f)) src = gateImport(f === GUARD ? "premiumBillingAvailable" : "premiumCheckoutOpen", f === WALLET_PAGE ? ["subscriptionCheckoutOpen"] : [])(src);
+      // P2E: the wallet and create pages may also read the premium billing path (a boolean), to show the "purchases paused" notice when
+      // that path is configured but the kill switch is closed.
+      if (GATE_ONLY.includes(f)) src = gateImport(f === GUARD ? "premiumBillingAvailable" : "premiumCheckoutOpen", f === WALLET_PAGE ? ["subscriptionCheckoutOpen", "premiumBillingAvailable"] : f === GUARD ? [] : ["premiumBillingAvailable"])(src);
       // E3/P2C: the account page may read only the subscription MANAGEMENT gate; the membership page that gate, the purchase gate (to
       // hide new-charge actions while purchases are paused) and the catalogue-derived offer.
       if (f === ACCOUNT_PAGE) src = gateImport("subscriptionManagementOpen")(src);

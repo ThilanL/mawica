@@ -49,7 +49,7 @@ describe("P-3 test clock binding (sandbox only, fail closed)", () => {
 
   it("only new customers get the clock, through the one customer-creation call; nothing else reads it", () => {
     const gw = read("src/modules/billing/stripe-gateway.ts");
-    expect(gw).toMatch(/const testClock = sandboxTestClockId\(\);\s*return client\(\)\.customers\.create\(\s*\{ description: "Mawica wallet", metadata: \{ mawica_account_id: accountId \}, \.\.\.\(testClock \? \{ test_clock: testClock \} : \{\}\) \}/);
+    expect(gw).toMatch(/const testClock = sandboxTestClockId\(\);\s*return client\(\)\.customers\.create\(\s*\{ description: "Mawica wallet", metadata: \{ mawica_account_id: accountId \}, \.\.\.\(email \? \{ email \} : \{\}\), \.\.\.\(testClock \? \{ test_clock: testClock \} : \{\}\) \}/);
     expect(gw.match(/test_clock/g)).toHaveLength(1);
     expect(gw.match(/sandboxTestClockId\(\)/g)).toHaveLength(1); // the one call
   });

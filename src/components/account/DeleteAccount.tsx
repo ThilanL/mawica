@@ -12,7 +12,7 @@ const hardNavigate = (to: string) => { window.location.href = to; };
  * while purchasing is off): the request service exists and is tested; the customer is pointed to support instead.
  */
 export function RefundRequestInfo() {
-  return <p className="mt-2 text-sm text-ink-soft">To request this refund, contact us before deleting your account. Online refund requests open when premium passes go on sale.</p>;
+  return <p className="mt-2 text-sm text-ink-soft">To request this refund, email hello@mawica.com before deleting your account, with the order reference or the date you paid.</p>;
 }
 
 /** Explicit, informed, irreversible confirmation. Gated until production review: the form is shown, the action is not enabled. */

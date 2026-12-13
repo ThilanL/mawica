@@ -13,6 +13,19 @@ type Attempt = { orderId?: string; key: string; body: PurchaseBody };
 export const PURCHASE_KEY = "mawica.purchase";
 const CHECKOUT_HOST = "checkout.stripe.com";
 export const PASS_PRICE_LABEL = "AUD 2.99";
+/**
+ * P2E (WP-X): the tax line shown next to every price. Mawica is not registered for GST (src/content/company.ts and the legal pages'
+ * OperatorIdentity say the same), so prices are final and include no GST. Never imply a GST registration.
+ */
+export const PRICE_TAX_NOTE = "Prices are in Australian dollars. No GST is charged: Mawica is not registered for GST.";
+/** Support contact for purchase questions (public support mailbox, owner decision O-9). */
+export const SUPPORT_EMAIL = "hello@mawica.com";
+/**
+ * P2C/P2E: what a customer reads while the server-only kill switch has paused new purchases. It must say plainly that nothing they
+ * already have changes. The server's 503 PURCHASES_PAUSED answer carries its own short message; this is the fallback and the notice.
+ */
+export const PURCHASES_PAUSED_NOTICE = "Premium passes are paused for a short while. Everything you already have is unaffected: your cards, premium passes and credits work as normal.";
+export const PURCHASES_PAUSED_MESSAGE = "New purchases are paused for a short while. No payment was taken, and everything you already have is unaffected: your cards, premium passes, credits and membership work as normal. Please try again later.";
 
 /** Only Stripe's hosted Checkout over https is ever navigated to (plan §2: the client refuses any other host). */
 export function isStripeCheckoutUrl(raw: unknown): raw is string {
@@ -78,6 +91,7 @@ export async function startPremiumPurchase(body: PurchaseBody, opts: { resume?: 
   }
   // The resumed order has ended (its session expired): start a fresh purchase once, with a new key.
   if (opts.resume && data.code === "ORDER_CLOSED") return startPremiumPurchase(attempt.body, { navigate: opts.navigate });
+  if (data.code === "PURCHASES_PAUSED") return data.error ?? PURCHASES_PAUSED_MESSAGE;
   if (res.status === 409 || res.status === 422 || res.status === 503 || res.status === 502) return data.error ?? "Purchases are temporarily unavailable.";
   return MESSAGES[res.status] ?? "Something went wrong. Please try again.";
 }

@@ -8,7 +8,7 @@ import { useRouter } from "next/navigation";
 import { MusicField } from "@/components/create/MusicField";
 import { CardArt } from "@/components/landing/CardArt";
 import { Button } from "@/components/ui/Button";
-import { BuyPremiumPass } from "@/components/billing/BuyPremiumPass";
+import { BuyPremiumPass, PurchasesPausedNote } from "@/components/billing/BuyPremiumPass";
 import { premiumPublishSource } from "@/components/billing/premium-source";
 import { readAttempt } from "@/components/billing/purchase";
 import { LIMITS } from "@/modules/cards/schema";
@@ -60,7 +60,11 @@ async function paidCardPurchaseFor(publishKey: string): Promise<boolean> {
 
 const inputCls = "mt-2 block w-full rounded-2xl border border-midnight/25 bg-white px-4 py-3 text-base text-midnight shadow-sm placeholder:text-midnight/45";
 
-export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: boolean } = {}) {
+/**
+ * `purchaseEnabled`: the server's purchase gates (false in committed code). `purchasePaused` (P2C/P2E): the billing path is configured
+ * but the kill switch has paused new purchases, so a member with no premium credit is told why no pass is offered (false in committed code).
+ */
+export function CreateWizard({ purchaseEnabled = false, purchasePaused = false }: { purchaseEnabled?: boolean; purchasePaused?: boolean } = {}) {
   const router = useRouter();
   const [step, setStep] = useState<Step>("choose");
   const [templateKey, setTemplateKey] = useState<AnyTemplateKey>("snow-globe");
@@ -357,7 +361,7 @@ export function CreateWizard({ purchaseEnabled = false }: { purchaseEnabled?: bo
               </div>
             )
           ) : premium ? (
-            <PremiumPublish member={member} paidForThisCard={!!reserved && unchangedSincePurchase()} buy={purchaseEnabled && !needPass ? <BuyPremiumPass body={() => ({ purpose: "card", publishKey: (idemKey.current ??= crypto.randomUUID()) })} beforeLeave={() => saveDraft(idemKey.current ?? undefined)} /> : null} busy={busy} confirming={confirming} recipient={fields.recipientName} onEdit={() => { setConfirming(false); setStep("personalise"); }} onAsk={() => setConfirming(true)} onCancel={() => setConfirming(false)} onPublish={publish} onSignIn={signInToPublish} />
+            <PremiumPublish member={member} paidForThisCard={!!reserved && unchangedSincePurchase()} buy={purchaseEnabled && !needPass ? <BuyPremiumPass body={() => ({ purpose: "card", publishKey: (idemKey.current ??= crypto.randomUUID()) })} beforeLeave={() => saveDraft(idemKey.current ?? undefined)} /> : !purchaseEnabled && purchasePaused ? <PurchasesPausedNote /> : null} busy={busy} confirming={confirming} recipient={fields.recipientName} onEdit={() => { setConfirming(false); setStep("personalise"); }} onAsk={() => setConfirming(true)} onCancel={() => setConfirming(false)} onPublish={publish} onSignIn={signInToPublish} />
           ) : (
             <StandardPublish member={member} busy={busy} onEdit={() => setStep("personalise")} onPublish={publish} onSignIn={signInToPublish} />
           )}
@@ -381,7 +385,7 @@ function Field({ label, error, count, max, children }: { label: string; error?: 
   );
 }
 
-function Published({ slug, url, recipient, premiumRemaining, onAnother }: { slug: string; url: string; recipient: string; premiumRemaining?: number; onAnother: () => void }) {
+export function Published({ slug, url, recipient, premiumRemaining, onAnother }: { slug: string; url: string; recipient: string; premiumRemaining?: number; onAnother: () => void }) {
   const [copied, setCopied] = useState(false);
   const wa = `https://wa.me/?text=${encodeURIComponent(`I made you a magical card on mawica. ${url}`)}`;
 
@@ -425,7 +429,7 @@ function Published({ slug, url, recipient, premiumRemaining, onAnother }: { slug
 const ink = "#6c4fb5";
 
 /** Standard (non-premium) publish: guests sign in first; members see their remaining monthly cards and must click Publish again after login. */
-function StandardPublish({ member, busy, onEdit, onPublish, onSignIn }: { member: Member; busy: boolean; onEdit: () => void; onPublish: () => void; onSignIn: () => void }) {
+export function StandardPublish({ member, busy, onEdit, onPublish, onSignIn }: { member: Member; busy: boolean; onEdit: () => void; onPublish: () => void; onSignIn: () => void }) {
   const none = member.state === "member" && member.cards < 1;
   return (
     <div className="mx-auto mt-8 max-w-md">

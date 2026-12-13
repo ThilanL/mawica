@@ -175,7 +175,7 @@ describe("bought passes are visible and usable in the UI (display only; the engi
   });
   it("with nothing left, the publish step offers a card purchase only behind purchaseEnabled, with the key saved in the draft", () => {
     const wiz = read("src/components/create/CreateWizard.tsx");
-    expect(wiz).toMatch(/buy=\{purchaseEnabled && !needPass \? <BuyPremiumPass body=\{\(\) => \(\{ purpose: "card", publishKey: \(idemKey\.current \?\?= crypto\.randomUUID\(\)\) \}\)\} beforeLeave=\{\(\) => saveDraft\(idemKey\.current \?\? undefined\)\} \/> : null\}/);
+    expect(wiz).toMatch(/buy=\{purchaseEnabled && !needPass \? <BuyPremiumPass body=\{\(\) => \(\{ purpose: "card", publishKey: \(idemKey\.current \?\?= crypto\.randomUUID\(\)\) \}\)\} beforeLeave=\{\(\) => saveDraft\(idemKey\.current \?\? undefined\)\} \/> : !purchaseEnabled && purchasePaused \? <PurchasesPausedNote \/> : null\}/);
     expect(wiz).toMatch(/none \? \(buy \?\? <Button disabled>No premium credit available<\/Button>\)/);
     expect(wiz).toContain("passes: j.wallet.premium.passesForAnyCard ?? 0");
     const buy = read("src/components/billing/BuyPremiumPass.tsx");
