@@ -102,6 +102,10 @@ For Plus (Release B), the same commands apply with `STAGING_GATES=checkout,subsc
 
 Live billing is **absent** in this step: same env as today, free-only.
 
+0. **G3, connection budget (§8), before anything else:** retire the older rollback revision, so that only the serving free-only revision and the new RC revision hold connections during the cut-over. On 10 Dec that was `--0000004`, with `--0000005` serving. Check with `status` first.
+   ```bash
+   PROD_SUBSCRIPTION=<id> APPROVED=yes infra/production/prod.sh retire ca-mawica-prd--0000004
+   ```
 1. **G0:** GitHub → Actions → `deploy-production` → `main`, mode `build-only`. Note `<tag>`.
 2. Preview:
    ```bash
@@ -233,6 +237,18 @@ The values carry forward, so only the switch is given.
 | Normal (one RC revision; 3 replicas × pool 3, clamped in code) | 9 | 2 + 2 | 13 |
 | Candidate at 0% or rollback window (two RC revisions) | 18 | 2 + 2 | 22 |
 | **First cut-over from `390cb3a`:** the old image has no pool clamp (`DATABASE_POOL_MAX` 5); 3 × 5 + 3 × 3 | 24 | billing jobs not deployed yet; **no ops run** | 24 |
+| Same, if the older rollback revision `--0000004` (pool 5, at least 1 replica) were still active | 29 | — | **29: over the limit** (hence §3 step 0) |
+
+**How this was verified (14 Dec, from the templates and code):**
+- **Role limit:** `infra/staging/sql/roles.sql:28` sets `mawica_app` to `CONNECTION LIMIT 25`, and production applies the same file.
+- **Who uses `mawica_app`:** the production web app (`DATABASE_POOL_MAX` `'5'`, at most 3 replicas, at least 1) and the ops job (pool `'2'`). The migration and roles jobs use their own roles.
+- **The RC caps pools in code:** `src/lib/db-pool.ts` `POOL_CEILING` is web 3, job 2, ops 2, worker 1.
+- **These are ceilings, not usage.** Pools open connections on demand, so real use at today's traffic is far below the figures.
+
+**Measure before promoting (G0, read-only):** check the server's live `active_connections` metric for the last hour, and promote only if it is well below 25:
+```bash
+az monitor metrics list --resource <postgres server resource id> --metric active_connections --interval PT1M --aggregation Maximum --offset 1h
+```
 
 So:
 - Retire the previous revision as soon as the new one is verified.
