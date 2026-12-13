@@ -1,7 +1,7 @@
 // RC (Premium Pass) production templates: live billing is an OPTIONAL input of infra/production/app.json and prod.sh. Local checks
 // only, nothing here talks to Azure or Stripe. The env and secret lists are computed from the template expressions (tests/helpers/
 // arm-eval.ts) so "omitted = free-only, byte-identical" is proven against the previous template, not asserted by inspection.
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,9 +12,9 @@ const ROOT = resolve(__dirname, "..");
 const read = (f: string) => readFileSync(resolve(ROOT, f), "utf8");
 type Tpl = { parameters: Record<string, { defaultValue?: unknown; allowedValues?: unknown[] }>; variables: Record<string, unknown>; resources: Record<string, unknown>[] };
 const app = JSON.parse(read("infra/production/app.json")) as Tpl;
-// The free-only template as the Premium Pass RC branch received it (P2D tip): the baseline the default run must reproduce exactly.
-const BASE_REF = "eaf9cb9";
-const baseline = JSON.parse(execFileSync("git", ["show", `${BASE_REF}:infra/production/app.json`], { cwd: ROOT, encoding: "utf8" })) as Tpl;
+// The free-only template exactly as the Premium Pass RC branch received it (P2D tip `eaf9cb9`), frozen as a fixture (CI checks out
+// shallowly, so the commit itself is not available): the baseline the default run must reproduce exactly.
+const baseline = JSON.parse(read("tests/fixtures/production-app-free-only.json")) as Tpl;
 
 type EnvVar = { name: string; value?: string; secretRef?: string };
 const web = (t: Tpl) => t.resources.find((r) => r.type === "Microsoft.App/containerApps") as { properties: { configuration: { secrets: string }; template: { containers: { env: string }[] } } };
