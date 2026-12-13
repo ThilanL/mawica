@@ -871,4 +871,3 @@ describe("9. free-card functionality is unaffected (no billing gate is consulted
     expect(pub.slug).toMatch(/\S/);
   });
 });
-
