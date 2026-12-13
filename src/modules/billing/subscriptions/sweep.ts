@@ -3,7 +3,7 @@ import { db } from "@/lib/db";
 import { CHECKOUT_LIFETIME_MS } from "@/modules/billing/checkout/premium-pass";
 import { SWEEP_BATCH, SWEEP_MIN_AGE_MS, type SweepOptions, type SweepSummary } from "@/modules/billing/checkout/sweep";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
-import { applySubscriptionCheckoutSession, syncSubscription } from "@/modules/billing/subscriptions/adapter";
+import { syncSubscription, syncSubscriptionCheckoutSession } from "@/modules/billing/subscriptions/adapter";
 import { releaseOrphanSchedule, stripeCancellationAdapter, submitChange } from "@/modules/billing/subscriptions/provider";
 import { failUnsubmittedChange } from "@/modules/billing/switching";
 import { billingLivemode } from "@/modules/billing/mode";
@@ -17,7 +17,8 @@ export const CHANGE_SUBMIT_GIVE_UP_MS = 24 * 3_600_000;
  * subscriptions`) or tests. Errors are counted (never logged with identifiers); the next run retries.
  *  1. subscription checkout attempts still OPEN after five minutes → their session's state (complete → subscription synced; expired → closed);
  *     attempts that never recorded a session are closed once they could no longer be payable (NO_SESSION);
- *  2. every subscription that has not ENDED → re-synced from Stripe (renewals, failures, cancellations, suspension, end);
+ *  2. every subscription that has not ENDED → re-synced from Stripe (renewals, failures, cancellations, suspension, end), including
+ *     its older paid invoices not yet recorded as payments (P2C D4);
  *  3. E2D: open changes Stripe has not confirmed after five minutes → sent again (Stripe's state is checked first, so nothing repeats);
  *     after a day of failures → FAILED; Mawica schedules no open change needs any more → released;
  *  4. E2E: a subscription whose coverage a verified refund ended (END_COVERAGE_NOW, ended in the last 35 days) is cancelled at Stripe if
@@ -45,7 +46,7 @@ export async function reconcileSubscriptions(opts: SweepOptions = {}): Promise<S
     summary.checked++;
     try {
       const session = await stripeGateway().retrieveCheckoutSession(sessionId);
-      const r = await db.$transaction((tx) => applySubscriptionCheckoutSession(tx, session, { eventAt: now, now }), { timeout: 30_000, maxWait: 15_000 });
+      const r = await syncSubscriptionCheckoutSession(session, { eventAt: now, now }); // D5: Stripe reads first, then one short transaction
       tally(r.outcome);
     } catch {
       summary.errors++;
@@ -62,7 +63,8 @@ export async function reconcileSubscriptions(opts: SweepOptions = {}): Promise<S
   for (const { ref } of subs) {
     summary.checked++;
     try {
-      const r = await db.$transaction((tx) => syncSubscription(tx, ref, { eventAt: now, now }), { timeout: 30_000, maxWait: 15_000 });
+      // D5: Stripe reads first, then one short transaction. D4: the sweep also records older paid invoices whose webhook was missed.
+      const r = await syncSubscription(ref, { eventAt: now, now, history: true });
       tally(r.outcome);
       const released = await releaseOrphanSchedule(ref);
       if (released === "RELEASED" || released === "FOREIGN") tally(`SCHEDULE_${released}`);

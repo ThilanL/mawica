@@ -29,6 +29,11 @@ export interface StripeGateway {
   retrieveSubscription(subscriptionId: string): Promise<Stripe.Subscription>;
   /** E2C: the authoritative invoice (lines with their periods and prices). */
   retrieveInvoice(invoiceId: string): Promise<Stripe.Invoice>;
+  /**
+   * P2C (D4): one page (newest first) of a subscription's PAID invoices created at or after `createdGte` (unix seconds), ids and
+   * statuses only (no expansion): reconciliation retrieves only the ones Mawica has not recorded as payments.
+   */
+  listPaidSubscriptionInvoices(subscriptionId: string, params: { createdGte: number; startingAfter?: string }): Promise<{ data: Stripe.Invoice[]; hasMore: boolean }>;
   /** E2D: plan/interval change or cancel-at-period-end on our own subscription. */
   updateSubscription(subscriptionId: string, params: Stripe.SubscriptionUpdateParams, idempotencyKey: string): Promise<Stripe.Subscription>;
   /** E2D: immediate cancellation without proration or a final invoice (approved policy for account deletion). */
@@ -54,7 +59,7 @@ export class StripeUnavailableError extends Error {
   constructor() { super("Stripe is not configured with a restricted key for this deployment's mode"); }
 }
 
-/** Per-request limit. Webhook re-fetches run inside a 15 s transaction, so reads must finish well within it. */
+/** Per-request limit. Webhook re-fetches run before the claim transaction opens; a short limit keeps a slow Stripe read from stalling delivery. */
 export const STRIPE_READ_TIMEOUT_MS = 8_000;
 export const STRIPE_WRITE_TIMEOUT_MS = 15_000;
 
@@ -102,6 +107,13 @@ export const restrictedKeyGateway: StripeGateway = {
   async retrieveInvoice(invoiceId) {
     // E2E: payments (with their PaymentIntent) so a paid subscription invoice can be recorded as a BillingPayment.
     return client().invoices.retrieve(invoiceId, { expand: ["lines.data", "payments.data.payment.payment_intent"] }, { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 });
+  },
+  async listPaidSubscriptionInvoices(subscriptionId, { createdGte, startingAfter }) {
+    const res = await client().invoices.list(
+      { subscription: subscriptionId, status: "paid", created: { gte: createdGte }, limit: 100, ...(startingAfter ? { starting_after: startingAfter } : {}) },
+      { timeout: STRIPE_READ_TIMEOUT_MS, maxNetworkRetries: 1 },
+    );
+    return { data: res.data, hasMore: res.has_more };
   },
   async updateSubscription(subscriptionId, params, idempotencyKey) {
     return client().subscriptions.update(subscriptionId, params, { idempotencyKey, timeout: STRIPE_WRITE_TIMEOUT_MS });

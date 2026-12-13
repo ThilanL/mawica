@@ -296,10 +296,11 @@ describe("Stripe gateway surface", () => {
     // (finance.ts only) and reads of refunds, charges and disputes.
     // P2B adds one read: accounts.retrieveCurrent (GET /v1/account), the authenticated identity of the live account (readiness.ts).
     // P2D adds one READ: listing completed Checkout Sessions for missing-webhook recovery (checkout/recovery.ts), which settles them
-    // through the same fulfilment path.
+    // through the same fulfilment path. P2C (D4) adds one READ: listing a subscription's paid invoices, so reconciliation can record
+    // payments whose webhook was missed (subscriptions/adapter.ts only, asserted below).
     expect(calls).toEqual([
       "accounts.retrieveCurrent", "billingPortal.sessions.create", "charges.retrieve", "checkout.sessions.create", "checkout.sessions.expire", "checkout.sessions.list", "checkout.sessions.retrieve", "customers.create", "disputes.retrieve",
-      "invoices.retrieve", "prices.list", "refunds.create", "refunds.retrieve",
+      "invoices.list", "invoices.retrieve", "prices.list", "refunds.create", "refunds.retrieve",
       "subscriptionSchedules.create", "subscriptionSchedules.release", "subscriptionSchedules.retrieve", "subscriptionSchedules.update", "subscriptions.cancel", "subscriptions.retrieve", "subscriptions.update",
     ]);
     expect(src).not.toMatch(/email\s*:|customers\.update|invoices\.(pay|update|create|finalize)|\.del\(|refunds\.(update|cancel)|payouts|transfers|disputes\.(update|close)|paymentIntents\.(create|confirm|capture)|subscriptions\.create/);
@@ -314,6 +315,7 @@ describe("Stripe gateway surface", () => {
           if (/\.(updateSubscription|cancelSubscription|createSubscriptionSchedule|updateSubscriptionSchedule|releaseSubscriptionSchedule)\(/.test(text) && !f.endsWith(path.join("subscriptions", "provider.ts"))) offenders.push(f);
           if (/\.createPortalSession\(/.test(text) && !f.endsWith(path.join("subscriptions", "manage.ts"))) offenders.push(f);
           if (/\.createRefund\(/.test(text) && !f.endsWith(path.join("billing", "finance.ts"))) offenders.push(f);
+          if (/\.listPaidSubscriptionInvoices\(/.test(text) && !f.endsWith(path.join("subscriptions", "adapter.ts"))) offenders.push(f);
         }
       }
     };

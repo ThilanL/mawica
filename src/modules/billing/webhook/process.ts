@@ -1,7 +1,8 @@
 import "server-only";
 import { db } from "@/lib/db";
 import type { StripeEvent } from "@/lib/stripe";
-import { handlerFor, type HandlerContext } from "./handlers";
+import { withFreshSnapshot } from "@/modules/billing/stripe-object-sync";
+import { preparerFor, type HandlerContext, type PreparedEvent } from "./handlers";
 import { logWebhook } from "./log";
 
 export type ProcessResult =
@@ -27,6 +28,14 @@ type DataObject = { id?: unknown; object?: unknown };
  *     transaction commits, so a failure or an interruption (crash, lost connection, timeout) can never leave an event marked done:
  *     the claim rolls back with the effects, the row stays absent or FAILED, the caller answers 5xx, and Stripe's retry reclaims it.
  *  Nothing here stores the payload.
+ *
+ * P2C (D5): no Stripe call runs while the transaction (and so a pooled connection, advisory lock and row locks) is held.
+ *  0. An event already PROCESSED or IGNORED is answered as a duplicate from a plain read, without calling Stripe.
+ *  1a. PREPARE (no transaction): the handler's pre-checks and its authoritative Stripe re-fetch (handlers.ts, PreparedEvent).
+ *  1b-4. as above, with the prepared snapshot applied by `run`. A failed re-fetch never opens the transaction: the event is recorded
+ *     as FAILED and Stripe retries it, exactly as before. If `run` finds its snapshot was overtaken (StaleSnapshotError: another
+ *     snapshot of the same object was applied after this one was fetched), the transaction rolls back and the event is prepared and
+ *     applied again (bounded); after that it fails like any other error and Stripe's retry picks it up.
  */
 export async function processStripeEvent(event: StripeEvent): Promise<ProcessResult> {
   const started = Date.now();
@@ -37,40 +46,49 @@ export async function processStripeEvent(event: StripeEvent): Promise<ProcessRes
   const apiVersion = typeof event.api_version === "string" ? event.api_version.slice(0, 40) : null;
 
   try {
-    const result = await db.$transaction(
-      async (tx) => {
-        const claimed = await tx.$queryRaw<{ attempts: number }[]>`
-          INSERT INTO "StripeEvent" (id, type, livemode, "apiVersion", "stripeCreatedAt", "objectId", "objectType", status, attempts)
-          VALUES (${event.id}, ${event.type.slice(0, 100)}, ${event.livemode}, ${apiVersion}, ${created}, ${objectId}, ${objectType}, 'PROCESSING', 1)
-          ON CONFLICT (id) DO UPDATE SET status = 'PROCESSING', attempts = "StripeEvent".attempts + 1, outcome = NULL
-            WHERE "StripeEvent".status = 'FAILED'
-          RETURNING attempts`;
-        if (!claimed[0]) {
-          const [existing] = await tx.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "StripeEvent" WHERE id = ${event.id}`;
-          return { kind: "duplicate", status: existing?.status ?? "UNKNOWN" } as const;
-        }
-        const attempts = claimed[0].attempts;
+    const [seen] = await db.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "StripeEvent" WHERE id = ${event.id}`;
+    if (seen && (seen.status === "PROCESSED" || seen.status === "IGNORED")) {
+      logWebhook("info", "duplicate event", { eventId: event.id, type: event.type, livemode: event.livemode, status: seen.status, outcome: "DUPLICATE", attempts: null, durationMs: Date.now() - started });
+      return { kind: "duplicate", status: seen.status };
+    }
+    const preparer = preparerFor(event.type);
+    const attempt = async () => {
+      const prepared: PreparedEvent = preparer ? await preparer(event) : { run: async () => ({ status: "IGNORED", outcome: "UNSUPPORTED_TYPE" }) };
+      return db.$transaction(
+        async (tx) => {
+          const claimed = await tx.$queryRaw<{ attempts: number }[]>`
+            INSERT INTO "StripeEvent" (id, type, livemode, "apiVersion", "stripeCreatedAt", "objectId", "objectType", status, attempts)
+            VALUES (${event.id}, ${event.type.slice(0, 100)}, ${event.livemode}, ${apiVersion}, ${created}, ${objectId}, ${objectType}, 'PROCESSING', 1)
+            ON CONFLICT (id) DO UPDATE SET status = 'PROCESSING', attempts = "StripeEvent".attempts + 1, outcome = NULL
+              WHERE "StripeEvent".status = 'FAILED'
+            RETURNING attempts`;
+          if (!claimed[0]) {
+            const [existing] = await tx.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "StripeEvent" WHERE id = ${event.id}`;
+            return { kind: "duplicate", status: existing?.status ?? "UNKNOWN" } as const;
+          }
+          const attempts = claimed[0].attempts;
 
-        const ctx: HandlerContext = { objectId, attempts, newerEventProcessed: false, sameSecondEventProcessed: false };
-        if (objectId) {
-          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"stripe-object:" + objectId}, 0))`;
-          const [order] = await tx.$queryRaw<{ newer: boolean; same: boolean }[]>`
-            SELECT
-              EXISTS (SELECT 1 FROM "StripeEvent" WHERE "objectId" = ${objectId} AND id <> ${event.id} AND status = 'PROCESSED' AND "stripeCreatedAt" > ${created}) AS newer,
-              EXISTS (SELECT 1 FROM "StripeEvent" WHERE "objectId" = ${objectId} AND id <> ${event.id} AND status = 'PROCESSED' AND "stripeCreatedAt" = ${created}) AS same`;
-          ctx.newerEventProcessed = order.newer;
-          ctx.sameSecondEventProcessed = order.same;
-        }
+          const ctx: HandlerContext = { objectId, attempts, newerEventProcessed: false, sameSecondEventProcessed: false };
+          if (objectId) {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${"stripe-object:" + objectId}, 0))`;
+            const [order] = await tx.$queryRaw<{ newer: boolean; same: boolean }[]>`
+              SELECT
+                EXISTS (SELECT 1 FROM "StripeEvent" WHERE "objectId" = ${objectId} AND id <> ${event.id} AND status = 'PROCESSED' AND "stripeCreatedAt" > ${created}) AS newer,
+                EXISTS (SELECT 1 FROM "StripeEvent" WHERE "objectId" = ${objectId} AND id <> ${event.id} AND status = 'PROCESSED' AND "stripeCreatedAt" = ${created}) AS same`;
+            ctx.newerEventProcessed = order.newer;
+            ctx.sameSecondEventProcessed = order.same;
+          }
 
-        const handler = handlerFor(event.type);
-        const outcome = handler ? await handler(tx, event, ctx) : { status: "IGNORED" as const, outcome: "UNSUPPORTED_TYPE" };
-        await tx.$executeRaw`
-          UPDATE "StripeEvent" SET status = ${outcome.status}::"StripeEventStatus", outcome = ${outcome.outcome.slice(0, 40)}, "processedAt" = now()
-           WHERE id = ${event.id} AND status = 'PROCESSING'`;
-        return { kind: "processed", status: outcome.status, outcome: outcome.outcome, attempts } as const;
-      },
-      { timeout: 15_000, maxWait: 15_000 },
-    );
+          const outcome = await prepared.run(tx, event, ctx);
+          await tx.$executeRaw`
+            UPDATE "StripeEvent" SET status = ${outcome.status}::"StripeEventStatus", outcome = ${outcome.outcome.slice(0, 40)}, "processedAt" = now()
+             WHERE id = ${event.id} AND status = 'PROCESSING'`;
+          return { kind: "processed", status: outcome.status, outcome: outcome.outcome, attempts } as const;
+        },
+        { timeout: 15_000, maxWait: 15_000 },
+      );
+    };
+    const result = await withFreshSnapshot(attempt);
     logWebhook("info", result.kind === "duplicate" ? "duplicate event" : "event handled", {
       eventId: event.id, type: event.type, livemode: event.livemode,
       status: result.status, outcome: result.kind === "processed" ? result.outcome : "DUPLICATE",
