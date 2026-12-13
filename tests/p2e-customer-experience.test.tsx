@@ -257,6 +257,7 @@ describe("WP-E receipts: the Stripe Customer carries the user's VERIFIED email (
   type Created = { accountId: string; email?: string; key: string };
   const created: Created[] = [];
   const gateway: StripeGateway = {
+    async retrieveOwnAccount() { return { id: "acct_fake0000000000000", country: "AU", default_currency: "aud", charges_enabled: true }; }, // P2B
     async listPricesByLookupKey() { throw new Error("not used"); },
     async createCustomer({ accountId, email }, key) {
       created.push({ accountId, email, key });
