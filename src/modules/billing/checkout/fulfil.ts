@@ -71,7 +71,7 @@ async function identityProblem(tx: Tx, s: Stripe.Checkout.Session, o: OrderRow):
   if (!modeMatches(s.livemode) || !modeMatches(o.livemode)) return "LIVE_MODE";
   if (o.kind !== "PREMIUM_PASS" || s.mode !== "payment") return "ORDER_MISMATCH";
   if (s.client_reference_id !== o.id || s.metadata?.mawica_order_id !== o.id) return "ORDER_MISMATCH";
-  const own = await resolveOwnership(tx, s as unknown as Record<string, unknown>, false);
+  const own = await resolveOwnership(tx, s as unknown as Record<string, unknown>, billingLivemode());
   if (own.kind !== "owned" || own.accountId !== o.accountId) return "OWNERSHIP_MISMATCH";
   if (!o.customerRef || idOf(s.customer) !== o.customerRef) return "OWNERSHIP_MISMATCH";
   return null;

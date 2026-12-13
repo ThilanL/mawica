@@ -221,7 +221,7 @@ export async function applySubscriptionSnapshot(tx: Tx, snap: SubscriptionSnapsh
   let local = await localRow(tx, ref);
   const attempt = await attemptFor(tx, sub);
   if (!local && !attempt) return { status: "IGNORED", outcome: "NOT_MAWICA_SUBSCRIPTION", applied: [] };
-  const owner = await resolveOwnership(tx, sub as unknown as Record<string, unknown>, false);
+  const owner = await resolveOwnership(tx, sub as unknown as Record<string, unknown>, billingLivemode());
   const accountId = local?.accountId ?? attempt!.accountId;
   if (owner.kind !== "owned" || owner.accountId !== accountId || (attempt && (attempt.accountId !== accountId || attempt.customerId !== owner.billingCustomerId))) return ignored("OWNERSHIP_MISMATCH");
 

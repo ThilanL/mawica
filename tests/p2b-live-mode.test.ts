@@ -287,6 +287,14 @@ describe("guard: no sandbox-only literal is left in the billing code", () => {
     });
     expect(offenders.map((f) => path.relative(path.resolve(__dirname, ".."), f))).toEqual([]);
   });
+
+  it("ownership is never resolved with a hard-coded mode (RC live-simulated defects DEFECT-1 fulfil.ts, DEFECT-2 subscriptions/adapter.ts)", () => {
+    const walk = (d: string): string[] => readdirSync(d).flatMap((f) => { const p = path.join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
+    const files = ["src/modules", "src/app"].flatMap((d) => walk(path.resolve(__dirname, "..", d))).filter((f) => /\.tsx?$/.test(f));
+    const calls = files.flatMap((f) => [...readFileSync(f, "utf8").matchAll(/resolveOwnership\(([^;]*?)\);/g)].map((m) => ({ f: path.relative(path.resolve(__dirname, ".."), f), args: m[1] })));
+    expect(calls.length).toBeGreaterThanOrEqual(3);
+    expect(calls.filter((c) => /,\s*(true|false)\s*$/.test(c.args))).toEqual([]);
+  });
 });
 
 describe("set-live (operator command rules; never executed against the shared test database)", () => {
