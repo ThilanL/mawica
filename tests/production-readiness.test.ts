@@ -14,6 +14,11 @@ const main = JSON.parse(read("infra/production/main.json")) as { parameters: Rec
 const app = JSON.parse(read("infra/production/app.json")) as { parameters: Record<string, { defaultValue?: unknown }>; variables: { secretGrants: { identity: string; secret: string }[] }; resources: Res[] };
 const byType = (t: { resources: Res[] }, type: string) => t.resources.filter((r) => r.type === type);
 const FORBIDDEN = /stripe|staging-purchase|MAWICA_STAGING|MAWICA_NOINDEX|STRIPE_|email-recipient|EMAIL_RECIPIENT|mawica-stg|acrmawicastg/i;
+// The production web template may mention Stripe ONLY in the optional live billing inputs (RC: tests/production-live-billing-infra.test.ts
+// proves that, omitted, the env and secret lists are identical to the free-only template). Every such line must be one of those
+// parameters, the liveBilling guard or its grants, or an expression guarded by variables('liveBilling'); staging names never appear.
+const LIVE_BILLING_LINE = /"(stripeLiveAccount|stripeLivePriceIds|stripePortalConfigurationId|newPurchases|liveBilling)":|"identity": "id-mawica-prd-app", "secret": "(stripe-secret-key|stripe-webhook-secret|purchase-allowlist)"|billingSecretGrants|variables\('liveBilling'\)/;
+const freeOnlyApart = (raw: string) => raw.replace(/"description": "[^"]*"/g, "").split("\n").filter((l) => !(FORBIDDEN.test(l) && LIVE_BILLING_LINE.test(l))).join("\n");
 
 describe("production foundation (infra/production/main.json)", () => {
   it("is production-only: no staging names, no peering, database in the app's region", () => {
@@ -54,8 +59,8 @@ describe("production workload (infra/production/app.json): free-only", () => {
   const webJson = JSON.stringify(web);
 
   it("no Stripe, staging sandbox or recipient-allowlist settings or secrets exist at all", () => {
-    expect(read("infra/production/app.json").replace(/"description": "[^"]*"/g, "")).not.toMatch(FORBIDDEN);
-    for (const k of ["stripeSandbox", "stagingSandboxPayments", "stagingGates", "stripePortalConfigurationId"]) expect(app.parameters[k]).toBeUndefined();
+    expect(freeOnlyApart(read("infra/production/app.json"))).not.toMatch(FORBIDDEN);
+    for (const k of ["stripeSandbox", "stagingSandboxPayments", "stagingGates"]) expect(app.parameters[k]).toBeUndefined();
   });
 
   it("the web app runs as a production deployment (purchase gates closed) with real email and the proxy hop set", () => {
@@ -657,7 +662,7 @@ describe("B12 operator path: templates and prod.sh ops modes (local only; the az
     for (const r of ops) expect(String(r.condition)).toMatch(/^\[(and\()?parameters\('deployAdminJob'\)/);
     const web = JSON.stringify(tpl.resources.find((r) => r.type === "Microsoft.App/containerApps"));
     expect(web).not.toMatch(/opsId|regName|REGISTRY|deployAdminJob/);
-    expect(read("infra/production/app.json").replace(/"description": "[^"]*"/g, "")).not.toMatch(FORBIDDEN);
+    expect(freeOnlyApart(read("infra/production/app.json"))).not.toMatch(FORBIDDEN);
   });
 
   it("the operator job: manual, one replica, 30 minutes, no retry, jobs image, ops CLI, production guard, app-role database URL only", () => {

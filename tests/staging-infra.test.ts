@@ -140,7 +140,28 @@ describe("I-2 / I-4 / I-6 deployment helpers (web_params.py, ingress_rules.py, s
   });
 
   it("the default is unchanged: no Stripe, closed, public", () => {
-    expect(decide(LIVE, {}, []).out).toMatchObject({ stripeSandbox: false, stagingSandboxPayments: "0", stagingGates: "", ingressAllowCidrs: [] });
+    expect(decide(LIVE, {}, []).out).toMatchObject({ stripeSandbox: false, stagingSandboxPayments: "0", stagingGates: "", newPurchases: "closed", ingressAllowCidrs: [] });
+  });
+
+  it("RC: the P2C purchase switch (NEW_PURCHASES) defaults closed, opens only inside the sandbox window, and carries forward", () => {
+    const req = { STRIPE_SANDBOX: "yes", STAGING_SANDBOX_PAYMENTS: "1", STAGING_GATES: "checkout,premiumPurchases", INGRESS_RULES: JSON.stringify(RULES) };
+    expect(decide(LIVE, req).out).toMatchObject({ newPurchases: "closed" });
+    expect(decide(LIVE, { ...req, NEW_PURCHASES: "open" }).out).toMatchObject({ newPurchases: "open", stagingSandboxPayments: "1" });
+    expect(decide(LIVE, { ...req, NEW_PURCHASES: "yes" }).err).toMatch(/NEW_PURCHASES must be open or closed/);
+    expect(decide(LIVE, { ...req, STAGING_SANDBOX_PAYMENTS: "0", NEW_PURCHASES: "open" }).err).toMatch(/needs the staging sandbox payment window/);
+    const live = { ...LIVE, env: { ...LIVE.env, STRIPE_SECRET_KEY: "stripe-secret-key", MAWICA_STAGING_SANDBOX_PAYMENTS: "1", MAWICA_STAGING_GATES: "checkout,premiumPurchases", MAWICA_NEW_PURCHASES: "open" },
+      ipSecurityRestrictions: RULES.map((r) => ({ name: r.name, ipAddressRange: r.cidr, action: "Allow" })) };
+    expect(decide(live).out).toMatchObject({ newPurchases: "open" });
+    expect(decide(live, { NEW_PURCHASES: "closed" }).out).toMatchObject({ newPurchases: "closed", stagingSandboxPayments: "1" }); // emergency close, window stays
+    // Closing the window while the switch is carried forward as open is refused: close the switch in the same run.
+    expect(decide(live, { STAGING_SANDBOX_PAYMENTS: "0", INGRESS_RULES: "public" }).err).toMatch(/needs the staging sandbox payment window/);
+    expect(decide(live, { STAGING_SANDBOX_PAYMENTS: "0", NEW_PURCHASES: "closed", INGRESS_RULES: "public" }).out).toMatchObject({ newPurchases: "closed", stagingSandboxPayments: "0" });
+    // Without the Stripe sandbox the switch is not wired at all (template: inside the stripeSandbox block).
+    expect(decide(LIVE, {}, []).out.newPurchases).toBe("closed");
+    const t = JSON.parse(read("infra/staging/app.json"));
+    expect(t.parameters.newPurchases).toMatchObject({ defaultValue: "closed", allowedValues: ["closed", "open"] });
+    expect(read("infra/staging/app.json")).toContain("createObject('name', 'MAWICA_STAGING_GATES', 'value', parameters('stagingGates')), createObject('name', 'MAWICA_NEW_PURCHASES', 'value', parameters('newPurchases'))), createArray())");
+    expect(read("infra/staging/app.sh")).toContain("MAWICA_NEW_PURCHASES: properties.template.containers[0].env[?name=='MAWICA_NEW_PURCHASES'].value | [0]");
   });
 
   it("ingress_rules.py builds owner/tester and Stripe webhook rules and fails closed", () => {
