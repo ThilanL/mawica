@@ -160,8 +160,8 @@ describe("C-6 / C-7 runner: history, overlap, failure, retry, stuck recovery", (
 });
 
 describe("C-7 BILLING_JOB_STALE integrity check", () => {
-  const add = (job: string, trigger: string, status: "SUCCEEDED" | "RUNNING" | "FAILED", startedAt: Date, heartbeatAt = startedAt) =>
-    db.billingJobRun.create({ data: { job, trigger, status, startedAt, heartbeatAt, finishedAt: status === "RUNNING" ? null : startedAt } });
+  const add = (job: string, trigger: string, status: "SUCCEEDED" | "RUNNING" | "FAILED", startedAt: Date, heartbeatAt = startedAt, errorCode: string | null = null) =>
+    db.billingJobRun.create({ data: { job, trigger, status, startedAt, heartbeatAt, finishedAt: status === "RUNNING" ? null : startedAt, errorCode } });
   const check = (now: Date) => db.$transaction((tx) => staleJobProblems(tx, now));
 
   it("reports nothing without scheduled runs (local and test databases), or with manual runs only", async () => {
@@ -172,7 +172,7 @@ describe("C-7 BILLING_JOB_STALE integrity check", () => {
 
   it("reports a job whose last scheduled success is too old, and a run that stopped heartbeating", async () => {
     await add("reconcile", "scheduled", "SUCCEEDED", at(-30 * MIN));
-    await add("deletion-resume", "scheduled", "SUCCEEDED", at(-31 * MIN));
+    await add("deletion-resume", "scheduled", "SUCCEEDED", at(-51 * MIN)); // Phase 2: deletion-resume is stale after 50 min (was 30)
     await add("finance-report", "scheduled", "SUCCEEDED", at(-25 * 60 * MIN));
     expect(await check(T0)).toEqual([{ check: "BILLING_JOB_STALE", ref: "deletion-resume" }]);
     await add("reconcile", "scheduled", "RUNNING", at(-11 * MIN));
@@ -187,12 +187,12 @@ describe("C-7 BILLING_JOB_STALE integrity check", () => {
 
   it("reconcile is never locked by its own failures: a finished FAILED reconcile run counts as alive; other jobs still need a success", async () => {
     await add("reconcile", "scheduled", "SUCCEEDED", at(-6 * 60 * MIN)); // before a platform gap
-    await add("reconcile", "scheduled", "FAILED", at(-15 * MIN)); // first run after the gap (reported its own staleness)
+    await add("reconcile", "scheduled", "FAILED", at(-15 * MIN), undefined, "INTEGRITY_PROBLEMS"); // first run after the gap (completed every step, reported its own staleness)
     await add("deletion-resume", "scheduled", "SUCCEEDED", at(-10 * MIN));
     await add("finance-report", "scheduled", "SUCCEEDED", at(-60 * MIN));
     expect(await check(T0)).toEqual([]);
     await add("deletion-resume", "scheduled", "FAILED", at(-5 * MIN)); // a failed deletion-resume run is NOT proof of health
-    expect(await check(at(25 * MIN))).toContainEqual({ check: "BILLING_JOB_STALE", ref: "deletion-resume" });
+    expect(await check(at(45 * MIN))).toContainEqual({ check: "BILLING_JOB_STALE", ref: "deletion-resume" });
   });
 
   it("is part of the reconciliation's integrity checks", async () => {

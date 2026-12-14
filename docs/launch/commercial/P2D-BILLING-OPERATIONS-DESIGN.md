@@ -23,8 +23,8 @@ Production reuses the staging design: `infra/staging/jobs.json`, the per-job lea
 | Job | Command | Schedule (once `enableSchedules=true`) | Purpose |
 |---|---|---|---|
 | `caj-mawica-prd-billing-reconcile` | `billing:job reconcile` | `*/15` | Runs in order: checkout orders → **payment recovery (new, §3)** → subscriptions (round robin) → changes → orphan schedules → refunds → lifecycle clock → integrity |
-| `caj-mawica-prd-deletion-resume` | `billing:job deletion-resume` | `7-59/15` (offset from reconcile) | Resumes deletions that are waiting on billing cancellation |
-| `caj-mawica-prd-billing-finance` | `billing:job finance-report` | daily 16:40 UTC | Counts and sums only |
+| `caj-mawica-prd-deletion-resume` | `billing:job deletion-resume` | `5,20,35,50` (offset 5 min from reconcile at `0,15,30,45`; Phase 2 remediation, docs/ops/STAGING-INCIDENT-REMEDIATION-PHASE-2.md) | Resumes deletions that are waiting on billing cancellation |
+| `caj-mawica-prd-billing-finance` | `billing:job finance-report` | daily 16:10 UTC (between deletion-resume :05 and reconcile :15; waits up to 6 min for the db-slot) | Counts and sums only |
 | `caj-mawica-prd-billing-ops` | `ops.mts billing …` (manual only) | — | Operator billing commands (§2) |
 
 Changes from the earlier draft:

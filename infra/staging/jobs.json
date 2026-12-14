@@ -2,7 +2,7 @@
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
   "contentVersion": "1.0.0.0",
   "metadata": {
-    "description": "Mawica STAGING scheduled billing jobs (staging readiness I-5; owner-approved for preparation 3 December 2026, NOT deployed). Three Container Apps jobs on a schedule (UTC), each running one command of the jobs image (Dockerfile target `jobs`) under the identity id-mawica-stg-jobs (created with its AcrPull and secret-scoped grants by app.json): billing reconciliation every 15 minutes, account-deletion resume every 5 minutes, the read-only Stripe finance report daily at 16:00 UTC. Each run takes a database lease (overlaps are recorded as SKIPPED), writes a BillingJobRun row and prints one JSON line (event billing_job); exit 1 = failed execution. Two log alerts (failed or refused runs; no reconciliation line for 45 minutes) notify the owner's action group. The cost guard (costguard/guard.py) switches these jobs to Manual with the web app when the budget trips. Deployed only with the owner's approval: infra/staging/app.sh jobs <tag>."
+    "description": "Mawica STAGING scheduled billing jobs (staging readiness I-5; owner-approved for preparation 3 December 2026, NOT deployed). Three Container Apps jobs on a schedule (UTC), each running one command of the jobs image (Dockerfile target `jobs`) under the identity id-mawica-stg-jobs (created with its AcrPull and secret-scoped grants by app.json): billing reconciliation every 15 minutes (minutes 0, 15, 30, 45), account-deletion resume every 15 minutes offset by 5 minutes (5, 20, 35, 50), the read-only Stripe finance report daily at 16:10 UTC; the offsets keep the jobs from contending for the shared db-slot lease (docs/ops/STAGING-INCIDENT-REMEDIATION-PHASE-2.md). Each run takes a database lease (overlaps are recorded as SKIPPED), writes a BillingJobRun row and prints one JSON line (event billing_job); exit 1 = failed execution. Two log alerts (failed or refused runs; no reconciliation line for 45 minutes) notify the owner's action group. The cost guard (costguard/guard.py) switches these jobs to Manual with the web app when the budget trips. Deployed only with the owner's approval: infra/staging/app.sh jobs <tag>."
   },
   "parameters": {
     "location": { "type": "string", "defaultValue": "australiaeast" },
@@ -10,9 +10,9 @@
     "siteUrl": { "type": "string", "defaultValue": "https://staging.mawica.com", "allowedValues": ["https://staging.mawica.com"], "metadata": { "description": "NEXT_PUBLIC_SITE_URL and BETTER_AUTH_URL. The jobs' staging guard (src/modules/billing/staging-sandbox.ts) refuses any other value." } },
     "alertEmail": { "type": "string", "metadata": { "description": "Owner address for the job alerts (action group email receiver). Personal data: passed by app.sh from the owner's prompt, never committed." } },
     "enableSchedules": { "type": "bool", "defaultValue": true, "metadata": { "description": "false: the jobs are created with a Manual trigger (dry deployment; start them by hand)." } },
-    "reconcileCron": { "type": "string", "defaultValue": "*/15 * * * *" },
-    "deletionCron": { "type": "string", "defaultValue": "*/15 * * * *" },
-    "financeCron": { "type": "string", "defaultValue": "0 16 * * *" }
+    "reconcileCron": { "type": "string", "defaultValue": "0,15,30,45 * * * *" },
+    "deletionCron": { "type": "string", "defaultValue": "5,20,35,50 * * * *", "metadata": { "description": "Offset 5 min from reconcile: the shared db-slot lease lets one billing job use the database at a time, and a contended run is SKIPPED (DB_SLOT_HELD). Measured worst case (8 days to 14 Dec 2026): reconcile holds the slot until 155 s after its schedule (retry included), deletion-resume until 233 s." } },
+    "financeCron": { "type": "string", "defaultValue": "10 16 * * *", "metadata": { "description": "Daily, 03:10 AEDT / 02:10 AEST, after the deletion-resume run at :05 and before reconcile at :15. finance-report also waits up to 6 min for the db-slot (BILLING_JOBS slotWaitMs) instead of skipping its only daily run." } }
   },
   "variables": {
     "suffix": "[take(uniqueString(resourceGroup().id), 5)]",
@@ -25,7 +25,7 @@
     "tsx": ["node_modules/.bin/tsx", "--conditions=react-server"],
     "jobs": [
       { "name": "caj-mawica-stg-billing-reconcile", "cron": "[parameters('reconcileCron')]", "timeout": 600, "args": ["scripts/billing-reconcile.mts", "--scheduled"] },
-      { "name": "caj-mawica-stg-deletion-resume", "cron": "[parameters('deletionCron')]", "timeout": 240, "args": ["scripts/billing-job.mts", "deletion-resume"] },
+      { "name": "caj-mawica-stg-deletion-resume", "cron": "[parameters('deletionCron')]", "timeout": 600, "args": ["scripts/billing-job.mts", "deletion-resume"] },
       { "name": "caj-mawica-stg-finance-report", "cron": "[parameters('financeCron')]", "timeout": 900, "args": ["scripts/billing-job.mts", "finance-report"] }
     ],
     "env": [

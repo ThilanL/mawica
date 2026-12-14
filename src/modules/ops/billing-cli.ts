@@ -194,7 +194,7 @@ export async function runBillingCommand(c: Ctx): Promise<number> {
       if (confirm() !== "reconcile") throw coded("CONFIRM_MISMATCH", "Confirmation mismatch: confirm with the word reconcile.");
       const { runScheduledJob } = await import("@/modules/billing/jobs");
       const { jobWork } = await import("@/modules/billing/job-commands");
-      const r = await runScheduledJob("reconcile", "manual", (now) => jobWork("reconcile", now), { log: () => undefined });
+      const r = await runScheduledJob("reconcile", "manual", (now, ctx) => jobWork("reconcile", now, ctx), { log: () => undefined });
       const { db } = await import("@/lib/db");
       await db.auditLog.create({ data: { action: "billing.reconcile_manual", meta: { operator: op.handle, operatorOid: op.oid, evidence: op.evidence, tokenId: op.tokenId, status: r.status, errorCode: r.errorCode ?? null } } });
       out({ status: r.status, errorCode: r.errorCode, summary: r.summary });

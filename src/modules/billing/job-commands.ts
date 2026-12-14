@@ -1,6 +1,6 @@
 import "server-only";
 import { PAYMENT_GATES } from "@/modules/billing/flags";
-import { BILLING_JOBS, runScheduledJob, type BillingJob, type JobOutcome, type JobResult, type JobTrigger } from "@/modules/billing/jobs";
+import { BILLING_JOBS, runScheduledJob, type BillingJob, type JobContext, type JobOutcome, type JobResult, type JobTrigger } from "@/modules/billing/jobs";
 import { purchaseRuntimeAllowed } from "@/modules/billing/purchase-gate";
 import { productionEnvironmentCheck, verifyProductionAccount } from "@/modules/billing/readiness";
 import { stagingOperationsCheck, verifyStagingAccount } from "@/modules/billing/staging-sandbox";
@@ -61,13 +61,19 @@ export async function verifyJobEnvironment(job: BillingJob, env: Env = process.e
   return c;
 }
 
-/** The work of each job. Summaries hold counts only. */
-export async function jobWork(job: BillingJob, now: Date): Promise<JobOutcome> {
+/**
+ * The work of each job. Summaries hold counts only, plus, when reconciliation reports BILLING_JOB_STALE, `staleJobs`: per stale job its
+ * name, problem reference, last successful completion, its age, the threshold, the expected interval, the last run's status, error code
+ * and id, consecutive skips and their contention reason, and `correlationId` (this reconcile run). Job names, times and run ids only.
+ */
+export async function jobWork(job: BillingJob, now: Date, ctx?: JobContext): Promise<JobOutcome> {
   if (job === "reconcile") {
     const { runBillingReconciliation } = await import("@/modules/billing/operations");
     const r = await runBillingReconciliation({ now });
     const failed = Object.values(r.steps).some((s) => "failed" in s || ("errors" in s && s.errors > 0));
-    return { ok: !failed && r.problems.length === 0, summary: { steps: r.steps, problems: r.problemCounts }, ...(failed ? { errorCode: "STEP_FAILED" } : r.problems.length ? { errorCode: "INTEGRITY_PROBLEMS" } : {}) };
+    const summary: Record<string, unknown> = { steps: r.steps, problems: r.problemCounts };
+    if (r.problemCounts.BILLING_JOB_STALE) summary.staleJobs = await staleJobsSummary(now, ctx);
+    return { ok: !failed && r.problems.length === 0, summary, ...(failed ? { errorCode: "STEP_FAILED" } : r.problems.length ? { errorCode: "INTEGRITY_PROBLEMS" } : {}) };
   }
   if (job === "finance-report") {
     const { stripeFinancialReport } = await import("@/modules/billing/finance");
@@ -78,6 +84,17 @@ export async function jobWork(job: BillingJob, now: Date): Promise<JobOutcome> {
   }
   const { resumeDeletions } = await import("@/modules/account/deletion");
   return { ok: true, summary: { resumed: await resumeDeletions(now) } };
+}
+
+/** Diagnostics for the stale jobs (read-only). A failure here never changes the run's verdict: it is reported as unavailable. */
+async function staleJobsSummary(now: Date, ctx?: JobContext): Promise<unknown> {
+  try {
+    const { db } = await import("@/lib/db");
+    const { staleJobDiagnostics } = await import("@/modules/billing/jobs");
+    return (await staleJobDiagnostics(db, now)).map((d) => ({ ...d, correlationId: ctx?.runId ?? null }));
+  } catch {
+    return { unavailable: true, correlationId: ctx?.runId ?? null };
+  }
 }
 
 /** Exit code for a job result: 0 succeeded or skipped (another run holds the lease), 1 failed. Refusals exit 2 (before any run). */
@@ -94,6 +111,6 @@ export async function runBillingJob(job: BillingJob, trigger: JobTrigger, opts: 
     return { exitCode: 2, refusal: check };
   }
   const work = opts.work ?? jobWork;
-  const result = await runScheduledJob(job, trigger, (now) => work(job, now), { log, leaseMs: BILLING_JOBS[job].leaseMs });
+  const result = await runScheduledJob(job, trigger, (now, ctx) => work(job, now, ctx), { log, leaseMs: BILLING_JOBS[job].leaseMs });
   return { exitCode: jobExitCode(result), result };
 }
