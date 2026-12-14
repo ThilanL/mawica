@@ -41,18 +41,21 @@
     },
     "reconcileCron": {
       "type": "string",
-      "defaultValue": "*/15 * * * *"
+      "defaultValue": "0,15,30,45 * * * *"
     },
     "deletionCron": {
       "type": "string",
-      "defaultValue": "7-59/15 * * * *",
+      "defaultValue": "5,20,35,50 * * * *",
       "metadata": {
         "description": "Offset from reconcile so the two rarely contend for the shared db-slot lease (a contended run is SKIPPED, never doubled)."
       }
     },
     "financeCron": {
       "type": "string",
-      "defaultValue": "40 16 * * *"
+      "defaultValue": "10 16 * * *",
+      "metadata": {
+        "description": "Daily, between the deletion-resume run at :05 and reconcile at :15; finance-report also waits up to 6 min for the db-slot instead of skipping (same schedules as infra/staging/jobs.json)."
+      }
     },
     "operatorRegistry": {
       "type": "string",
@@ -115,7 +118,7 @@
       {
         "name": "caj-mawica-prd-deletion-resume",
         "cron": "[parameters('deletionCron')]",
-        "timeout": 240,
+        "timeout": 600,
         "args": [
           "scripts/billing-job.mts",
           "deletion-resume"
