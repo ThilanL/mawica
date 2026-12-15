@@ -85,6 +85,8 @@ export const SUPPORTED_EVENT_TYPES = [
   "charge.dispute.created",
   "charge.dispute.updated",
   "charge.dispute.closed",
+  "charge.dispute.funds_withdrawn",
+  "charge.dispute.funds_reinstated",
   "radar.early_fraud_warning.created",
   "customer.updated",
   "customer.deleted",
@@ -214,7 +216,10 @@ const refundEvent: EventPreparer = async (event) => {
   return { run: deferred };
 };
 
-/** E2E: charge.dispute.*: the dispute is re-fetched (before the transaction, with a generation token) and mirrored as a finance matter. */
+/**
+ * E2E / PG2D: charge.dispute.*: the dispute is re-fetched (before the transaction, with a generation token, so an older snapshot that
+ * arrives late is refused) and applied by disputes.ts: mirror, append-only history, pass hold / claw-back / release, financial audit.
+ */
 const disputeEvent: EventPreparer = async (event) => {
   const obj = event.data.object as unknown as { id?: unknown; object?: unknown; charge?: unknown };
   if (!modeMatches(event.livemode)) return settled("IGNORED", mismatchOutcome(event.livemode));
@@ -225,13 +230,13 @@ const disputeEvent: EventPreparer = async (event) => {
   return {
     run: async (tx) => {
       await claimSnapshot(tx, disputeId, token); // the mirror is overwritten with the snapshot: never with an overtaken one
-      return applyStripeDisputeTx(tx, dispute, new Date());
+      return applyStripeDisputeTx(tx, dispute, new Date(), { eventId: event.id, eventType: event.type });
     },
   };
 };
 
 export const REFUND_EVENT_TYPES = ["charge.refunded", "refund.created", "refund.updated"] as const satisfies readonly SupportedEventType[];
-export const DISPUTE_EVENT_TYPES = ["charge.dispute.created", "charge.dispute.updated", "charge.dispute.closed"] as const satisfies readonly SupportedEventType[];
+export const DISPUTE_EVENT_TYPES = ["charge.dispute.created", "charge.dispute.updated", "charge.dispute.closed", "charge.dispute.funds_withdrawn", "charge.dispute.funds_reinstated"] as const satisfies readonly SupportedEventType[];
 
 export const SUBSCRIPTION_EVENT_TYPES = ["customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted"] as const satisfies readonly SupportedEventType[];
 export const INVOICE_EVENT_TYPES = ["invoice.paid", "invoice.payment_failed"] as const satisfies readonly SupportedEventType[];

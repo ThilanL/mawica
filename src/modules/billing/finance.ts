@@ -19,7 +19,8 @@ import { modeMatches, mismatchOutcome } from "@/modules/billing/mode";
  *    is fact-driven: the re-fetched Stripe refund (webhook or sweep) → `applyRefundOutcomeTx`. There is no automatic refund anywhere.
  *  - A paid subscription invoice is recorded as a BillingPayment (charge, PaymentIntent, invoice), so subscription payments can be
  *    refunded and reconciled like Premium Pass orders.
- *  - Disputes are mirrored (BillingDispute) and mark their payment as disputed. Nothing else changes: a dispute is a finance matter.
+ *  - Disputes (PG2D, disputes.ts): mirrored with an append-only history and financial audit; unspent premium passes are held while
+ *    a dispute is open, clawed back if it is lost and given back if it is won (1B §11.5). Nothing else changes automatically.
  *  - Refunds made outside Mawica (e.g. in the Dashboard) are never applied to entitlements; the financial report shows them.
  */
 
@@ -27,7 +28,6 @@ type Tx = Prisma.TransactionClient;
 export type FinanceResult = { status: "PROCESSED" | "IGNORED"; outcome: string };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const CLOSED_DISPUTE = new Set(["won", "lost", "prevented", "warning_closed"]);
 const idOf = (v: unknown): string | null => (typeof v === "string" ? v : v && typeof v === "object" && typeof (v as { id?: unknown }).id === "string" ? (v as { id: string }).id : null);
 const ignored = (outcome: string, code: string): FinanceResult => { logWebhook("warn", "finance object not applied", { outcome, code }); return { status: "IGNORED", outcome }; };
 
@@ -131,23 +131,8 @@ export async function recordInvoicePaymentsTx(tx: Tx, invoice: Stripe.Invoice, o
 }
 
 /** Mirrors one re-fetched dispute on one of our payments. A finance matter only: no entitlement, pass or refund changes. */
-export async function applyStripeDisputeTx(tx: Tx, dispute: Stripe.Dispute, now: Date): Promise<FinanceResult> {
-  if (!modeMatches(dispute.livemode)) return ignored(mismatchOutcome(dispute.livemode), "E2E_DISPUTE");
-  await lockStripeObject(tx, dispute.id);
-  const chargeRef = idOf(dispute.charge);
-  const [p] = chargeRef ? await tx.$queryRaw<{ id: string; accountId: string }[]>`SELECT id::text, "accountId"::text AS "accountId" FROM "BillingPayment" WHERE "stripeChargeId" = ${chargeRef}` : [];
-  if (!p) return { status: "IGNORED", outcome: "NOT_MAWICA_PAYMENT" };
-  if (dispute.currency !== "aud" || !(dispute.amount > 0)) return ignored("DISPUTE_MISMATCH", "E2E_DISPUTE");
-  const closedAt = CLOSED_DISPUTE.has(dispute.status) ? now : null;
-  await tx.$executeRaw`
-    INSERT INTO "BillingDispute" ("accountId","paymentId","stripeDisputeId",status,reason,amount,currency,livemode,"openedAt","closedAt","updatedAt")
-    VALUES (${p.accountId}::uuid, ${p.id}::uuid, ${dispute.id}, ${dispute.status.slice(0, 40)}, ${dispute.reason?.slice(0, 60) ?? null}, ${dispute.amount}, 'aud', ${billingLivemode()}, ${new Date(dispute.created * 1000)}, ${closedAt}, now())
-    ON CONFLICT ("stripeDisputeId") DO UPDATE SET status = EXCLUDED.status, reason = EXCLUDED.reason, amount = EXCLUDED.amount,
-      "closedAt" = CASE WHEN EXCLUDED."closedAt" IS NULL THEN NULL ELSE COALESCE("BillingDispute"."closedAt", EXCLUDED."closedAt") END, "updatedAt" = now()`;
-  await tx.$executeRaw`UPDATE "BillingPayment" SET disputed = true, "updatedAt" = now() WHERE id = ${p.id}::uuid AND NOT disputed`;
-  await tx.auditLog.create({ data: { action: "billing.dispute_recorded", meta: { status: dispute.status.slice(0, 40) } } });
-  return { status: "PROCESSED", outcome: closedAt ? "DISPUTE_CLOSED" : "DISPUTE_OPEN" };
-}
+/** PG2D: the dispute lifecycle and its entitlement effects live in disputes.ts (re-exported here for existing callers). */
+export { applyStripeDisputeTx } from "@/modules/billing/disputes";
 
 /** Cheap pre-check (no Stripe call): a charge Mawica recorded. */
 export async function isOurCharge(tx: Pick<Tx, "$queryRaw">, chargeRef: unknown): Promise<boolean> {

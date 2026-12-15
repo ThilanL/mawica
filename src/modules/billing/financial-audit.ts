@@ -18,6 +18,11 @@ export const FINANCIAL_AUDIT_ACTIONS = [
   "refund.requested", "refund.opened_exceptional", "refund.approved", "refund.rejected", "refund.cancelled",
   "refund.submit.intent", "refund.submit.resumed", "refund.submit.sent", "refund.submit.adopted", "refund.submit.failed",
   "billing.mode.set_live",
+  // PG2D: verified dispute observations (status and funds) and the entitlement adjustments they cause (SYSTEM actor
+  // "stripe-dispute"; subjectId = the Stripe dispute id; amount = the verified dispute amount).
+  "dispute.recorded", "dispute.status_changed", "dispute.funds_withdrawn", "dispute.funds_reinstated",
+  "dispute.entitlement_held", "dispute.entitlement_released", "dispute.entitlement_clawed_back", "dispute.entitlement_restored",
+  "dispute.review_required",
 ] as const;
 export type FinancialAuditAction = (typeof FINANCIAL_AUDIT_ACTIONS)[number];
 
@@ -29,7 +34,7 @@ export type AuditContext = {
 };
 
 export type FinancialAuditEvent = {
-  action: FinancialAuditAction; subjectType: "REFUND" | "BILLING_ENVIRONMENT"; subjectId: string; occurredAt: Date;
+  action: FinancialAuditAction; subjectType: "REFUND" | "BILLING_ENVIRONMENT" | "DISPUTE"; subjectId: string; occurredAt: Date;
   actor: { type: "CUSTOMER" | "STAFF" | "SYSTEM"; id: string; role?: string | null };
   amountMinor?: number | null; currency?: string | null; reason?: string | null; evidenceRef?: string | null;
   detail?: Record<string, string | number | boolean | null>;

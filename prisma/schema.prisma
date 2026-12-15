@@ -275,6 +275,10 @@ enum LedgerKind {
   REFUND_HOLD
   /// The refund failed or was withdrawn: the held pass is returned to the customer (delta > 0).
   REFUND_RELEASE
+  /// PG2D: an unspent premium pass held out while a dispute on its payment is open (delta −1).
+  DISPUTE_HOLD
+  /// PG2D: a disputed pass given back (dispute won, closed in Mawica's favour, or restored after a later win) (delta +1).
+  DISPUTE_RELEASE
 }
 
 enum ReservationStatus {
@@ -804,24 +808,58 @@ model BillingPayment {
 
 /// E2E: a card dispute (chargeback) mirrored from the re-fetched Stripe dispute. A finance matter only: nothing automatic.
 model BillingDispute {
-  id              String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  accountId       String         @db.Uuid
-  account         CreditAccount  @relation(fields: [accountId], references: [id], onDelete: Restrict)
-  paymentId       String         @db.Uuid
-  payment         BillingPayment @relation(fields: [paymentId], references: [id], onDelete: Restrict)
-  stripeDisputeId String         @unique @db.VarChar(255)
-  status          String         @db.VarChar(40)
-  reason          String?        @db.VarChar(60)
-  amount          Int
-  currency        String         @default("aud") @db.Char(3)
-  livemode        Boolean
-  openedAt        DateTime       @db.Timestamptz(3)
-  closedAt        DateTime?      @db.Timestamptz(3)
-  createdAt       DateTime       @default(now()) @db.Timestamptz(3)
-  updatedAt       DateTime       @updatedAt @db.Timestamptz(3)
+  id                   String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId            String                @db.Uuid
+  account              CreditAccount         @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  paymentId            String                @db.Uuid
+  payment              BillingPayment        @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  stripeDisputeId      String                @unique @db.VarChar(255)
+  status               String                @db.VarChar(40)
+  reason               String?               @db.VarChar(60)
+  amount               Int
+  currency             String                @default("aud") @db.Char(3)
+  livemode             Boolean
+  openedAt             DateTime              @db.Timestamptz(3)
+  closedAt             DateTime?             @db.Timestamptz(3)
+  createdAt            DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime              @updatedAt @db.Timestamptz(3)
+  /// PG2D: funds Stripe withdrew from / reinstated to the balance for this dispute (from its verified balance transactions).
+  fundsWithdrawnMinor  Int                   @default(0)
+  fundsReinstatedMinor Int                   @default(0)
+  /// PG2D: the entitlement effect this dispute has applied: NONE, HELD, RELEASED, CLAWED_BACK or RESTORED (CHECK constraint).
+  entitlementState     String                @default("NONE") @db.VarChar(20)
+  /// PG2D: a lost dispute whose effect the approved policy does not define (subscription coverage, used or scheduled passes, a
+  /// refund overlap): recorded for a staff decision; nothing automatic.
+  reviewRequired       Boolean               @default(false)
+  reviewReason         String?               @db.VarChar(60)
+  passes               PremiumPass[]
+  events               BillingDisputeEvent[]
 
   @@index([accountId, createdAt])
   @@index([paymentId])
+}
+
+/// PG2D: append-only history of verified dispute changes (status and funds), one row per provider fact (unique per dispute), so a
+/// duplicate delivery adds nothing. Identifiers, statuses and amounts only.
+model BillingDisputeEvent {
+  id                   BigInt         @id @default(autoincrement())
+  disputeId            String         @db.Uuid
+  dispute              BillingDispute @relation(fields: [disputeId], references: [id], onDelete: Restrict)
+  factKey              String         @db.VarChar(255)
+  providerEventId      String?        @db.VarChar(255)
+  providerEventType    String?        @db.VarChar(60)
+  fromStatus           String?        @db.VarChar(40)
+  toStatus             String         @db.VarChar(40)
+  amount               Int
+  currency             String         @db.Char(3)
+  fundsWithdrawnMinor  Int
+  fundsReinstatedMinor Int
+  entitlementAction    String         @db.VarChar(30)
+  outcome              String         @db.VarChar(60)
+  createdAt            DateTime       @default(now()) @db.Timestamptz(3)
+
+  @@unique([disputeId, factKey])
+  @@index([disputeId, id])
 }
 
 /// Exactly-once webhook processing. The row is inserted (or reclaimed from FAILED) inside the same transaction as the event's
@@ -875,6 +913,10 @@ enum PremiumPassStatus {
   REFUNDED
   /// Phase 3F: given up at account deletion with the customer's informed confirmation (compensating ADJUST −1). Terminal.
   FORFEITED
+  /// PG2D: unspent and held out (remaining = 0) while a card dispute on its payment is open (disputeId set). Cannot be spent or refunded.
+  DISPUTE_HOLD
+  /// PG2D: clawed back because the dispute was lost (the money went back to the cardholder). Not terminal: a later win restores it.
+  DISPUTE_LOST
 }
 
 enum PremiumPassEventKind {
@@ -892,6 +934,11 @@ enum PremiumPassEventKind {
   FORFEITED
   /// Money returned for an already-used pass under a staff-authorised statutory remedy. No balance change, no new pass.
   STATUTORY_REFUNDED
+  // PG2D: dispute effects (evidenceRef = the Stripe dispute id)
+  DISPUTE_HELD
+  DISPUTE_RELEASED
+  DISPUTE_CLAWED_BACK
+  DISPUTE_RESTORED
 }
 
 enum AuditActorType {
@@ -925,12 +972,16 @@ model PremiumPass {
   refundedAt      DateTime?          @db.Timestamptz(3)
   createdAt       DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt       DateTime           @updatedAt @db.Timestamptz(3)
+  /// PG2D: the dispute holding (DISPUTE_HOLD) or that clawed back (DISPUTE_LOST) this pass; null otherwise (CHECK constraint).
+  disputeId       String?            @db.Uuid
+  dispute         BillingDispute?    @relation(fields: [disputeId], references: [id], onDelete: Restrict)
   events          PremiumPassEvent[]
   refundRequests  RefundRequest[]
 
   @@unique([orderId, ordinal])
   @@index([accountId, status])
   @@index([accountId, intentRef])
+  @@index([disputeId])
 }
 
 /// Append-only (database trigger). One row per pass state change or audited operation.

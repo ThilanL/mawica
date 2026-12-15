@@ -37,7 +37,7 @@ export type RefundView = {
   passId: string | null; requestedAt: string; entitlementDecision: string | null; providerRefundRef: string | null;
 };
 export class RefundRejectedError extends Error {
-  constructor(public readonly code: "NOT_FOUND" | "INELIGIBLE" | "PASS_RESERVED" | "NOT_AUTHORISED" | "KEY_REUSED" | "MALFORMED" | "STATE" | "AMOUNT", message: string, public readonly details: Record<string, unknown> = {}) { super(message); }
+  constructor(public readonly code: "NOT_FOUND" | "INELIGIBLE" | "PASS_RESERVED" | "NOT_AUTHORISED" | "KEY_REUSED" | "MALFORMED" | "STATE" | "AMOUNT" | "DISPUTED", message: string, public readonly details: Record<string, unknown> = {}) { super(message); }
 }
 
 /** Simulated provider adapter. Phase 3F never calls a payment provider; a later, separately authorised phase swaps the implementation. */
@@ -311,6 +311,13 @@ export async function cancelRefund(input: { refundId: string; actor: RefundActor
 }
 
 /** The charge an approved refund returns money on: its own payment, or the (single) payment of the pass's order. */
+async function paymentUnderDispute(tx: Tx, chargeRef: string): Promise<boolean> {
+  const [d] = await tx.$queryRaw<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM "BillingDispute" d JOIN "BillingPayment" b ON b.id = d."paymentId"
+     WHERE b."stripeChargeId" = ${chargeRef} AND d.status NOT IN ('won','warning_closed')`;
+  return d.n > 0;
+}
+
 async function chargeOf(tx: Tx, r: Row): Promise<string | null> {
   const [p] = await tx.$queryRaw<{ ref: string }[]>`
     SELECT "stripeChargeId" AS ref FROM "BillingPayment"
@@ -349,6 +356,9 @@ export async function submitRefund(input: { refundId: string; now: Date; actor: 
     if (r.status !== "APPROVED") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
     const chargeRef = await chargeOf(tx, r);
     if (!chargeRef && adapter !== simulatedRefundAdapter) throw new RefundRejectedError("STATE", "No recorded payment to refund");
+    // PG2D: no money leaves for a payment under a card dispute that was not resolved in Mawica's favour (open, lost, prevented, on
+    // appeal): the cardholder's bank already holds or returned those funds, so a refund would return them twice. The dispute decides.
+    if (chargeRef && (await paymentUnderDispute(tx, chargeRef))) throw new RefundRejectedError("DISPUTED", "This payment is under a card dispute; the dispute decides the outcome, not a refund");
     await transition(tx, r, "AWAITING_PROVIDER", { type: "SYSTEM", id: "refund-adapter" }, input.now, { reason: "submission started (provider call pending)" });
     await auditRefund(tx, "refund.submit.intent", r, input.actor, input.now, input.context, { reason: "submission started (provider call pending)", detail: { simulated: adapter === simulatedRefundAdapter, attemptId } });
     return { r, chargeRef, resume: false };

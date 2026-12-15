@@ -37,15 +37,16 @@ export class PassRefundIneligibleError extends Error {
 export class UnauthorisedPassOperationError extends Error {}
 
 type PassRow = {
-  id: string; accountId: string; grantId: string; orderId: string; status: "AVAILABLE" | "HELD" | "REDEEMED" | "REFUND_PENDING" | "REFUNDED" | "FORFEITED";
-  intentRef: string | null; intentExpiresAt: Date | null; reservationId: string | null; purchasedAt: Date; remaining: number;
+  id: string; accountId: string; grantId: string; orderId: string; status: "AVAILABLE" | "HELD" | "REDEEMED" | "REFUND_PENDING" | "REFUNDED" | "FORFEITED" | "DISPUTE_HOLD" | "DISPUTE_LOST";
+  intentRef: string | null; intentExpiresAt: Date | null; reservationId: string | null; purchasedAt: Date; remaining: number; disputeId: string | null;
 };
 
 /** Locks the pass's grant then the pass row (spend-path order) and checks ownership. */
 async function lockPass(tx: Tx, accountId: string, passId: string): Promise<PassRow> {
   const rows = await tx.$queryRaw<PassRow[]>`
     SELECT p.id::text AS id, p."accountId"::text AS "accountId", p."grantId"::text AS "grantId", p."orderId"::text AS "orderId",
-           p.status::text AS status, p."intentRef", p."intentExpiresAt", p."reservationId"::text AS "reservationId", p."purchasedAt", g.remaining
+           p.status::text AS status, p."intentRef", p."intentExpiresAt", p."reservationId"::text AS "reservationId", p."purchasedAt", g.remaining,
+           p."disputeId"::text AS "disputeId"
       FROM "PremiumPass" p JOIN "CreditGrant" g ON g.id = p."grantId"
      WHERE p.id = ${passId}::uuid
      FOR UPDATE OF g, p`;
@@ -54,7 +55,7 @@ async function lockPass(tx: Tx, accountId: string, passId: string): Promise<Pass
   return pass;
 }
 
-async function ledger(tx: Tx, accountId: string, grantId: string, kind: "GRANT" | "REFUND" | "ADJUST" | "REFUND_HOLD" | "REFUND_RELEASE", delta: number, reason: string): Promise<bigint> {
+async function ledger(tx: Tx, accountId: string, grantId: string, kind: "GRANT" | "REFUND" | "ADJUST" | "REFUND_HOLD" | "REFUND_RELEASE" | "DISPUTE_HOLD" | "DISPUTE_RELEASE", delta: number, reason: string): Promise<bigint> {
   const [row] = await tx.$queryRaw<{ id: bigint }[]>`
     INSERT INTO "LedgerEntry" ("accountId","grantId",kind,delta,reason) VALUES (${accountId}::uuid, ${grantId}::uuid, ${kind}::"LedgerKind", ${delta}, ${reason.slice(0, 80)})
     RETURNING id`;
@@ -224,6 +225,76 @@ export async function correctPassBalance(tx: Tx, opts: { accountId: string; pass
   await event(tx, pass.id, "ADJUSTED", opts.actor, { reason: opts.reason, evidenceRef: opts.evidenceRef, ledgerEntryId: entry });
   return delta;
 }
+
+// ------------------------------------------------------------------ PG2D: card disputes (1B §11.5)
+
+/**
+ * Card disputes on a pass order's payment (approved policy, 1B §11.5): an UNSPENT pass is held while the dispute is open, clawed back
+ * if it is lost, and given back if it is won. Used passes are never clawed back (the card stays live, no negative balance) and a pass
+ * reserved for a scheduled card is not touched (the caller records it for a staff decision). Every step:
+ *  - is called by the dispute processor inside the verified webhook's transaction, under the dispute's lock, and is idempotent per
+ *    pass state, so a repeated or concurrent event changes nothing twice;
+ *  - changes the balance only by a compensating ledger entry (DISPUTE_HOLD −1 / DISPUTE_RELEASE +1); a claw-back of a held pass
+ *    needs no entry (already held out), exactly like a completed refund;
+ *  - records a PremiumPassEvent with the dispute as evidence and returns the ledger entry id (the adjustment reference).
+ */
+export type DisputePassResult = { passId: string; ledgerEntryId: string | null; changed: boolean };
+
+export async function holdPassForDispute(tx: Tx, opts: { accountId: string; passId: string; disputeId: string; disputeRef: string }): Promise<DisputePassResult> {
+  const pass = await lockPass(tx, opts.accountId, opts.passId);
+  if (pass.status === "DISPUTE_HOLD" && pass.disputeId === opts.disputeId) return { passId: pass.id, ledgerEntryId: null, changed: false };
+  if (pass.status !== "AVAILABLE") throw new PassStateError(pass.status, "Only an available pass can be held for a dispute");
+  await setGrantRemaining(tx, pass.grantId, 1, 0);
+  const entry = await ledger(tx, opts.accountId, pass.grantId, "DISPUTE_HOLD", -1, `dispute hold ${opts.disputeRef}`);
+  await tx.$executeRaw`UPDATE "PremiumPass" SET status = 'DISPUTE_HOLD', "disputeId" = ${opts.disputeId}::uuid, "updatedAt" = now() WHERE id = ${pass.id}::uuid AND status = 'AVAILABLE'`;
+  await event(tx, pass.id, "DISPUTE_HELD", DISPUTE_ACTOR, { reason: "card dispute opened: unspent pass held", evidenceRef: opts.disputeRef, ledgerEntryId: entry });
+  return { passId: pass.id, ledgerEntryId: String(entry), changed: true };
+}
+
+/** Dispute won or closed in Mawica's favour: a held pass is given back (DISPUTE_RELEASE +1). Idempotent. */
+export async function releaseDisputedPass(tx: Tx, opts: { accountId: string; passId: string; disputeId: string; disputeRef: string; reason: string }): Promise<DisputePassResult> {
+  const pass = await lockPass(tx, opts.accountId, opts.passId);
+  if (pass.status !== "DISPUTE_HOLD" || pass.disputeId !== opts.disputeId) return { passId: pass.id, ledgerEntryId: null, changed: false };
+  await setGrantRemaining(tx, pass.grantId, 0, 1);
+  const entry = await ledger(tx, opts.accountId, pass.grantId, "DISPUTE_RELEASE", 1, `dispute release ${opts.disputeRef}`);
+  await tx.$executeRaw`UPDATE "PremiumPass" SET status = 'AVAILABLE', "disputeId" = NULL, "updatedAt" = now() WHERE id = ${pass.id}::uuid AND status = 'DISPUTE_HOLD'`;
+  await event(tx, pass.id, "DISPUTE_RELEASED", DISPUTE_ACTOR, { reason: opts.reason, evidenceRef: opts.disputeRef, ledgerEntryId: entry });
+  return { passId: pass.id, ledgerEntryId: String(entry), changed: true };
+}
+
+/**
+ * Dispute lost: the pass is clawed back. A held pass needs no ledger entry (already held out); an available pass that escaped the hold
+ * (released from a scheduled card while the dispute was open) is held out now (DISPUTE_HOLD −1). Never touches HELD or REDEEMED
+ * passes and never goes below zero. Idempotent.
+ */
+export async function clawBackDisputedPass(tx: Tx, opts: { accountId: string; passId: string; disputeId: string; disputeRef: string }): Promise<DisputePassResult> {
+  const pass = await lockPass(tx, opts.accountId, opts.passId);
+  if (pass.status === "DISPUTE_LOST" && pass.disputeId === opts.disputeId) return { passId: pass.id, ledgerEntryId: null, changed: false };
+  let entry: bigint | null = null;
+  if (pass.status === "AVAILABLE") {
+    await setGrantRemaining(tx, pass.grantId, 1, 0);
+    entry = await ledger(tx, opts.accountId, pass.grantId, "DISPUTE_HOLD", -1, `dispute lost ${opts.disputeRef}`);
+  } else if (!(pass.status === "DISPUTE_HOLD" && pass.disputeId === opts.disputeId)) {
+    throw new PassStateError(pass.status, "Only an available pass, or one held by this dispute, can be clawed back");
+  }
+  await tx.$executeRaw`UPDATE "PremiumPass" SET status = 'DISPUTE_LOST', "disputeId" = ${opts.disputeId}::uuid, "updatedAt" = now()
+                        WHERE id = ${pass.id}::uuid AND status::text IN ('AVAILABLE','DISPUTE_HOLD')`;
+  await event(tx, pass.id, "DISPUTE_CLAWED_BACK", DISPUTE_ACTOR, { reason: "card dispute lost: unspent pass clawed back", evidenceRef: opts.disputeRef, ledgerEntryId: entry ?? undefined });
+  return { passId: pass.id, ledgerEntryId: entry === null ? null : String(entry), changed: true };
+}
+
+/** A lost dispute later won (for example on appeal): the clawed-back pass is given back (DISPUTE_RELEASE +1). Idempotent. */
+export async function restoreDisputedPass(tx: Tx, opts: { accountId: string; passId: string; disputeId: string; disputeRef: string }): Promise<DisputePassResult> {
+  const pass = await lockPass(tx, opts.accountId, opts.passId);
+  if (pass.status !== "DISPUTE_LOST" || pass.disputeId !== opts.disputeId) return { passId: pass.id, ledgerEntryId: null, changed: false };
+  await setGrantRemaining(tx, pass.grantId, 0, 1);
+  const entry = await ledger(tx, opts.accountId, pass.grantId, "DISPUTE_RELEASE", 1, `dispute restored ${opts.disputeRef}`);
+  await tx.$executeRaw`UPDATE "PremiumPass" SET status = 'AVAILABLE', "disputeId" = NULL, "updatedAt" = now() WHERE id = ${pass.id}::uuid AND status = 'DISPUTE_LOST'`;
+  await event(tx, pass.id, "DISPUTE_RESTORED", DISPUTE_ACTOR, { reason: "card dispute won after it was lost: pass restored", evidenceRef: opts.disputeRef, ledgerEntryId: entry });
+  return { passId: pass.id, ledgerEntryId: String(entry), changed: true };
+}
+
+const DISPUTE_ACTOR: Actor = { type: "SYSTEM", id: "stripe-dispute" };
 
 // ------------------------------------------------------------------ reconciliation
 
