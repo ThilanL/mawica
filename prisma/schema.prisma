@@ -1220,8 +1220,8 @@ model RefundEvent {
   @@index([refundId, id])
 }
 
-/// PG2C: durable financial audit (append-only: UPDATE/DELETE/TRUNCATE triggers; retention FINANCIAL_AUDIT, 7 years, never purged
-/// automatically). One row per financial decision, written in the same transaction as the state change (src/modules/billing/financial-audit.ts).
+/// PG2C: durable financial audit (append-only: UPDATE/DELETE/TRUNCATE triggers; retention FINANCIAL_AUDIT: provisional 7-year policy pending
+/// legal, privacy and accounting review; automatic deletion disabled). One row per financial decision, written in the same transaction as the state change (src/modules/billing/financial-audit.ts).
 /// Ids, amounts and operator identifiers only; no direct personal data.
 model FinancialAuditEvent {
   id             BigInt         @id @default(autoincrement())
