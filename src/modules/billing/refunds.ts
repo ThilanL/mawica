@@ -5,6 +5,7 @@ import { beginPassRefund, completePassRefund, failPassRefund, forfeitPass, passR
 import { openResolution, resolveResolutionsForRefund } from "@/modules/account/resolutions";
 import { endSubscriptionForRefund } from "./lifecycle";
 import { refundPolicy, type RefundAction } from "./refund-policy";
+import { randomUUID } from "node:crypto";
 import { recordFinancialAudit, type AuditContext, type FinancialAuditAction } from "./financial-audit";
 
 /**
@@ -78,6 +79,33 @@ async function authorise(tx: Tx, action: RefundAction, actor: RefundActor, accou
   if (d.allowed) return;
   if (actor?.type === "CUSTOMER" && !owns && (action === "cancel" || action === "request")) throw new RefundRejectedError("NOT_FOUND", action === "cancel" ? "No such refund" : "No such premium pass for this account");
   throw new RefundRejectedError("NOT_AUTHORISED", `Not authorised: ${d.why}`);
+}
+
+/**
+ * PG2C (A-1): the ONE financial audit outcome of a refund's submission (refund.submit.sent or refund.submit.adopted), written in the
+ * same transaction that records the provider refund ref. The provider ref is recorded exactly once per refund (row lock plus
+ * "providerRefundRef IS NULL"), and the outcome shares one idempotency key per refund, so an operator resume, a webhook delivery, a
+ * repeated delivery and the reconcile sweep can never record two outcomes. The row names who recovered it (the operator, or the
+ * SYSTEM refund-provider actor for webhook and sweep recovery) and references the submission intent (its audit row id and correlation
+ * id) and the original approving and submitting actors, so the whole operation stays traceable.
+ */
+async function recordSubmissionOutcome(tx: Tx, r: Pick<Row, "id" | "amountMinor">, action: "refund.submit.sent" | "refund.submit.adopted", actor: RefundActor, now: Date,
+  o: { providerRefundRef: string; source: "operator" | "operator-resume" | "webhook" | "sweep"; simulated?: boolean; reason: string; context?: AuditContext; attemptId?: string }) {
+  const [intent] = await tx.$queryRaw<{ id: bigint; actorId: string; actorRole: string | null; correlationId: string | null }[]>`
+    SELECT id, "actorId", "actorRole", "correlationId" FROM "FinancialAuditEvent"
+     WHERE "subjectType" = 'REFUND' AND "subjectId" = ${r.id} AND action = 'refund.submit.intent' ORDER BY id LIMIT 1`;
+  const [d] = await tx.$queryRaw<{ decidedById: string | null; decidedByRole: string | null }[]>`SELECT "decidedById", "decidedByRole" FROM "RefundRequest" WHERE id = ${r.id}::uuid`;
+  return recordFinancialAudit(tx, {
+    action, subjectType: "REFUND", subjectId: r.id, occurredAt: now, actor, amountMinor: r.amountMinor, currency: "aud", reason: o.reason,
+    // The recovery keeps the original operation's correlation id when the recoverer has none of its own (webhook, sweep).
+    context: { ...o.context, correlationId: o.context?.correlationId ?? intent?.correlationId ?? undefined },
+    idempotencyKey: `refund.submit.outcome:${r.id}`,
+    detail: {
+      providerRefundRef: o.providerRefundRef, source: o.source, simulated: o.simulated ?? false, attemptId: o.attemptId ?? null,
+      intentEventId: intent ? String(intent.id) : null, submittedBy: intent?.actorId ?? null, submittedByRole: intent?.actorRole ?? null,
+      approvedBy: d?.decidedById ?? null, approvedByRole: d?.decidedByRole ?? null,
+    },
+  });
 }
 
 /** PG2C (PS-2): the financial audit row for a refund, in the same transaction as the change it records. */
@@ -304,14 +332,17 @@ async function chargeOf(tx: Tx, r: Row): Promise<string | null> {
  * again resumes at step 2; the verified provider event adopts the ref on its own (adoptProviderRefundTx); refund reconciliation
  * reports SUBMISSION_UNCONFIRMED until one of those happens.
  */
-export async function submitRefund(input: { refundId: string; now: Date; actor: RefundActor; adapter?: RefundProviderAdapter; context?: AuditContext }): Promise<RefundView> {
+export async function submitRefund(input: { refundId: string; now: Date; actor: RefundActor; adapter?: RefundProviderAdapter; context?: AuditContext; attemptId?: string }): Promise<RefundView> {
   const adapter = input.adapter ?? simulatedRefundAdapter;
-  const stamp = input.now.toISOString();
+  // PG2C (A-2): one durable id per submission ATTEMPT keys its attempt-level audit rows (resumed, failed). Two genuinely separate
+  // attempts always differ, whatever their timestamps; reprocessing the same attempt (the same attemptId, e.g. an operator command's
+  // correlation id) records once. Never derived from the caller's clock.
+  const attemptId = (input.attemptId ?? input.context?.correlationId ?? randomUUID()).slice(0, 80);
   const intent = await db.$transaction(async (tx) => {
     const r = await lockRefund(tx, input.refundId);
     await authorise(tx, "submit", input.actor, r.accountId); // PG2C (D-A): money leaves only on an OWNER's submission
     if (r.status === "AWAITING_PROVIDER" && !r.providerRefundRef) {
-      await auditRefund(tx, "refund.submit.resumed", r, input.actor, input.now, input.context, { idempotencyKey: `refund.submit.resumed:${r.id}:${stamp}`, reason: "interrupted submission resumed" });
+      await auditRefund(tx, "refund.submit.resumed", r, input.actor, input.now, input.context, { idempotencyKey: `refund.submit.resumed:${r.id}:${attemptId}`, reason: "interrupted submission resumed", detail: { attemptId } });
       return { r, chargeRef: await chargeOf(tx, r), resume: true };
     }
     if (r.status === "AWAITING_PROVIDER" || r.status === "REFUNDED" || r.status === "FAILED") return { r, chargeRef: null, done: true };
@@ -319,7 +350,7 @@ export async function submitRefund(input: { refundId: string; now: Date; actor: 
     const chargeRef = await chargeOf(tx, r);
     if (!chargeRef && adapter !== simulatedRefundAdapter) throw new RefundRejectedError("STATE", "No recorded payment to refund");
     await transition(tx, r, "AWAITING_PROVIDER", { type: "SYSTEM", id: "refund-adapter" }, input.now, { reason: "submission started (provider call pending)" });
-    await auditRefund(tx, "refund.submit.intent", r, input.actor, input.now, input.context, { reason: "submission started (provider call pending)", detail: { simulated: adapter === simulatedRefundAdapter } });
+    await auditRefund(tx, "refund.submit.intent", r, input.actor, input.now, input.context, { reason: "submission started (provider call pending)", detail: { simulated: adapter === simulatedRefundAdapter, attemptId } });
     return { r, chargeRef, resume: false };
   }, { timeout: 15_000, maxWait: 15_000 });
   if ("done" in intent) return view(intent.r);
@@ -340,20 +371,21 @@ export async function submitRefund(input: { refundId: string; now: Date; actor: 
   } catch (e) {
     // Best effort: the provider error happened outside any transaction. The refund stays AWAITING_PROVIDER without a ref (resumable).
     await db.$transaction((tx) => auditRefund(tx, "refund.submit.failed", intent.r, input.actor, new Date(), input.context, {
-      idempotencyKey: `refund.submit.failed:${intent.r.id}:${stamp}`, reason: `provider call failed: ${e instanceof RefundRejectedError ? e.code : e instanceof Error ? e.name : "error"}`.slice(0, 300),
+      idempotencyKey: `refund.submit.failed:${intent.r.id}:${attemptId}`, detail: { attemptId }, reason: `provider call failed: ${e instanceof RefundRejectedError ? e.code : e instanceof Error ? e.name : "error"}`.slice(0, 300),
     })).catch(() => undefined);
     throw e;
   }
 
   return db.$transaction(async (tx) => {
     const r = await lockRefund(tx, input.refundId);
-    const outcome = () => auditRefund(tx, adopted ? "refund.submit.adopted" : "refund.submit.sent", r, input.actor, input.now, input.context,
-      { detail: { providerRefundRef, simulated: adapter === simulatedRefundAdapter }, reason: adopted ? "existing provider refund adopted on resume (no new refund)" : "submitted to the provider" });
-    if (r.providerRefundRef === providerRefundRef) { await outcome(); return view(r); } // already recorded (the webhook adopted it, or a parallel resume)
+    if (r.providerRefundRef === providerRefundRef) return view(r); // already recorded, with its one audit outcome (the webhook or a parallel resume)
     if (r.providerRefundRef) throw new RefundRejectedError("STATE", "A different provider refund is already recorded for this refund");
     if (r.status !== "AWAITING_PROVIDER") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
     await recordProviderRef(tx, r, providerRefundRef, input.now, adopted ? "existing provider refund adopted (resumed)" : adapter === simulatedRefundAdapter ? "submitted (simulated provider)" : intent.resume ? "submitted to the provider (resumed)" : "submitted to the provider");
-    await outcome();
+    await recordSubmissionOutcome(tx, r, adopted ? "refund.submit.adopted" : "refund.submit.sent", input.actor, input.now, {
+      providerRefundRef, source: intent.resume ? "operator-resume" : "operator", simulated: adapter === simulatedRefundAdapter, context: input.context, attemptId,
+      reason: adopted ? "existing provider refund adopted on resume (no new refund)" : "submitted to the provider",
+    });
     return view(r);
   }, { timeout: 15_000, maxWait: 15_000 });
 }
@@ -379,14 +411,18 @@ export async function refundExpectation(tx: Tx, refundId: string): Promise<{ sta
  * is a refund AWAITING_PROVIDER without a provider ref (intent recorded, apply step lost); APPROVED is still accepted for refunds
  * whose intent predates P2D.
  */
-export async function adoptProviderRefundTx(tx: Tx, refundId: string, providerRefundRef: string, now: Date): Promise<boolean> {
+export async function adoptProviderRefundTx(tx: Tx, refundId: string, providerRefundRef: string, now: Date, source: "webhook" | "sweep" = "webhook"): Promise<boolean> {
   const r = await lockRefund(tx, refundId);
+  const system: RefundActor = { type: "SYSTEM", id: "refund-provider" };
   if (r.status === "AWAITING_PROVIDER" && !r.providerRefundRef) {
     await recordProviderRef(tx, r, providerRefundRef, now, "submission confirmed by the provider");
+    // PG2C (A-1): the recovered submission's audit outcome, in this same transaction, attributed to the provider-fact actor.
+    await recordSubmissionOutcome(tx, r, "refund.submit.adopted", system, now, { providerRefundRef, source, reason: `interrupted submission recovered from a verified provider fact (${source}); no new refund` });
     return true;
   }
   if (r.status !== "APPROVED") return false;
-  await transition(tx, r, "AWAITING_PROVIDER", { type: "SYSTEM", id: "refund-provider" }, now, { providerRefundRef, reason: "submission confirmed by the provider" });
+  await transition(tx, r, "AWAITING_PROVIDER", system, now, { providerRefundRef, reason: "submission confirmed by the provider" });
+  await recordSubmissionOutcome(tx, r, "refund.submit.adopted", system, now, { providerRefundRef, source, reason: `provider refund adopted from a verified provider fact (${source}) without a recorded submission intent` });
   return true;
 }
 

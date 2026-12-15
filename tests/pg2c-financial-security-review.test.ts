@@ -1,6 +1,6 @@
 // PG2C final financial security review: deterministic evidence for refund concurrency, recovery and audit behaviour, using the fake
-// Stripe gateway (idempotency keys replayed like Stripe's; no network). `it.fails` marks a KNOWN GAP the review reports: the test
-// states the required behaviour and is expected to fail until that gap is fixed (then it must be flipped to `it`).
+// Stripe gateway (idempotency keys replayed like Stripe's; no network). Includes the A-1 (provider-fact recovery is audited) and A-2
+// (attempt-level audit rows keyed by a durable attempt id) corrections.
 import Stripe from "stripe";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { db } from "@/lib/db";
@@ -49,6 +49,16 @@ async function approved(amount = 300) {
   const r = await openExceptionalRefund({ accountId: m.accountId, requestKey: key(), now: new Date(), actor: FINANCE, basis: "DEFECTIVE_SERVICE", amountMinor: amount, reason: "review", target: { kind: "SUBSCRIPTION_PAYMENT", paymentId: m.pay.id } });
   await approveRefund({ refundId: r.id, actor: FINANCE, now: new Date(), reason: "approved", evidenceRef: "case-review" });
   return { ...m, refundId: r.id };
+}
+const auditRows = (refundId: string) => db.financialAuditEvent.findMany({ where: { subjectType: "REFUND", subjectId: refundId }, orderBy: { id: "asc" } });
+const outcomes = async (refundId: string) => (await auditRows(refundId)).filter((x) => x.action === "refund.submit.sent" || x.action === "refund.submit.adopted");
+/** Stripe applied the refund but Mawica never learned its id (the answer was lost): the refund awaits the provider without a ref. */
+async function lostSubmission() {
+  const x = await approved();
+  fake.knobs.failNext = "after";
+  await expect(submitApprovedRefundToStripe(x.refundId, OWNER, new Date(), { correlationId: "corr-review-submit" })).rejects.toThrow();
+  const reId = [...fake.refunds.keys()].find((k) => fake.refunds.get(k)!.metadata.mawica_refund_id === x.refundId)!;
+  return { ...x, reId, event: () => sendEvent("refund.created", { id: reId, object: "refund", charge: fake.refunds.get(reId)!.charge }) };
 }
 const audit = (refundId: string) => db.financialAuditEvent.findMany({ where: { subjectType: "REFUND", subjectId: refundId }, orderBy: { id: "asc" } }).then((r) => r.map((x) => x.action));
 const row = (refundId: string) => db.refundRequest.findUniqueOrThrow({ where: { id: refundId } });
@@ -162,26 +172,88 @@ describe("R2 recovery: crash after Stripe accepts, and resumes after the idempot
     expect((await db.billingPayment.findUniqueOrThrow({ where: { id: pay.id } })).amountRefunded).toBe(0);
   });
 
-  it.fails("KNOWN GAP A-1: when the WEBHOOK adopts a lost submission, the financial audit also records the outcome", async () => {
+  it("A-1: a verified webhook recovering a lost submission records ONE audit outcome, attributed to the provider actor, linked to the intent and the original actors", async () => {
     install();
-    const { refundId } = await approved();
-    fake.knobs.failNext = "after";
-    await expect(submitApprovedRefundToStripe(refundId, OWNER)).rejects.toThrow();
-    const reId = [...fake.refunds.keys()].find((k) => fake.refunds.get(k)!.metadata.mawica_refund_id === refundId)!;
-    await sendEvent("refund.created", { id: reId, object: "refund", charge: fake.refunds.get(reId)!.charge });
-    expect((await row(refundId)).providerRefundRef).toBe(reId); // the refund itself is recovered (this part holds today)
-    expect(await audit(refundId)).toContain("refund.submit.adopted"); // ...but no audit outcome row is written today
+    const { refundId, reId, event } = await lostSubmission();
+    await event();
+    expect((await row(refundId)).providerRefundRef).toBe(reId);
+    const rows = await auditRows(refundId);
+    const intent = rows.find((x) => x.action === "refund.submit.intent")!;
+    const [out] = await outcomes(refundId);
+    expect(out).toMatchObject({ action: "refund.submit.adopted", actorType: "SYSTEM", actorId: "refund-provider", correlationId: "corr-review-submit", amountMinor: intent.amountMinor });
+    expect(out.detail).toMatchObject({ providerRefundRef: reId, source: "webhook", intentEventId: String(intent.id), submittedBy: OWNER.id, submittedByRole: "OWNER", approvedBy: FINANCE.id, approvedByRole: "FINANCE" });
+    // The refund state change (provider ref recorded) and the audit outcome are one transaction: both exist, from the same delivery.
+    expect(await db.refundEvent.count({ where: { refundId, reason: "submission confirmed by the provider" } })).toBe(1);
+    expect(refundWrites()).toHaveLength(1); // no additional Stripe refund
+  });
+
+  it("A-1: repeated and concurrent webhook deliveries record the outcome once", async () => {
+    install();
+    const { refundId, event } = await lostSubmission();
+    await Promise.all([event(), event(), event()]); // three distinct deliveries of the same refund, concurrently
+    await event(); // and a late repeat
+    expect(await outcomes(refundId)).toHaveLength(1);
+    expect(refundWrites()).toHaveLength(1);
+  });
+
+  it("A-1: an operator resume racing the webhook records one outcome and creates no second refund", async () => {
+    install();
+    const { refundId, reId, event } = await lostSubmission();
+    const [a, b] = await Promise.allSettled([submitApprovedRefundToStripe(refundId, OWNER), event()]);
+    expect(a.status).toBe("fulfilled");
+    expect(b.status).toBe("fulfilled");
+    expect((await row(refundId)).providerRefundRef).toBe(reId);
+    expect(await outcomes(refundId)).toHaveLength(1);
+    expect(refundWrites()).toHaveLength(1);
+    await submitApprovedRefundToStripe(refundId, OWNER); // a later repeat is a no-op
+    expect(await outcomes(refundId)).toHaveLength(1);
+  });
+
+  it("A-1: the sweep (missed webhook) recovers the same way, attributed to the sweep, and entitlement effects still happen once", async () => {
+    install();
+    const { refundId, reId, pay } = await lostSubmission();
+    const { applyStripeRefundTx } = await import("@/modules/billing/finance");
+    const refund = await fake.gateway.retrieveRefund(reId);
+    for (let i = 0; i < 2; i++) await db.$transaction((tx) => applyStripeRefundTx(tx, refund, new Date(), new Date(), "sweep"));
+    const [out] = await outcomes(refundId);
+    expect(out.detail).toMatchObject({ source: "sweep" });
+    expect(await outcomes(refundId)).toHaveLength(1);
+    expect((await row(refundId)).status).toBe("REFUNDED"); // fake refunds succeed: settled once
+    expect((await db.billingPayment.findUniqueOrThrow({ where: { id: pay.id } })).amountRefunded).toBe((await row(refundId)).amountMinor);
   });
 });
 
 describe("R3 audit retries cannot hide separate operations", () => {
-  it.fails("KNOWN GAP A-2: two separate failed attempts given the same `now` are both recorded", async () => {
+  it("A-2: two genuinely separate failed attempts with identical timestamps are both recorded", async () => {
     install((g) => ({ ...g, createRefund: async () => { throw new Error("Stripe unavailable"); } }));
     const { refundId } = await approved();
     const now = new Date();
     await expect(submitApprovedRefundToStripe(refundId, OWNER, now)).rejects.toThrow();
     await expect(submitApprovedRefundToStripe(refundId, OWNER, now)).rejects.toThrow();
+    const failed = (await auditRows(refundId)).filter((a) => a.action === "refund.submit.failed");
+    expect(failed).toHaveLength(2);
+    expect(new Set(failed.map((f) => (f.detail as { attemptId: string }).attemptId)).size).toBe(2);
+    expect((await audit(refundId)).filter((a) => a === "refund.submit.resumed")).toHaveLength(1); // the second attempt was a resume
+  });
+
+  it("A-2: reprocessing the SAME attempt (same attempt id) records once; operator commands use their correlation id", async () => {
+    install((g) => ({ ...g, createRefund: async () => { throw new Error("Stripe unavailable"); } }));
+    const { refundId } = await approved();
+    const ctx = { correlationId: "corr-review-attempt-1" };
+    await expect(submitApprovedRefundToStripe(refundId, OWNER, new Date(), ctx)).rejects.toThrow();
+    await expect(submitApprovedRefundToStripe(refundId, OWNER, new Date(Date.now() + 1000), ctx)).rejects.toThrow(); // same attempt reprocessed
+    const rows = await auditRows(refundId);
+    expect(rows.filter((a) => a.action === "refund.submit.failed")).toHaveLength(1);
+    expect(rows.filter((a) => a.action === "refund.submit.resumed")).toHaveLength(1);
+    expect(rows.filter((a) => a.action === "refund.submit.failed").every((r) => r.correlationId === "corr-review-attempt-1" && (r.detail as { attemptId: string }).attemptId === "corr-review-attempt-1")).toBe(true);
+    await expect(submitApprovedRefundToStripe(refundId, OWNER, new Date(), { correlationId: "corr-review-attempt-2" })).rejects.toThrow(); // a new attempt
     expect((await audit(refundId)).filter((a) => a === "refund.submit.failed")).toHaveLength(2);
+  });
+
+  it("A-2: the database still refuses a duplicate idempotency key and any change to recorded rows", async () => {
+    const [anyRow] = await db.financialAuditEvent.findMany({ take: 1, orderBy: { id: "desc" } });
+    await expect(db.$executeRawUnsafe(`INSERT INTO "FinancialAuditEvent" ("occurredAt",action,"subjectType","subjectId","amountMinor",currency,"actorType","actorId","idempotencyKey") VALUES (now(),'refund.submit.failed','REFUND','x',1,'aud','SYSTEM','s',$1)`, anyRow.idempotencyKey)).rejects.toThrow(/unique|duplicate/i);
+    await expect(db.$executeRawUnsafe(`UPDATE "FinancialAuditEvent" SET "idempotencyKey" = 'changed' WHERE id = $1`, anyRow.id)).rejects.toThrow(/append-only/);
   });
 });
 

@@ -5,8 +5,9 @@ import type { Prisma } from "@/generated/prisma/client";
 /**
  * PG2C (PS-2, F-2/F-3; owner decisions D-C, D-D): durable financial audit. One append-only row per financial decision, written IN THE
  * SAME TRANSACTION as the state change it records, so a decision never exists without its audit row (and the reverse). The table is
- * protected by UPDATE/DELETE/TRUNCATE triggers and is retained 7 years (retention category FINANCIAL_AUDIT, never purged
- * automatically). It holds ids, amounts and operator identifiers only: no email, name or other direct personal data, so account
+ * protected by UPDATE/DELETE/TRUNCATE triggers. Retention: Mawica's PROVISIONAL policy is 7 years (retention category FINANCIAL_AUDIT),
+ * an operational choice pending the final legal, privacy and accounting review, not a confirmed statutory minimum (the ATO generally
+ * requires five years, with exceptions that need longer). Automatic deletion stays disabled until that review: nothing purges it. It holds ids, amounts and operator identifiers only: no email, name or other direct personal data, so account
  * deletion keeps it. A unique idempotency key makes a retried command record once.
  *
  * Money submission is recorded in steps around the provider call (which runs outside any transaction): refund.submit.intent with the
