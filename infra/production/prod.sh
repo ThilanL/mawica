@@ -689,15 +689,19 @@ PY
     echo "billing operations: live account $bacct ($([[ -n "${STRIPE_LIVE_ACCOUNT:-}" ]] && echo given || echo "carried from the web app"))."
     # PG2B (N-1): every billing job references each Key Vault secret in billing.json variables('secretNames') (stripe-secret-key among
     # them), so a missing one would fail at job creation. Fail closed BEFORE validate/what-if/create: the names come from the template
-    # itself, and the check lists secret NAMES through the management API (kv_secrets.py require); no secret value is ever read.
+    # itself, and the check lists secret NAMES and ATTRIBUTES (enabled, nbf, exp) through the management API (kv_secrets.py
+    # require-usable): a secret that is missing, disabled, expired, not yet valid or has unreadable attributes stops the run. No secret
+    # value is ever read (the control plane does not return values).
     breq="$(python3 -I -c 'import json,sys; n=json.load(open(sys.argv[1]))["variables"]["secretNames"]; assert n and all(isinstance(x,str) and x for x in n); print(" ".join(n))' "$HERE/billing.json")" \
       || { echo "STOP: could not read the required secret names from billing.json" >&2; exit 1; }
     [[ -n "$(kv)" ]] || { echo "STOP: no Key Vault in $RG" >&2; exit 1; }
-    rc=0; missing="$(python3 -I "$STG/kv_secrets.py" require "$(kv_url)" $breq 2>&1 >/dev/null)" || rc=$?
+    rc=0; kvout="$(python3 -I "$STG/kv_secrets.py" require-usable "$(kv_url)" $breq 2>&1 >/dev/null)" || rc=$?
     case "$rc" in
-      0) echo "Key Vault: the billing jobs' secrets exist ($breq; names only, no value read)." ;;
-      5) echo "STOP: billing operations need these Key Vault secrets first (${missing#missing: }); store the live key with $0 stripe-secret" >&2; exit 1 ;;
-      *) echo "STOP: could not list the Key Vault secret names; nothing was deployed (${missing:-no detail})" >&2; exit 1 ;;
+      0) echo "Key Vault: the billing jobs' secrets exist and are usable ($breq; names and attributes only, no value read)."
+         [[ -z "$kvout" ]] || echo "$kvout" ;;
+      5) echo "STOP: billing operations need these Key Vault secrets first: $(tr '\n' ' ' <<<"$kvout")-- store the live key with $0 stripe-secret" >&2; exit 1 ;;
+      6) echo "STOP: Key Vault secrets the billing jobs use are not usable: ${kvout#unusable: } -- fix or replace them in Key Vault first; nothing was deployed" >&2; exit 1 ;;
+      *) echo "STOP: could not list the Key Vault secrets; nothing was deployed (${kvout:-no detail})" >&2; exit 1 ;;
     esac
     BILLING_ARGS=(--template-file "$HERE/billing.json" --parameters jobsImage="$(digest_ref mawica/jobs "$TAG")" existingSecrets="$(secrets_json)"
       enableSchedules="$([[ "${SCHEDULES:-}" == yes ]] && echo true || echo false)" operatorRegistry="${OPERATOR_REGISTRY:-[]}" stripeLiveAccount="$bacct")

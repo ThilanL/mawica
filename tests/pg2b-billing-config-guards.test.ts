@@ -131,7 +131,8 @@ describe("PG2B N-1: billing operations need every referenced Key Vault secret be
     const what = run(["billing-what-if", "ce9f4ca7c0bd"], appWith(KV));
     expect(what.status, what.out).toBe(0);
     expect(what.out).toContain("Key Vault: the billing jobs' secrets exist");
-    expect(what.out).toContain("names only, no value read");
+    expect(what.out).toContain("exist and are usable");
+    expect(what.out).toContain("names and attributes only, no value read");
     const deploy = run(["billing-deploy", "ce9f4ca7c0bd"], appWith(KV), { APPROVED: "yes" });
     expect(deploy.status, deploy.out).toBe(0);
     expect(deploy.st.billing_deployments).toHaveLength(1);
@@ -141,7 +142,7 @@ describe("PG2B N-1: billing operations need every referenced Key Vault secret be
     for (const mode of ["billing-what-if", "billing-deploy"]) {
       const r = run([mode, "ce9f4ca7c0bd"], appWith(KV.filter((s) => s !== name)), { APPROVED: "yes" });
       expect(r.status, `${mode}: ${r.out}`).not.toBe(0);
-      expect(r.out).toContain(`STOP: billing operations need these Key Vault secrets first (${name})`);
+      expect(r.out).toContain(`STOP: billing operations need these Key Vault secrets first: missing: ${name}`);
       expect(r.st.previews ?? []).toHaveLength(0);
       expect(r.st.billing_deployments ?? []).toHaveLength(0);
     }
@@ -150,7 +151,7 @@ describe("PG2B N-1: billing operations need every referenced Key Vault secret be
   it("before P3 (no live key stored yet) the run stops and points at prod.sh stripe-secret", () => {
     const r = run(["billing-what-if", "ce9f4ca7c0bd"], appWith(KV.filter((s) => s !== "stripe-secret-key")));
     expect(r.status).not.toBe(0);
-    expect(r.out).toContain("stripe-secret-key); store the live key with");
+    expect(r.out).toContain("missing: stripe-secret-key -- store the live key with");
     expect(r.out).toContain("stripe-secret");
   });
 
@@ -158,10 +159,61 @@ describe("PG2B N-1: billing operations need every referenced Key Vault secret be
     for (const mode of ["billing-what-if", "billing-deploy"]) {
       const r = run([mode, "ce9f4ca7c0bd"], appWith(KV, { rest_fail: true }), { APPROVED: "yes" });
       expect(r.status, r.out).not.toBe(0);
-      expect(r.out).toContain("STOP: could not list the Key Vault secret names; nothing was deployed");
+      expect(r.out).toContain("STOP: could not list the Key Vault secrets; nothing was deployed");
       expect(r.st.previews ?? []).toHaveLength(0);
       expect(r.st.billing_deployments ?? []).toHaveLength(0);
     }
+  });
+
+  const NOW = Math.floor(Date.now() / 1000), DAY = 86400;
+  const UNUSABLE: [string, unknown, string][] = [
+    ["disabled", { enabled: false }, "disabled"],
+    ["expired", { enabled: true, exp: NOW - DAY }, "expired"],
+    ["expired just now", { enabled: true, exp: NOW - 5 }, "expired"],
+    ["not yet valid", { enabled: true, nbf: NOW + 7 * DAY }, "not yet valid"],
+    ["disabled and expired", { enabled: false, exp: NOW - DAY }, "disabled"],
+    ["without attributes", "OMIT", "attributes unreadable"],
+    ["without an enabled flag", { exp: NOW + 365 * DAY }, "enabled flag unreadable"],
+    ["with enabled as a string", { enabled: "true" }, "enabled flag unreadable"],
+    ["with an unreadable expiry", { enabled: true, exp: "2027-01-01T00:00:00Z" }, "expiry unreadable"],
+    ["with an unreadable activation date", { enabled: true, nbf: true }, "activation date unreadable"],
+  ];
+  it.each(UNUSABLE)("refuses when stripe-secret-key is present but %s, and deploys nothing", (_l, attrs, reason) => {
+    for (const mode of ["billing-what-if", "billing-deploy"]) {
+      const r = run([mode, "ce9f4ca7c0bd"], appWith(KV, { secret_attrs: { "stripe-secret-key": attrs } }), { APPROVED: "yes" });
+      expect(r.status, `${mode}: ${r.out}`).not.toBe(0);
+      expect(r.out).toContain(`STOP: Key Vault secrets the billing jobs use are not usable: stripe-secret-key (${reason})`);
+      expect(r.st.previews ?? []).toHaveLength(0);
+      expect(r.st.billing_deployments ?? []).toHaveLength(0);
+    }
+  });
+
+  it.each(REQUIRED)("checks %s the same way (a disabled one stops the run)", (name) => {
+    const r = run(["billing-what-if", "ce9f4ca7c0bd"], appWith(KV, { secret_attrs: { [name]: { enabled: false } } }));
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain(`not usable: ${name} (disabled)`);
+  });
+
+  it("names every missing and unusable secret together; missing wins the exit path", () => {
+    const r = run(["billing-what-if", "ce9f4ca7c0bd"], appWith(KV.filter((s) => s !== "welcome-pepper"), { secret_attrs: { "stripe-secret-key": { enabled: false } } }));
+    expect(r.status).not.toBe(0);
+    expect(r.out).toContain("missing: welcome-pepper");
+    expect(r.out).toContain("unusable: stripe-secret-key (disabled)");
+    expect(r.st.previews ?? []).toHaveLength(0);
+  });
+
+  it("valid dates pass; an expiry within 30 days passes with a warning", () => {
+    const ok = run(["billing-what-if", "ce9f4ca7c0bd"], appWith(KV, { secret_attrs: { "stripe-secret-key": { enabled: true, nbf: NOW - DAY, exp: NOW + 365 * DAY } } }));
+    expect(ok.status, ok.out).toBe(0);
+    expect(ok.out).not.toContain("warning: expires");
+    const soon = run(["billing-what-if", "ce9f4ca7c0bd"], appWith(KV, { secret_attrs: { "stripe-secret-key": { enabled: true, exp: NOW + 10 * DAY } } }));
+    expect(soon.status, soon.out).toBe(0);
+    expect(soon.out).toContain("warning: expires within 30 days: stripe-secret-key");
+  });
+
+  it("the secrets the jobs do NOT use are not judged (a disabled webhook secret does not block the jobs)", () => {
+    const r = run(["billing-what-if", "ce9f4ca7c0bd"], appWith(KV, { secret_attrs: { "stripe-webhook-secret": { enabled: false } } }));
+    expect(r.status, r.out).toBe(0);
   });
 
   it("never reads a secret value: no data-plane secret read exists in prod.sh, and the stub saw no unexpected call", () => {
@@ -198,5 +250,42 @@ describe("PG2B: prod.sh web uses the same account rule (N-2) and live billing st
   it("the committed live-payment gates stay off", () => {
     expect(Object.values(PAYMENT_GATES).every((g) => g === false)).toBe(true);
     expect(app.parameters.newPurchases).toMatchObject({ defaultValue: "closed" });
+  });
+});
+
+// kv_secrets.py itself: require-usable is new; the existing modes (used by staging app.sh) behave exactly as before.
+describe("PG2B: kv_secrets.py require-usable, with the existing modes unchanged", () => {
+  const HELPER = resolve(ROOT, "infra/staging/kv_secrets.py");
+  const FIRST = "https://management.azure.com/subscriptions/s/resourceGroups/rg/providers/Microsoft.KeyVault/vaults/kv/secrets?api-version=2023-07-01";
+  const NOW = Math.floor(Date.now() / 1000);
+  const helper = (mode: string, items: unknown[], wanted: string[]) => {
+    const dir = mkdtempSync(join(tmpdir(), "kv-pg2b-"));
+    writeFileSync(join(dir, "az"), `#!/usr/bin/env python3\nprint(${JSON.stringify(JSON.stringify({ value: items }))})\n`, { mode: 0o755 });
+    const r = spawnSync("python3", ["-I", HELPER, mode, FIRST, ...wanted], { encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+    return { status: r.status, out: r.stdout, err: r.stderr };
+  };
+  const disabled = [{ name: "a", properties: { attributes: { enabled: false } } }, { name: "b", properties: { attributes: { enabled: true, exp: NOW - 60 } } }];
+
+  it("require (staging's mode) still only checks presence: disabled or expired secrets pass it", () => {
+    expect(helper("require", disabled, ["a", "b"]).status).toBe(0);
+    expect(helper("require", disabled, ["a", "c"])).toMatchObject({ status: 5, err: "missing: c\n" });
+  });
+
+  it("require-usable refuses both with reasons and prints nothing on stdout", () => {
+    const r = helper("require-usable", disabled, ["a", "b"]);
+    expect(r).toMatchObject({ status: 6, out: "" });
+    expect(r.err).toBe("unusable: a (disabled), b (expired)\n");
+  });
+
+  it("require-usable passes usable secrets silently, and treats a missing secret as exit 5", () => {
+    const usable = [{ name: "a", properties: { attributes: { enabled: true, nbf: NOW - 60, exp: NOW + 400 * 86400 } } }];
+    expect(helper("require-usable", usable, ["a"])).toMatchObject({ status: 0, out: "", err: "" });
+    expect(helper("require-usable", usable, ["a", "z"]).status).toBe(5);
+  });
+
+  it("list and guard-absent output is unchanged", () => {
+    expect(helper("list", disabled, []).out).toBe('["a","b"]\n');
+    expect(helper("guard-absent", disabled, ["a"]).status).toBe(4);
+    expect(helper("guard-absent", disabled, ["x"]).status).toBe(0);
   });
 });

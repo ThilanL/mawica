@@ -34,7 +34,9 @@ elif a[0] == "rest" and st.get("rest_fail") and "/secrets?" in arg("--url"):  # 
     print("stub az rest: the request failed", file=sys.stderr)
     rc = 1
 elif a[0] == "rest":
-    out = json.dumps({"value": [{"name": n} for n in st["secrets"]]}) if "/secrets?" in arg("--url") else "PayAsYouGo_2014-09-01"
+    attrs = st.get("secret_attrs", {})  # name -> attributes; "OMIT" drops them; default: enabled, no dates (as ARM lists them)
+    out = (json.dumps({"value": [{"name": n} if attrs.get(n) == "OMIT" else {"name": n, "properties": {"attributes": attrs.get(n, {"enabled": True})}} for n in st["secrets"]]})
+           if "/secrets?" in arg("--url") else "PayAsYouGo_2014-09-01")
 elif has("acr", "list"):
     out = "acrmawicaprdtest0"
 elif has("keyvault", "list"):
