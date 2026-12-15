@@ -28,3 +28,35 @@ public/art/hero/snow-globe-mawica*
 public/art/hero/christmas-bg-*
 public/art/hero/globe@2x.webp
 public/hero/*.svg
+
+# PG2D: never in the build context, so never in any image layer (checked in CI by scripts/scan-build-artifacts.mjs on the build-stage
+# and runner images). Local scratch and evidence folders, worktrees, patches, root-level reports, key material, local credentials,
+# cloud / Stripe exports, database dumps, private reports anywhere.
+storage
+tmp
+.worktrees
+*.patch
+*.md
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/id_rsa*
+**/id_ecdsa*
+**/id_ed25519*
+**/.app_pw
+**/.admin_pw
+**/.pgpass
+**/.netrc
+**/.git-credentials
+**/*.tfstate*
+**/*.publishsettings
+**/*-export*.json
+**/stripe-account*.json
+**/*.bacpac
+**/*.dump
+**/*.pgdump
+**/*PRIVATE*.md
+**/*INCIDENT*.md
+**/*VULNERABILITY*.md
+**/*SECURITY-REVIEW*.md

@@ -1,0 +1,220 @@
+{
+  "note": "Reviewed pre-existing findings (fingerprints only, never values). New findings fail CI.",
+  "findings": [
+    {
+      "rule": "stripe-account-id",
+      "file": ".github/workflows/deploy-production.yml",
+      "fingerprint": "2b3e06e2dcd46705"
+    },
+    {
+      "rule": "business-registration",
+      "file": "MAWICA-LEGAL-COMPLIANCE-REPORT.md",
+      "fingerprint": "8da61613a3008396"
+    },
+    {
+      "rule": "business-registration",
+      "file": "MAWICA-LEGAL-COMPLIANCE-REPORT.md",
+      "fingerprint": "8da61613a3008396"
+    },
+    {
+      "rule": "business-registration",
+      "file": "MAWICA-LEGAL-COMPLIANCE-REPORT.md",
+      "fingerprint": "8da61613a3008396"
+    },
+    {
+      "rule": "business-registration",
+      "file": "MAWICA-LEGAL-COMPLIANCE-REPORT.md",
+      "fingerprint": "8da61613a3008396"
+    },
+    {
+      "rule": "business-registration",
+      "file": "MAWICA-LEGAL-COMPLIANCE-REPORT.md",
+      "fingerprint": "8da61613a3008396"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "MAWICA-STAGING-READINESS-IMPLEMENTATION-REPORT.md",
+      "fingerprint": "5e66ce9e02dc6ed9"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "scripts/stripe-sandbox.mts",
+      "fingerprint": "a925c28eec611b77"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "src/modules/billing/staging-sandbox.ts",
+      "fingerprint": "286ae46c7e422f2f"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "STRIPE-E2-PREFLIGHT.md",
+      "fingerprint": "01a251bbaa1d16e1"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "STRIPE-E2-PREFLIGHT.md",
+      "fingerprint": "01a251bbaa1d16e1"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "STRIPE-E2-PREFLIGHT.md",
+      "fingerprint": "01a251bbaa1d16e1"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "STRIPE-E2-PREFLIGHT.md",
+      "fingerprint": "01a251bbaa1d16e1"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "STRIPE-E2A-CATALOGUE-PROVISIONING-REPORT.md",
+      "fingerprint": "dc56de93902f5b17"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "STRIPE-E2A-CATALOGUE-PROVISIONING-REPORT.md",
+      "fingerprint": "dc56de93902f5b17"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "STRIPE-E2A-CATALOGUE-PROVISIONING-REPORT.md",
+      "fingerprint": "dc56de93902f5b17"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "STRIPE-E2B-IMPLEMENTATION-PLAN.md",
+      "fingerprint": "1e36e379bd9464af"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/billing-webhook.test.ts",
+      "fingerprint": "c825fe377b40c49b"
+    },
+    {
+      "rule": "azure-subscription-path",
+      "file": "tests/custom-domain.test.ts",
+      "fingerprint": "4adefdd43dcad39c"
+    },
+    {
+      "rule": "customer-emails",
+      "file": "tests/moderation-alert.test.ts",
+      "fingerprint": "14f52b10e26b687b"
+    },
+    {
+      "rule": "customer-emails",
+      "file": "tests/ops.test.ts",
+      "fingerprint": "ca2a1d2b05a63d0c"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/p2b-live-mode.test.ts",
+      "fingerprint": "2173974fa5589b4a"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/p2b-live-mode.test.ts",
+      "fingerprint": "25217b2801be48d2"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/p2b-live-mode.test.ts",
+      "fingerprint": "25217b2801be48d2"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/p2b-live-simulated.test.ts",
+      "fingerprint": "134d12175ef97226"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/p2b-live-simulated.test.ts",
+      "fingerprint": "b1bcff275e6ee2ba"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/p2d-billing-ops.test.ts",
+      "fingerprint": "f3dd9ec2e0049cf8"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/pg2a-billing-live-account.test.ts",
+      "fingerprint": "01c7c79fb60eb763"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/pg2a-billing-live-account.test.ts",
+      "fingerprint": "24d64c940affa194"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/pg2a-billing-live-account.test.ts",
+      "fingerprint": "b092212a9e4242ed"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/pg2a-billing-live-account.test.ts",
+      "fingerprint": "e386a73b31b2e8b7"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/pg2b-billing-config-guards.test.ts",
+      "fingerprint": "4c7dc3df91b87793"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/pg2b-billing-config-guards.test.ts",
+      "fingerprint": "a11b2c8c701b5daf"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/pg2b-billing-config-guards.test.ts",
+      "fingerprint": "f7bbe7f18983dd7b"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/production-live-billing-infra.test.ts",
+      "fingerprint": "aef8a9090981eb2d"
+    },
+    {
+      "rule": "customer-emails",
+      "file": "tests/public-registration.test.ts",
+      "fingerprint": "53b0c215138e99b2"
+    },
+    {
+      "rule": "azure-subscription-path",
+      "file": "tests/staging-infra.test.ts",
+      "fingerprint": "aa71983859e46de4"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/staging-sandbox.test.ts",
+      "fingerprint": "f0dcc373e788b793"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/stripe-e2-preflight.test.ts",
+      "fingerprint": "3630b9acf0dfb38e"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/stripe-e2-preflight.test.ts",
+      "fingerprint": "cd858d62aa90c30d"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/stripe-live-preflight.test.ts",
+      "fingerprint": "30e7a6a466343e0a"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/stripe-live-preflight.test.ts",
+      "fingerprint": "30e7a6a466343e0a"
+    },
+    {
+      "rule": "stripe-account-id",
+      "file": "tests/stripe-live-preflight.test.ts",
+      "fingerprint": "903f92fafa61febd"
+    }
+  ]
+}

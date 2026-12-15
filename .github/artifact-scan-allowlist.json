@@ -1,0 +1,10 @@
+{
+  "note": "PG2D: narrowly scoped exceptions for scripts/scan-build-artifacts.mjs. Each entry is one rule at one third-party path, with the reason. Never a Mawica path, never a whole directory.",
+  "entries": [
+    {
+      "rule": "private-key",
+      "path": "^usr/lib/(?:x86_64|aarch64)-linux-gnu/libgnutls\\.so\\.30(?:\\.[0-9]+)*$",
+      "reason": "Debian's GnuTLS library (node:24-bookworm-slim base image) embeds its published FIPS self-test key vectors. Public test data shipped by the OS, not a credential."
+    }
+  ]
+}

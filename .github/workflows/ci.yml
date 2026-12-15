@@ -54,7 +54,7 @@ jobs:
       EMAIL_DELIVERY_ENABLED: "0"
       CI: "true"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Standard video card MP4s are Git LFS objects (.gitattributes, docs/standard-video-cards/GIT-LFS.md). They are restored from the
       # Actions cache keyed on the LFS object list, so a run downloads only objects the cache lacks (LFS bandwidth counts against
       # the account quota). Without them the checkout holds pointer files and the build fails on purpose (Dockerfile guard,
@@ -67,7 +67,7 @@ jobs:
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
       - name: Git LFS objects (from the cache; fetches only what is missing)
         run: git lfs pull && rm .lfs-assets-id
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm

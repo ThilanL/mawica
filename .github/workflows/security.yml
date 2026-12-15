@@ -1,0 +1,105 @@
+# PG2D: repository and build-artifact secret scanning, and the public-repository safety gate. Test-only: no deployment, no cloud or
+# Stripe credentials, no repository secrets (pull_request, never pull_request_target, so a fork's code never sees any). Findings are
+# printed sanitised (redacted / fingerprints only); no report, image or build output is uploaded.
+name: security
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"   # weekly full-history scan
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_VERSION: 8.30.1
+  # sha256 of gitleaks_8.30.1_linux_x64.tar.gz, from the release's checksums file (reviewed 16 Dec 2026).
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+
+jobs:
+  repository:
+    name: gitleaks and public-repository safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks (pinned release, checksum verified)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+      - name: Gitleaks (the commits this run brings; full history weekly or on demand)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request) RANGE="${PR_BASE}..${PR_HEAD}" ;;
+            push) if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then RANGE="${PUSH_BEFORE}..${PUSH_AFTER}"; else RANGE=""; fi ;;
+            *) RANGE="" ;;
+          esac
+          ARGS=(git --config .gitleaks.toml --redact=100 --no-banner --no-color --exit-code 1 --report-path "$RUNNER_TEMP/gitleaks.json")
+          if [ -n "$RANGE" ]; then ARGS+=(--log-opts="$RANGE"); fi
+          echo "scanning: ${RANGE:-full history}"
+          "$RUNNER_TEMP/gitleaks" "${ARGS[@]}" .
+      - name: Gitleaks (working tree)
+        run: '"$RUNNER_TEMP/gitleaks" dir --config .gitleaks.toml --redact=100 --no-banner --no-color --exit-code 1 .'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Public-repository safety (private reports, exports, business and customer data)
+        run: node scripts/check-public-repo-safety.mjs
+
+  artifacts:
+    name: build artifacts and container image layers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Build-time dummies only (same as ci.yml); the build connects to nothing.
+      DATABASE_URL: postgresql://mawica_app:ci_only_password@127.0.0.1:5433/mawica_test?schema=public
+      BETTER_AUTH_SECRET: ci-only-dummy-secret-ci-only-dummy-secret-0000
+      WELCOME_PEPPER: ci-only-dummy-pepper-ci-only-dummy-pepper-00
+      RATE_LIMIT_SALT: ci-only-dummy-salt-ci-only
+      NEXT_PUBLIC_SITE_URL: http://localhost:3000
+      TRUSTED_PROXY_HOPS: "1"
+      EMAIL_DELIVERY_ENABLED: "0"
+      CI: "true"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Mawica Stripe secret scan (source and client bundle)
+        run: node scripts/scan-stripe-secrets.mjs
+      - name: Generated client and server bundles
+        run: node scripts/scan-build-artifacts.mjs --dir .next/static --dir .next/server --dir .next/standalone
+      - name: Container build context and production image layers
+        run: |
+          set -euo pipefail
+          # The build stage holds the whole build context (COPY . .) after .dockerignore; the runner stage is what ships.
+          docker build --target build --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 -t mawica-scan-context .
+          docker build --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 -t mawica-scan-web .
+          docker save mawica-scan-context -o "$RUNNER_TEMP/context.tar"
+          docker save mawica-scan-web -o "$RUNNER_TEMP/web.tar"
+          node scripts/scan-build-artifacts.mjs --image "$RUNNER_TEMP/context.tar" --image "$RUNNER_TEMP/web.tar"
+          rm -f "$RUNNER_TEMP/context.tar" "$RUNNER_TEMP/web.tar"
