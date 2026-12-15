@@ -40,9 +40,13 @@ elif has("acr", "repository", "show"):
     out = "sha256:" + "a" * 64 if "--query" in a else ""
 elif has("deployment", "group", "validate") or has("deployment", "group", "what-if"):
     st.setdefault("previews", []).append({"kind": a[2], "admin": "deployAdminJob=true" in a, "web": next((x.split("=", 1)[1] for x in a if x.startswith("deployWebApp=")), None),
-                                          "jobsImage": next((x.split("=", 1)[1] for x in a if x.startswith("jobsImage=")), None)})
+                                          "jobsImage": next((x.split("=", 1)[1] for x in a if x.startswith("jobsImage=")), None),
+                                          "billing": any(x.endswith("/billing.json") for x in a), "stripeLiveAccount": param("stripeLiveAccount", None)})
     if a[2] == "what-if":
         out = json.dumps({"changes": [{"changeType": "Create", "resourceId": "/subscriptions/x/resourceGroups/rg/providers/Microsoft.App/jobs/caj-mawica-prd-ops", "delta": []}]})
+elif has("deployment", "group", "create") and any(x.endswith("/billing.json") for x in a):  # P2D billing operations (prod.sh billing-deploy)
+    st.setdefault("billing_deployments", []).append({"stripeLiveAccount": param("stripeLiveAccount", None), "schedules": param("enableSchedules"),
+                                                     "jobsImage": param("jobsImage", None)})
 elif has("deployment", "group", "create") and "deployAdminJob=true" in a:  # B12 operator path (prod.sh ops-deploy)
     st.setdefault("ops_deployments", []).append({"web": next((x.split("=", 1)[1] for x in a if x.startswith("deployWebApp=")), None), "passwords": any("appDbPassword" in x for x in a),
                                                  "jobsImage": next((x.split("=", 1)[1] for x in a if x.startswith("jobsImage=")), None)})
@@ -172,6 +176,8 @@ elif has("containerapp", "show"):
         out = json.dumps({"d": live.get("domain"), "c": live.get("cert"), "s": live.get("site"), "f": live.get("from"), "n": live.get("notify") or None, "r": rules,
                           "t": live.get("tsk"), "m": live.get("reg"), "rel": live.get("rel"), "l": live.get("lock"), "te": live.get("te"), "x": live.get("x"),
                           "sa": live.get("sa"), "sp": live.get("sp"), "spc": live.get("spc") or None, "np": live.get("np")})
+    elif arg("--query") == "properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_ACCOUNT'].value | [0]":  # prod.sh billing-*: live account
+        out = st["app"].get("sa") or ""
     elif "ingress.traffic[?weight" in arg("--query"):  # prod.sh: the revision serving 100% (pinned traffic)
         out = st["app"].get("serving") or f"ca-mawica-prd--{st['app'].get('revision', 1):07d}"
     elif arg("--query").startswith("properties.template.containers[0].env[?name=='MAWICA_RELEASE']"):  # prod.sh deploy_web: release check

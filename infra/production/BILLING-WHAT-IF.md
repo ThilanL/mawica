@@ -39,8 +39,13 @@ for Release A. Add a FINANCE-only person later by the same procedure.
 ## Step 2. What-if (read-only)
 
 ```bash
-OPERATOR_REGISTRY='[{"oid":"<oid>","handle":"owner","roles":["OWNER","FINANCE"]}]' PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-what-if <tag>
+STRIPE_LIVE_ACCOUNT=acct_… OPERATOR_REGISTRY='[{"oid":"<oid>","handle":"owner","roles":["OWNER","FINANCE"]}]' PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-what-if <tag>
 ```
+
+**Live account (PG2A).** `billing.json` requires `stripeLiveAccount`; every billing job and the billing operator job get it as
+`MAWICA_STRIPE_LIVE_ACCOUNT` and refuse to run without it (`ACCOUNT_CONFIG`). `prod.sh` takes `STRIPE_LIVE_ACCOUNT`, or carries the web
+app's live billing account forward when it is not given, and stops when both exist and differ. It has no default and accepts no `none`.
+The value is the live account id (configuration, not a secret); it enables nothing by itself.
 
 **Expected output:** ARM validation passed, then **only `Create` changes**:
 - 1 user-assigned identity;
@@ -55,7 +60,7 @@ Vault itself or the network.
 ## Step 3. Apply, schedules off (owner approval)
 
 ```bash
-APPROVED=yes OPERATOR_REGISTRY='[...]' PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-deploy <tag>
+APPROVED=yes STRIPE_LIVE_ACCOUNT=acct_… OPERATOR_REGISTRY='[...]' PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-deploy <tag>
 ```
 
 The three billing jobs are created with a **Manual** trigger. The reconcile-missed alert is not created yet.
@@ -75,7 +80,7 @@ The three billing jobs are created with a **Manual** trigger. The reconcile-miss
 ## Step 5. Schedules on (owner approval)
 
 ```bash
-APPROVED=yes SCHEDULES=yes OPERATOR_REGISTRY='[...]' PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-deploy <tag>
+APPROVED=yes SCHEDULES=yes STRIPE_LIVE_ACCOUNT=acct_… OPERATOR_REGISTRY='[...]' PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-deploy <tag>
 ```
 
 After one hour:

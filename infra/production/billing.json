@@ -28,6 +28,14 @@
         "description": "Key Vault secret names that exist (prod.sh passes the live inventory). A grant is created only for a secret that exists; stripe-secret-key exists only after P3."
       }
     },
+    "stripeLiveAccount": {
+      "type": "string",
+      "minLength": 21,
+      "maxLength": 37,
+      "metadata": {
+        "description": "REQUIRED, no default (PG2A/B3): the expected live Stripe account id acct_... (configuration, not a secret), the same value as the web app's stripeLiveAccount. Every job and the operator job get it as MAWICA_STRIPE_LIVE_ACCOUNT; the code checks its form (acct_ + 16-32 letters/digits) and that Stripe's authenticated GET /v1/account with the key returns exactly this id, and refuses otherwise (fail closed). It enables nothing by itself: live payments stay off in code and the purchase switch lives on the web app only. prod.sh billing-what-if/billing-deploy pass STRIPE_LIVE_ACCOUNT or carry the web app's value forward, and stop when the two differ."
+      }
+    },
     "enableSchedules": {
       "type": "bool",
       "defaultValue": false,
@@ -171,6 +179,10 @@
       {
         "name": "STRIPE_SECRET_KEY",
         "secretRef": "stripe-secret-key"
+      },
+      {
+        "name": "MAWICA_STRIPE_LIVE_ACCOUNT",
+        "value": "[parameters('stripeLiveAccount')]"
       },
       {
         "name": "EMAIL_PROVIDER",

@@ -1,0 +1,855 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "description": "Mawica PRODUCTION billing operations (P2D: WP-J jobs, WP-R billing operator job, WP-M alerts). PREPARED ONLY, NOT DEPLOYED: owner what-if review then approved apply (infra/production/BILLING-WHAT-IF.md), after P2B (production billing mode) is merged and P3 has put the restricted live key in Key Vault as stripe-secret-key. Creates: identity id-mawica-prd-billing with per-secret Key Vault reads and AcrPull; three scheduled jobs (reconcile every 15 min, deletion resume every 15 min offset by 7, finance report daily) created MANUAL unless enableSchedules=true; the manual operator job caj-mawica-prd-billing-ops for the audited billing CLI (refunds, disputes, finance report, payment recovery), the only operator surface that holds the Stripe key; 11 billing and database alerts to the existing action group ag-mawica-prd. Connection budget (role mawica_app, limit 25): every job here runs MAWICA_PROCESS_KIND=job|ops with DATABASE_POOL_MAX=2 (code clamps to the same ceiling), one billing job at a time (shared db-slot lease), parallelism 1. Adds resources only: no existing resource is modified."
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "australiaeast"
+    },
+    "jobsImage": {
+      "type": "string",
+      "metadata": {
+        "description": "<acr>.azurecr.io/mawica/jobs@sha256:<digest> (by digest), the release that contains P2B and P2D."
+      }
+    },
+    "siteUrl": {
+      "type": "string",
+      "defaultValue": "https://www.mawica.com",
+      "allowedValues": [
+        "https://www.mawica.com"
+      ]
+    },
+    "existingSecrets": {
+      "type": "array",
+      "metadata": {
+        "description": "Key Vault secret names that exist (prod.sh passes the live inventory). A grant is created only for a secret that exists; stripe-secret-key exists only after P3."
+      }
+    },
+    "enableSchedules": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "false (default): the three billing jobs are created with a Manual trigger (start by hand for the first checks). true: on their schedules. Turn on only with the owner's approval after the first manual runs succeed."
+      }
+    },
+    "deployAlerts": {
+      "type": "bool",
+      "defaultValue": true
+    },
+    "reconcileCron": {
+      "type": "string",
+      "defaultValue": "0,15,30,45 * * * *"
+    },
+    "deletionCron": {
+      "type": "string",
+      "defaultValue": "5,20,35,50 * * * *",
+      "metadata": {
+        "description": "Offset from reconcile so the two rarely contend for the shared db-slot lease (a contended run is SKIPPED, never doubled)."
+      }
+    },
+    "financeCron": {
+      "type": "string",
+      "defaultValue": "10 16 * * *",
+      "metadata": {
+        "description": "Daily, between the deletion-resume run at :05 and reconcile at :15; finance-report also waits up to 6 min for the db-slot instead of skipping (same schedules as infra/staging/jobs.json)."
+      }
+    },
+    "operatorRegistry": {
+      "type": "string",
+      "defaultValue": "[]",
+      "metadata": {
+        "description": "MAWICA_OPERATORS: JSON array of {oid, handle, roles[OWNER|FINANCE]} — the Entra object ids allowed to run billing operations. Not a secret (ids only, no email). Empty array = nobody (fail closed). Owner-approved values only."
+      }
+    },
+    "entraTenantId": {
+      "type": "string",
+      "defaultValue": "[subscription().tenantId]"
+    },
+    "operatorTokenAudience": {
+      "type": "string",
+      "defaultValue": "https://ossrdbms-aad.database.windows.net",
+      "metadata": {
+        "description": "Audience the operator token must carry. Switch to the dedicated Mawica operator API (api://<app id>, later step L1) BEFORE Entra authentication is enabled on the PostgreSQL server (later step L2), so an operator token can never double as a database sign-in."
+      }
+    }
+  },
+  "variables": {
+    "suffix": "[take(uniqueString(resourceGroup().id), 5)]",
+    "tags": {
+      "app": "mawica",
+      "env": "production",
+      "managedBy": "infra/production/billing.json"
+    },
+    "kvName": "[concat('kv-mawica-prd-', variables('suffix'))]",
+    "kvUri": "[concat('https://', variables('kvName'), '.vault.azure.net/secrets/')]",
+    "acrName": "[concat('acrmawicaprd', variables('suffix'))]",
+    "acrServer": "[concat('acrmawicaprd', variables('suffix'), '.azurecr.io')]",
+    "pgId": "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', concat('psql-mawica-prd-', variables('suffix')))]",
+    "lawId": "[resourceId('Microsoft.OperationalInsights/workspaces', 'log-mawica-prd')]",
+    "agId": "[resourceId('Microsoft.Insights/actionGroups', 'ag-mawica-prd')]",
+    "envId": "[resourceId('Microsoft.App/managedEnvironments', 'cae-mawica-prd')]",
+    "idName": "id-mawica-prd-billing",
+    "billingId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'id-mawica-prd-billing')]",
+    "acrPull": "7f951dda-4ed3-4680-a7ca-43fe172d538d",
+    "kvSecretsUser": "4633458b-17de-408a-b874-0445c86b69e6",
+    "secretNames": [
+      "database-app-url",
+      "rate-limit-salt",
+      "welcome-pepper",
+      "stripe-secret-key"
+    ],
+    "tsx": [
+      "node_modules/.bin/tsx",
+      "--conditions=react-server"
+    ],
+    "jobs": [
+      {
+        "name": "caj-mawica-prd-billing-reconcile",
+        "cron": "[parameters('reconcileCron')]",
+        "timeout": 600,
+        "args": [
+          "scripts/billing-job.mts",
+          "reconcile"
+        ]
+      },
+      {
+        "name": "caj-mawica-prd-deletion-resume",
+        "cron": "[parameters('deletionCron')]",
+        "timeout": 600,
+        "args": [
+          "scripts/billing-job.mts",
+          "deletion-resume"
+        ]
+      },
+      {
+        "name": "caj-mawica-prd-billing-finance",
+        "cron": "[parameters('financeCron')]",
+        "timeout": 900,
+        "args": [
+          "scripts/billing-job.mts",
+          "finance-report"
+        ]
+      }
+    ],
+    "secrets": "[createArray(createObject('name', 'database-app-url', 'keyVaultUrl', concat(variables('kvUri'), 'database-app-url'), 'identity', variables('billingId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('billingId')), createObject('name', 'welcome-pepper', 'keyVaultUrl', concat(variables('kvUri'), 'welcome-pepper'), 'identity', variables('billingId')), createObject('name', 'stripe-secret-key', 'keyVaultUrl', concat(variables('kvUri'), 'stripe-secret-key'), 'identity', variables('billingId')))]",
+    "baseEnv": [
+      {
+        "name": "NODE_ENV",
+        "value": "production"
+      },
+      {
+        "name": "MAWICA_DEPLOY_ENV",
+        "value": "production"
+      },
+      {
+        "name": "NEXT_PUBLIC_SITE_URL",
+        "value": "[parameters('siteUrl')]"
+      },
+      {
+        "name": "BETTER_AUTH_URL",
+        "value": "[parameters('siteUrl')]"
+      },
+      {
+        "name": "DATABASE_URL",
+        "secretRef": "database-app-url"
+      },
+      {
+        "name": "DATABASE_POOL_MAX",
+        "value": "2"
+      },
+      {
+        "name": "RATE_LIMIT_SALT",
+        "secretRef": "rate-limit-salt"
+      },
+      {
+        "name": "WELCOME_PEPPER",
+        "secretRef": "welcome-pepper"
+      },
+      {
+        "name": "STRIPE_SECRET_KEY",
+        "secretRef": "stripe-secret-key"
+      },
+      {
+        "name": "EMAIL_PROVIDER",
+        "value": "none"
+      },
+      {
+        "name": "MAWICA_DISABLE_EXTERNAL_EMAIL",
+        "value": "1"
+      },
+      {
+        "name": "EMAIL_DELIVERY_ENABLED",
+        "value": "0"
+      }
+    ],
+    "jobEnv": "[concat(variables('baseEnv'), createArray(createObject('name', 'MAWICA_PROCESS_KIND', 'value', 'job')))]",
+    "opsEnv": "[concat(variables('baseEnv'), createArray(createObject('name', 'MAWICA_PROCESS_KIND', 'value', 'ops'), createObject('name', 'MAWICA_OPERATORS', 'value', parameters('operatorRegistry')), createObject('name', 'MAWICA_ENTRA_TENANT_ID', 'value', parameters('entraTenantId')), createObject('name', 'MAWICA_OPERATOR_TOKEN_AUDIENCE', 'value', parameters('operatorTokenAudience')), createObject('name', 'MAWICA_OPERATOR_AUTH', 'value', 'entra-token')))]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+      "apiVersion": "2023-01-31",
+      "name": "[variables('idName')]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]"
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.ContainerRegistry/registries', variables('acrName')), variables('idName'), variables('acrPull'))]",
+      "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
+      "dependsOn": [
+        "[variables('billingId')]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('acrPull'))]",
+        "principalId": "[reference(variables('billingId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "Billing jobs: pull the jobs image."
+      }
+    },
+    {
+      "copy": {
+        "name": "billingSecretGrants",
+        "count": "[length(variables('secretNames'))]"
+      },
+      "condition": "[contains(parameters('existingSecrets'), variables('secretNames')[copyIndex()])]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), variables('secretNames')[copyIndex()]), variables('idName'), variables('kvSecretsUser'))]",
+      "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/', variables('secretNames')[copyIndex()])]",
+      "dependsOn": [
+        "[variables('billingId')]"
+      ],
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('kvSecretsUser'))]",
+        "principalId": "[reference(variables('billingId'), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "[concat('Billing jobs: read this one secret only (', variables('secretNames')[copyIndex()], ').')]"
+      }
+    },
+    {
+      "copy": {
+        "name": "billingJobs",
+        "count": "[length(variables('jobs'))]"
+      },
+      "type": "Microsoft.App/jobs",
+      "apiVersion": "2024-03-01",
+      "name": "[variables('jobs')[copyIndex()].name]",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[variables('billingId')]": {}
+        }
+      },
+      "dependsOn": [
+        "billingSecretGrants",
+        "[resourceId('Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.ContainerRegistry/registries', variables('acrName')), variables('idName'), variables('acrPull')))]"
+      ],
+      "properties": {
+        "environmentId": "[variables('envId')]",
+        "workloadProfileName": "Consumption",
+        "configuration": "[union(createObject('registries', createArray(createObject('server', variables('acrServer'), 'identity', variables('billingId'))), 'secrets', variables('secrets'), 'replicaTimeout', variables('jobs')[copyIndex()].timeout, 'replicaRetryLimit', 1), if(parameters('enableSchedules'), createObject('triggerType', 'Schedule', 'scheduleTriggerConfig', createObject('cronExpression', variables('jobs')[copyIndex()].cron, 'parallelism', 1, 'replicaCompletionCount', 1)), createObject('triggerType', 'Manual', 'manualTriggerConfig', createObject('parallelism', 1, 'replicaCompletionCount', 1))))]",
+        "template": {
+          "containers": [
+            {
+              "name": "job",
+              "image": "[parameters('jobsImage')]",
+              "command": "[variables('tsx')]",
+              "args": "[variables('jobs')[copyIndex()].args]",
+              "resources": {
+                "cpu": 0.25,
+                "memory": "0.5Gi"
+              },
+              "env": "[variables('jobEnv')]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.App/jobs",
+      "apiVersion": "2024-03-01",
+      "name": "caj-mawica-prd-billing-ops",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "identity": {
+        "type": "UserAssigned",
+        "userAssignedIdentities": {
+          "[variables('billingId')]": {}
+        }
+      },
+      "dependsOn": [
+        "billingSecretGrants",
+        "[resourceId('Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.ContainerRegistry/registries', variables('acrName')), variables('idName'), variables('acrPull')))]"
+      ],
+      "properties": {
+        "environmentId": "[variables('envId')]",
+        "workloadProfileName": "Consumption",
+        "configuration": {
+          "registries": [
+            {
+              "server": "[variables('acrServer')]",
+              "identity": "[variables('billingId')]"
+            }
+          ],
+          "secrets": "[variables('secrets')]",
+          "triggerType": "Manual",
+          "replicaTimeout": 1800,
+          "replicaRetryLimit": 0,
+          "manualTriggerConfig": {
+            "parallelism": 1,
+            "replicaCompletionCount": 1
+          }
+        },
+        "template": {
+          "containers": [
+            {
+              "name": "ops",
+              "image": "[parameters('jobsImage')]",
+              "command": [
+                "node_modules/.bin/tsx",
+                "--conditions=react-server",
+                "scripts/ops.mts"
+              ],
+              "args": [
+                "help"
+              ],
+              "resources": {
+                "cpu": 0.5,
+                "memory": "1Gi"
+              },
+              "env": "[variables('opsEnv')]"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-webhook-failures",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "displayName": "Mawica: Stripe webhook processing failed",
+        "description": "A verified Stripe event failed processing (StripeEvent FAILED; log scope stripe_webhook 'event processing failed'). Stripe retries; check the event and the runbook.",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[variables('lawId')]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "ContainerAppConsoleLogs_CL | where ContainerAppName_s == 'ca-mawica-prd' | where Log_s has '\"scope\":\"stripe_webhook\"' and Log_s has 'event processing failed'",
+              "timeAggregation": "Count",
+              "operator": "GreaterThanOrEqual",
+              "threshold": 1,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              }
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": {
+          "actionGroups": [
+            "[variables('agId')]"
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-webhook-signature-spike",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "displayName": "Mawica: Stripe webhook signature failures",
+        "description": "10 or more webhook requests refused for a missing or invalid signature in 15 minutes: a wrong signing secret after rotation, or someone probing the endpoint.",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[variables('lawId')]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "ContainerAppConsoleLogs_CL | where ContainerAppName_s == 'ca-mawica-prd' | where Log_s has '\"scope\":\"stripe_webhook\"' and (Log_s has 'invalid_signature' or Log_s has 'missing_signature')",
+              "timeAggregation": "Count",
+              "operator": "GreaterThanOrEqual",
+              "threshold": 10,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              }
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": {
+          "actionGroups": [
+            "[variables('agId')]"
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-billing-job-failed",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "displayName": "Mawica: a billing job failed or was refused",
+        "description": "A billing job printed status FAILED or REFUSED (event billing_job). Includes reconciliation step errors, integrity problems and BILLING_JOB_STALE. Check BillingJobRun and the runbook.",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[variables('lawId')]"
+        ],
+        "evaluationFrequency": "PT15M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "ContainerAppConsoleLogs_CL | where ContainerJobName_s startswith 'caj-mawica-prd-billing-' or ContainerJobName_s == 'caj-mawica-prd-deletion-resume' | where Log_s has '\"event\":\"billing_job\"' and (Log_s has '\"status\":\"FAILED\"' or Log_s has '\"status\":\"REFUSED\"') | summarize failures = count()",
+              "timeAggregation": "Total",
+              "operator": "GreaterThan",
+              "threshold": 0,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              },
+              "metricMeasureColumn": "failures"
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": {
+          "actionGroups": [
+            "[variables('agId')]"
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-billing-reconcile-missed",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "condition": "[and(parameters('deployAlerts'), parameters('enableSchedules'))]",
+      "properties": {
+        "displayName": "Mawica: billing reconciliation has not run for 45 minutes",
+        "description": "No billing_job line from the reconcile job in 45 minutes (stale billing jobs; also catches a job switched to Manual).",
+        "severity": 1,
+        "enabled": true,
+        "scopes": [
+          "[variables('lawId')]"
+        ],
+        "evaluationFrequency": "PT15M",
+        "windowSize": "PT45M",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "ContainerAppConsoleLogs_CL | where ContainerJobName_s == 'caj-mawica-prd-billing-reconcile' and Log_s has '\"event\":\"billing_job\"' | summarize runs = count()",
+              "timeAggregation": "Total",
+              "operator": "LessThan",
+              "threshold": 1,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              },
+              "metricMeasureColumn": "runs"
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": {
+          "actionGroups": [
+            "[variables('agId')]"
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-billing-discrepancies",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "displayName": "Mawica: reconciliation found discrepancies",
+        "description": "The reconcile job reported integrity problems or unsettled paid sessions (errorCode INTEGRITY_PROBLEMS, or paymentRecovery PAID_SESSION_NO_ORDER / DUPLICATE_PAID_SESSION). Read the summary; settle with the billing CLI.",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[variables('lawId')]"
+        ],
+        "evaluationFrequency": "PT15M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "ContainerAppConsoleLogs_CL | where ContainerJobName_s == 'caj-mawica-prd-billing-reconcile' and Log_s has '\"event\":\"billing_job\"' and (Log_s has 'INTEGRITY_PROBLEMS' or Log_s has 'DUPLICATE_PAID_SESSION' or Log_s has 'PAID_SESSION_NO_ORDER') | summarize n = count()",
+              "timeAggregation": "Total",
+              "operator": "GreaterThan",
+              "threshold": 0,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              },
+              "metricMeasureColumn": "n"
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": {
+          "actionGroups": [
+            "[variables('agId')]"
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-dispute-open",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "displayName": "Mawica: a payment dispute was recorded",
+        "description": "A Stripe dispute was mirrored (webhook outcome DISPUTE_OPEN). Respond in the Stripe Dashboard before the evidence due date; list with: billing disputes list --open.",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[variables('lawId')]"
+        ],
+        "evaluationFrequency": "PT1H",
+        "windowSize": "P1D",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "ContainerAppConsoleLogs_CL | where ContainerAppName_s == 'ca-mawica-prd' | where Log_s has '\"scope\":\"stripe_webhook\"' and Log_s has 'DISPUTE_OPEN'",
+              "timeAggregation": "Count",
+              "operator": "GreaterThan",
+              "threshold": 0,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              }
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": {
+          "actionGroups": [
+            "[variables('agId')]"
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-refund-stalled",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "displayName": "Mawica: a refund is waiting on Stripe for over an hour",
+        "description": "Four consecutive reconcile runs (one hour) found refunds still AWAITING_PROVIDER at Stripe after their 5-minute grace (the refunds step checked > 0). Check: billing refund list --status AWAITING_PROVIDER.",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[variables('lawId')]"
+        ],
+        "evaluationFrequency": "PT30M",
+        "windowSize": "PT1H",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "ContainerAppConsoleLogs_CL | where ContainerJobName_s == 'caj-mawica-prd-billing-reconcile' and Log_s has '\"event\":\"billing_job\"' and Log_s has '\"refunds\":{\"checked\":' and not(Log_s has '\"refunds\":{\"checked\":0') | summarize n = count()",
+              "timeAggregation": "Total",
+              "operator": "GreaterThanOrEqual",
+              "threshold": 4,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              },
+              "metricMeasureColumn": "n"
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": {
+          "actionGroups": [
+            "[variables('agId')]"
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/scheduledQueryRules",
+      "apiVersion": "2023-03-15-preview",
+      "name": "alert-mawica-prd-checkout-failures",
+      "location": "[parameters('location')]",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "displayName": "Mawica: checkout failure spike",
+        "description": "5 or more billing route failures (server errors on /api/billing, or Stripe UNAVAILABLE / PROVIDER_* refusals) in 15 minutes.",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[variables('lawId')]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "allOf": [
+            {
+              "query": "ContainerAppConsoleLogs_CL | where ContainerAppName_s == 'ca-mawica-prd' | where (Log_s has '\"scope\":\"server_error\"' and Log_s has '/api/billing') or Log_s has 'PROVIDER_RESPONSE_INVALID' or Log_s has 'CATALOGUE_UNAVAILABLE'",
+              "timeAggregation": "Count",
+              "operator": "GreaterThanOrEqual",
+              "threshold": 5,
+              "failingPeriods": {
+                "numberOfEvaluationPeriods": 1,
+                "minFailingPeriodsToAlert": 1
+              }
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": {
+          "actionGroups": [
+            "[variables('agId')]"
+          ]
+        }
+      }
+    },
+    {
+      "type": "Microsoft.Insights/metricAlerts",
+      "apiVersion": "2018-03-01",
+      "name": "alert-mawica-prd-db-connections",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "description": "PostgreSQL active connections above 20 for 10 minutes (80 % of the mawica_app role limit of 25; P2D budget worst case 22).",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[variables('pgId')]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT10M",
+        "criteria": {
+          "odata.type": "Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria",
+          "allOf": [
+            {
+              "name": "c1",
+              "metricName": "active_connections",
+              "metricNamespace": "Microsoft.DBforPostgreSQL/flexibleServers",
+              "operator": "GreaterThan",
+              "threshold": 20,
+              "timeAggregation": "Average",
+              "criterionType": "StaticThresholdCriterion"
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": [
+          {
+            "actionGroupId": "[variables('agId')]"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Insights/metricAlerts",
+      "apiVersion": "2018-03-01",
+      "name": "alert-mawica-prd-db-cpu-credits",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "description": "PostgreSQL (Burstable B1ms) CPU credits below 30: throttling is near. Upgrade thresholds: P2D design §4.",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[variables('pgId')]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "odata.type": "Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria",
+          "allOf": [
+            {
+              "name": "c1",
+              "metricName": "cpu_credits_remaining",
+              "metricNamespace": "Microsoft.DBforPostgreSQL/flexibleServers",
+              "operator": "LessThan",
+              "threshold": 30,
+              "timeAggregation": "Minimum",
+              "criterionType": "StaticThresholdCriterion"
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": [
+          {
+            "actionGroupId": "[variables('agId')]"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Insights/metricAlerts",
+      "apiVersion": "2018-03-01",
+      "name": "alert-mawica-prd-db-memory",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "description": "PostgreSQL memory above 85 % for 15 minutes.",
+        "severity": 2,
+        "enabled": true,
+        "scopes": [
+          "[variables('pgId')]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "odata.type": "Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria",
+          "allOf": [
+            {
+              "name": "c1",
+              "metricName": "memory_percent",
+              "metricNamespace": "Microsoft.DBforPostgreSQL/flexibleServers",
+              "operator": "GreaterThan",
+              "threshold": 85,
+              "timeAggregation": "Average",
+              "criterionType": "StaticThresholdCriterion"
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": [
+          {
+            "actionGroupId": "[variables('agId')]"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Insights/metricAlerts",
+      "apiVersion": "2018-03-01",
+      "name": "alert-mawica-prd-db-storage",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "description": "PostgreSQL storage above 70 % (storage auto-grow is on; review growth and retention).",
+        "severity": 3,
+        "enabled": true,
+        "scopes": [
+          "[variables('pgId')]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT30M",
+        "criteria": {
+          "odata.type": "Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria",
+          "allOf": [
+            {
+              "name": "c1",
+              "metricName": "storage_percent",
+              "metricNamespace": "Microsoft.DBforPostgreSQL/flexibleServers",
+              "operator": "GreaterThan",
+              "threshold": 70,
+              "timeAggregation": "Maximum",
+              "criterionType": "StaticThresholdCriterion"
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": [
+          {
+            "actionGroupId": "[variables('agId')]"
+          }
+        ]
+      }
+    },
+    {
+      "type": "Microsoft.Insights/metricAlerts",
+      "apiVersion": "2018-03-01",
+      "name": "alert-mawica-prd-db-storage-critical",
+      "location": "global",
+      "tags": "[variables('tags')]",
+      "condition": "[parameters('deployAlerts')]",
+      "properties": {
+        "description": "PostgreSQL storage above 85 %.",
+        "severity": 1,
+        "enabled": true,
+        "scopes": [
+          "[variables('pgId')]"
+        ],
+        "evaluationFrequency": "PT5M",
+        "windowSize": "PT15M",
+        "criteria": {
+          "odata.type": "Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria",
+          "allOf": [
+            {
+              "name": "c1",
+              "metricName": "storage_percent",
+              "metricNamespace": "Microsoft.DBforPostgreSQL/flexibleServers",
+              "operator": "GreaterThan",
+              "threshold": 85,
+              "timeAggregation": "Maximum",
+              "criterionType": "StaticThresholdCriterion"
+            }
+          ]
+        },
+        "autoMitigate": true,
+        "actions": [
+          {
+            "actionGroupId": "[variables('agId')]"
+          }
+        ]
+      }
+    }
+  ],
+  "outputs": {
+    "jobs": {
+      "type": "array",
+      "value": [
+        "caj-mawica-prd-billing-reconcile",
+        "caj-mawica-prd-deletion-resume",
+        "caj-mawica-prd-billing-finance",
+        "caj-mawica-prd-billing-ops"
+      ]
+    },
+    "identity": {
+      "type": "string",
+      "value": "[variables('idName')]"
+    }
+  }
+}
