@@ -31,7 +31,7 @@ async function candidates(category: RetentionCategory, cutoff: Date): Promise<{ 
     case "APPLICATION_LOG": {
       const rows = await db.$queryRawUnsafe<{ id: string; held: boolean }[]>(`
         SELECT l.id::text, (l."actorId" IS NOT NULL AND EXISTS (SELECT 1 FROM "CreditAccount" a WHERE a."userId" = l."actorId" AND a.id IN (${HELD_ACCOUNTS}))) AS held
-          FROM "AuditLog" l WHERE l."createdAt" < $1 AND l.action NOT LIKE 'account.%' ORDER BY l.id`, cutoff);
+          FROM "AuditLog" l WHERE l."createdAt" < $1 AND l.action NOT LIKE 'account.%' AND l.action NOT LIKE 'billing.%' ORDER BY l.id`, cutoff); // PG2C: billing.* = FINANCIAL_AUDIT, never purged
       return { ids: rows.filter((r) => !r.held).map((r) => r.id), excluded: rows.filter((r) => r.held).length };
     }
     case "NOTIFICATION": {
@@ -142,7 +142,7 @@ export async function executeRetentionCleanup(input: { plan: CleanupPlan; confir
   const deleted = await db.$transaction(async (tx) => {
     switch (plan.category) {
       case "APPLICATION_LOG": // exclusions re-checked at execution (a hold placed after planning still wins)
-        return tx.$executeRawUnsafe(`DELETE FROM "AuditLog" l WHERE l.id::text = ANY($1::text[]) AND l."createdAt" < $2 AND l.action NOT LIKE 'account.%'
+        return tx.$executeRawUnsafe(`DELETE FROM "AuditLog" l WHERE l.id::text = ANY($1::text[]) AND l."createdAt" < $2 AND l.action NOT LIKE 'account.%' AND l.action NOT LIKE 'billing.%'
           AND NOT (l."actorId" IS NOT NULL AND EXISTS (SELECT 1 FROM "CreditAccount" a WHERE a."userId" = l."actorId" AND a.id IN (${HELD_ACCOUNTS})))`, ids, plan.cutoff);
       case "NOTIFICATION":
         await tx.$executeRaw`SELECT set_config('mawica.retention_cleanup', 'on', true)`;

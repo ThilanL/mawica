@@ -2,6 +2,7 @@ import "server-only";
 import { db } from "@/lib/db";
 import { deployEnvOf } from "@/modules/billing/mode";
 import { productionEnvironmentCheck } from "@/modules/billing/readiness";
+import { recordFinancialAudit, type AuditContext } from "@/modules/billing/financial-audit";
 
 /**
  * P2B: switching THIS database to live billing (`billing mode set-live`). Owner-approved and owner-operated in P4, once, in production.
@@ -45,7 +46,7 @@ export async function planSetLive(env: Env = process.env): Promise<SetLivePlan> 
 }
 
 /** Executes set-live (after the same checks, re-made inside one transaction that locks the mode row). */
-export async function setBillingModeLive(opts: { operator: string; reason: string; env?: Env }): Promise<SetLivePlan> {
+export async function setBillingModeLive(opts: { operator: string; reason: string; env?: Env; context?: AuditContext }): Promise<SetLivePlan> {
   const plan = await planSetLive(opts.env);
   if (!plan.ok || plan.alreadyLive) return plan;
   return db.$transaction(async (tx) => {
@@ -57,6 +58,9 @@ export async function setBillingModeLive(opts: { operator: string; reason: strin
     await tx.$executeRaw`UPDATE "BillingEnvironment" SET livemode = true, "changedBy" = ${opts.operator.slice(0, 120)}, reason = ${opts.reason.slice(0, 500)}, "updatedAt" = now() WHERE id = 1`;
     await tx.$executeRaw`UPDATE "BillingEnvironment" SET "lockedAt" = now() WHERE id = 1`;
     await tx.auditLog.create({ data: { action: "billing.mode_set_live", meta: { operator: opts.operator.slice(0, 120), reason: opts.reason.slice(0, 200) } } });
+    // PG2C (D-D): the durable, append-only record of the switch to live billing, in the same transaction as the switch.
+    await recordFinancialAudit(tx, { action: "billing.mode.set_live", subjectType: "BILLING_ENVIRONMENT", subjectId: "1", occurredAt: new Date(),
+      actor: { type: "STAFF", id: opts.operator }, reason: opts.reason, context: opts.context, idempotencyKey: "billing.mode.set_live:1" });
     return { ok: true as const, alreadyLive: false as const, counts: plan.counts };
   });
 }

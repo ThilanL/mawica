@@ -88,6 +88,9 @@ import { publishOwnedCard } from "@/modules/wallet/publish";
 import { ensureWallet, walletSummary } from "@/modules/wallet/wallet";
 import { noSubscriptionWrites } from "./stubs/fake-stripe-subscriptions";
 
+// PG2C (D-A): money leaves only on an OWNER's submission; the library now requires the submitting actor.
+const OWNER_SUBMIT = { type: "STAFF" as const, id: "owner-vitest", role: "OWNER" as const };
+
 // ------------------------------------------------------------------ fixed fake configuration (no real key, account or price)
 const LIVE_KEY = `rk_live_${"L".repeat(40)}`;
 const TEST_KEY = `rk_test_${"T".repeat(40)}`;
@@ -771,8 +774,8 @@ describe("8. with purchases closed, existing payments, refunds and reconciliatio
     const req = await requestPassRefund({ accountId: o.accountId, passId: pass.id, requestKey: key(), now, actor: { type: "CUSTOMER", id: o.u.id } });
     expect(req).toMatchObject({ status: "REQUESTED", amountMinor: 299 });
     expect(await approveRefund({ refundId: req.id, actor: { type: "STAFF", id: "op:finance", role: "FINANCE" }, now })).toMatchObject({ status: "APPROVED" });
-    expect(await submitApprovedRefundToStripe(req.id)).toMatchObject({ status: "AWAITING_PROVIDER" });
-    expect(await submitApprovedRefundToStripe(req.id)).toMatchObject({ status: "AWAITING_PROVIDER" }); // repeat: no second refund
+    expect(await submitApprovedRefundToStripe(req.id, OWNER_SUBMIT)).toMatchObject({ status: "AWAITING_PROVIDER" });
+    expect(await submitApprovedRefundToStripe(req.id, OWNER_SUBMIT)).toMatchObject({ status: "AWAITING_PROVIDER" }); // repeat: no second refund
     expect(fake.calls.filter((c) => c.startsWith("createRefund"))).toEqual([`createRefund:mawica-refund-${req.id}`]);
     const re = [...fake.refunds.values()][0];
     const v = deliver("refund.updated", { id: re.id, object: "refund", charge: o.chargeId });

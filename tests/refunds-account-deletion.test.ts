@@ -19,6 +19,9 @@ import { DEFAULT_POLICY } from "@/modules/delivery/config";
 import { claimDue, processClaim } from "@/modules/delivery/queue";
 import { simulatedCancellationAdapter } from "@/modules/billing/provider-adapters";
 
+// PG2C (D-A): money leaves only on an OWNER's submission; the library now requires the submitting actor.
+const OWNER_SUBMIT = { type: "STAFF" as const, id: "owner-vitest", role: "OWNER" as const };
+
 // Stripe Phase 3F. Controlled clocks, simulated (verified) provider facts, a mocked media store. No Stripe call, no real refund, no
 // external notification, no real account.
 const T0 = new Date("2027-09-01T00:00:00.000Z");
@@ -31,8 +34,9 @@ const uid = (p: string) => `${p}${Date.now().toString(36)}${(++n).toString(36)}`
 const key = () => uid("key_").padEnd(16, "x");
 const accounts: string[] = [], users: string[] = [];
 const STAFF: RefundActor = { type: "STAFF", id: "staff-finance-1", role: "FINANCE" };
-const SUPPORT: RefundActor = { type: "STAFF", id: "staff-support-1", role: "SUPPORT" };
-const SYS: RefundActor = { type: "SYSTEM", id: "refund-policy" };
+const SUPPORT = { type: "STAFF", id: "staff-support-1", role: "SUPPORT" } as unknown as RefundActor; // PG2C: not a registry role (type removed); still refused at runtime
+// PG2C (D-A): no automatic (SYSTEM) approvals; voluntary refunds are approved by finance or owner staff.
+const FIN_APPROVER: RefundActor = { type: "STAFF", id: "staff-finance-approver", role: "FINANCE" };
 
 async function person(o: { verified?: boolean } = {}) {
   const id = crypto.randomUUID();
@@ -71,9 +75,9 @@ const settle = (refundId: string, providerRefundRef: string, amountMinor: number
 const passRow = (id: string) => db.premiumPass.findUniqueOrThrow({ where: { id } });
 const bal = async (p: P, now = t(DAY)) => { const b = await run((tx) => balances(tx, p.acc.id, now)); return b; };
 const code = async (pr: Promise<unknown>) => { const e = await pr.then(() => null, (x) => x); return (e as { code?: string })?.code ?? (e ? (e as Error).constructor.name : null); };
-async function fullRefund(refundId: string, now = t(2 * DAY), approver: RefundActor = SYS, extra: Parameters<typeof approveRefund>[0] extends infer A ? Partial<A> : never = {}) {
+async function fullRefund(refundId: string, now = t(2 * DAY), approver: RefundActor = FIN_APPROVER, extra: Parameters<typeof approveRefund>[0] extends infer A ? Partial<A> : never = {}) {
   await approveRefund({ refundId, actor: approver, now, ...extra });
-  return submitRefund({ refundId, now });
+  return submitRefund({ actor: OWNER_SUBMIT, refundId, now });
 }
 const mediaMock = (o: { failOnce?: boolean } = {}) => {
   const deleted: string[] = [];
@@ -132,7 +136,7 @@ describe("P3-1 voluntary refunds of unused passes", () => {
     const p = await person();
     const { passId } = await buyPass(p, T0);
     const r = await requestPassRefund({ accountId: p.acc.id, passId, requestKey: key(), now: t(13 * DAY), actor: customer(p) });
-    expect((await approveRefund({ refundId: r.id, actor: SYS, now: t(30 * DAY) })).status).toBe("APPROVED");
+    expect((await approveRefund({ refundId: r.id, actor: FIN_APPROVER, now: t(30 * DAY) })).status).toBe("APPROVED");
   });
   it("a redeemed pass is not voluntarily refundable; customers cannot approve or open exceptional refunds", async () => {
     const p = await person();
@@ -215,7 +219,7 @@ describe("refund concurrency and recovery", () => {
       const { passId } = await buyPass(p, T0);
       const r = await requestPassRefund({ accountId: p.acc.id, passId, requestKey: key(), now: t(DAY), actor: customer(p) });
       const [a, b] = await Promise.allSettled([
-        approveRefund({ refundId: r.id, actor: SYS, now: t(DAY) }),
+        approveRefund({ refundId: r.id, actor: FIN_APPROVER, now: t(DAY) }),
         run((tx) => reserveCredits(tx, { id: p.acc.id, planKey: "free", periodAnchor: T0 }, { key: key(), request: { i }, premium: true, now: t(DAY) })),
       ]);
       const st = (await passRow(passId)).status;
@@ -254,7 +258,7 @@ describe("refund concurrency and recovery", () => {
     expect((await db.refundRequest.findUniqueOrThrow({ where: { id: r.id } })).status).toBe("FAILED");
     expect((await passRow(passId)).status).toBe("AVAILABLE");
     const r2 = await requestPassRefund({ accountId: p.acc.id, passId, requestKey: key(), now: t(2 * DAY), actor: customer(p) });
-    await approveRefund({ refundId: r2.id, actor: SYS, now: t(2 * DAY) });
+    await approveRefund({ refundId: r2.id, actor: FIN_APPROVER, now: t(2 * DAY) });
     await cancelRefund({ refundId: r2.id, actor: customer(p), accountId: p.acc.id, now: t(2 * DAY) });
     expect((await passRow(passId)).status).toBe("AVAILABLE");
     const r3 = await requestPassRefund({ accountId: p.acc.id, passId, requestKey: key(), now: t(3 * DAY), actor: customer(p) });

@@ -16,6 +16,11 @@ import { FINANCIAL_PURGE_ENABLED } from "@/modules/retention/policy";
 import { CHANNELS } from "@/modules/notifications/channels";
 import { findAnomalies } from "@/modules/delivery/reconcile";
 import { createSchedule } from "@/modules/scheduling/service";
+// PG2C (D-A): no automatic (SYSTEM) approvals; voluntary refunds are approved by finance or owner staff.
+const FIN_APPROVER = { type: "STAFF" as const, id: "staff-finance-approver", role: "FINANCE" as const };
+
+// PG2C (D-A): money leaves only on an OWNER's submission; the library now requires the submitting actor.
+const OWNER_SUBMIT = { type: "STAFF" as const, id: "owner-vitest", role: "OWNER" as const };
 
 // Stripe Phase 3G: reconciliation must DETECT injected inconsistencies (each injection runs inside a transaction that is always rolled
 // back, so the shared test database is never left corrupted), or the database must REFUSE them. Plus the release-gate inventory
@@ -136,15 +141,15 @@ describe("reconciliation detects injected inconsistencies", () => {
     expect(checks(await inject((tx) => tx.$executeRaw`INSERT INTO "PremiumPassEvent" ("passId", kind, "actorType", "actorId") VALUES (${a.passId}::uuid, 'REDEEMED', 'SYSTEM', 'injected')`))).toEqual(["DUPLICATE_REDEMPTION"]);
     const b = await buyPass(p);
     const r = await requestPassRefund({ accountId: p.acc.id, passId: b.passId, requestKey: key(), now: NOW, actor: { type: "CUSTOMER", id: p.u.id } });
-    await approveRefund({ refundId: r.id, actor: { type: "SYSTEM", id: "policy" }, now: NOW });
-    const s = await submitRefund({ refundId: r.id, now: NOW });
+    await approveRefund({ refundId: r.id, actor: FIN_APPROVER, now: NOW });
+    const s = await submitRefund({ actor: OWNER_SUBMIT, refundId: r.id, now: NOW });
     await applyRefundOutcome({ factId: uid("rf_"), refundId: r.id, providerRefundRef: s.providerRefundRef!, outcome: "SUCCEEDED", amountMinor: 299, currency: "aud", occurredAt: NOW }, NOW);
     expect(checks(await inject((tx) => tx.$executeRaw`INSERT INTO "PremiumPassEvent" ("passId", kind, "actorType", "actorId") VALUES (${b.passId}::uuid, 'REFUNDED', 'SYSTEM', 'injected')`))).toEqual(["DUPLICATE_REFUND_EFFECT"]);
     await refused((tx) => tx.$executeRaw`INSERT INTO "RefundRequest" ("accountId",subject,basis,status,"requestKey","passId","orderId","amountMinor","purchasedAt","requestedByType","requestedById","requestedAt") VALUES (${p.acc.id}::uuid,'PREMIUM_PASS','STATUTORY','REQUESTED',${key()},${b.passId}::uuid,${b.orderId}::uuid,1,${T0},'STAFF','x',${NOW})`); // pass already fully refunded
     const pay = await db.billingPayment.create({ data: { accountId: p.acc.id, stripeChargeId: uid("ch_t"), amount: 500, currency: "aud", paidAt: T0, livemode: false } });
     const pr = await openExceptionalRefund({ accountId: p.acc.id, requestKey: key(), now: NOW, actor: { type: "STAFF", id: "f", role: "FINANCE" }, basis: "DUPLICATE_PAYMENT", amountMinor: 500, reason: "dup", target: { kind: "PAYMENT", paymentId: pay.id } });
     await approveRefund({ refundId: pr.id, actor: { type: "STAFF", id: "f", role: "FINANCE" }, now: NOW, reason: "dup", evidenceRef: "e" });
-    const ps = await submitRefund({ refundId: pr.id, now: NOW });
+    const ps = await submitRefund({ actor: OWNER_SUBMIT, refundId: pr.id, now: NOW });
     await applyRefundOutcome({ factId: uid("rf_"), refundId: pr.id, providerRefundRef: ps.providerRefundRef!, outcome: "SUCCEEDED", amountMinor: 500, currency: "aud", occurredAt: NOW }, NOW);
     expect(checks(await inject((tx) => tx.$executeRaw`UPDATE "BillingPayment" SET "amountRefunded" = 0 WHERE id = ${pay.id}::uuid`))).toEqual(["REFUND_PAYMENT_REFUNDED_MISMATCH"]);
   });

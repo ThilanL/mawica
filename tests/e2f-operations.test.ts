@@ -14,6 +14,9 @@ import { requestPlanChange } from "@/modules/billing/subscriptions/manage";
 import { ensureWallet } from "@/modules/wallet/wallet";
 import { fakeStripe, nowS } from "./stubs/fake-stripe-subscriptions";
 
+// PG2C (D-A): money leaves only on an OWNER's submission; the library now requires the submitting actor.
+const OWNER_SUBMIT = { type: "STAFF" as const, id: "owner-vitest", role: "OWNER" as const };
+
 // E2F: the consolidated operational pass. One customer's whole billing life against fake Stripe (subscribe → annual upgrade → missed
 // renewal webhook → staff refund with a missed webhook → dispute opened and closed), recovered and verified by `runBillingReconciliation`
 // alone; a Stripe outage never hides the local checks; the operator script is local-only and prints counts only.
@@ -92,7 +95,7 @@ describe("E2F operational reconciliation", () => {
     const pay = await db.billingPayment.findFirstOrThrow({ where: { subscriptionId: m.sub.id }, orderBy: { createdAt: "asc" } });
     const req = await openExceptionalRefund({ accountId: m.accountId, requestKey: key(), now: new Date(), actor: STAFF, basis: "DEFECTIVE_SERVICE", amountMinor: 300, reason: "service problem", target: { kind: "SUBSCRIPTION_PAYMENT", paymentId: pay.id } });
     await approveRefund({ refundId: req.id, actor: STAFF, now: new Date(), reason: "approved", evidenceRef: "case-e2f", entitlementDecision: "KEEP_COVERAGE" });
-    expect((await submitApprovedRefundToStripe(req.id)).status).toBe("AWAITING_PROVIDER");
+    expect((await submitApprovedRefundToStripe(req.id, OWNER_SUBMIT)).status).toBe("AWAITING_PROVIDER");
     const r2 = await runBillingReconciliation({ accountId: m.accountId, now: LATER() });
     expect((r2.steps.refunds as { outcomes: Record<string, number> }).outcomes.REFUND_APPLIED).toBe(1);
     expect(await db.refundRequest.findUniqueOrThrow({ where: { id: req.id } })).toMatchObject({ status: "REFUNDED" });
