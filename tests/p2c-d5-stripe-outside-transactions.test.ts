@@ -19,6 +19,9 @@ import { ensureWallet } from "@/modules/wallet/wallet";
 import { fakeStripe, nowS } from "./stubs/fake-stripe-subscriptions";
 import { callsInsideTransactions, transactionGuardedGateway, type GatewayCall } from "./stubs/tx-detector";
 
+// PG2C (D-A): money leaves only on an OWNER's submission; the library now requires the submitting actor.
+const OWNER_SUBMIT = { type: "STAFF" as const, id: "owner-vitest", role: "OWNER" as const };
+
 // P2C (D5): Stripe network calls never run while a database transaction (pooled connection, advisory and row locks) is held.
 // Every gateway call made by the flows below is checked against pg_stat_activity (tests/stubs/tx-detector.ts). The Premium Pass
 // flows are covered in tests/e2b-b3.test.ts. Also P2C D4 (missed older paid invoices recorded exactly once). Fake Stripe; obviously
@@ -70,7 +73,7 @@ describe("refund webhooks (Release A: pass and subscription payments share them)
     const r = await openExceptionalRefund({ accountId: m.accountId, requestKey: key(), now: new Date(), actor: STAFF, basis: "DEFECTIVE_SERVICE", amountMinor: 300, reason: "service problem", target: { kind: "SUBSCRIPTION_PAYMENT", paymentId: pay.id } });
     await approveRefund({ refundId: r.id, actor: STAFF, now: new Date(), reason: "approved", evidenceRef: "case-d5", entitlementDecision: "KEEP_COVERAGE" });
     fake.knobs.refundStatus = "pending";
-    const reId = (await submitApprovedRefundToStripe(r.id)).providerRefundRef!;
+    const reId = (await submitApprovedRefundToStripe(r.id, OWNER_SUBMIT)).providerRefundRef!;
     calls.length = 0;
     // Out of order: the later state (succeeded) arrives first; the older "created" notification re-fetches the same current state.
     fake.refunds.get(reId)!.status = "succeeded";
@@ -90,7 +93,7 @@ describe("refund webhooks (Release A: pass and subscription payments share them)
     const r = await openExceptionalRefund({ accountId: m.accountId, requestKey: key(), now: new Date(), actor: STAFF, basis: "DEFECTIVE_SERVICE", amountMinor: 1000, reason: "service problem", target: { kind: "SUBSCRIPTION_PAYMENT", paymentId: pay.id } });
     await approveRefund({ refundId: r.id, actor: STAFF, now: new Date(), reason: "approved", evidenceRef: "case-d5", entitlementDecision: "KEEP_COVERAGE" });
     fake.knobs.refundStatus = "succeeded";
-    const reId = (await submitApprovedRefundToStripe(r.id)).providerRefundRef!;
+    const reId = (await submitApprovedRefundToStripe(r.id, OWNER_SUBMIT)).providerRefundRef!;
     let release!: () => void;
     const held = new Promise<void>((res) => { release = res; });
     let first = true;

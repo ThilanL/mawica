@@ -1,5 +1,7 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
+import type { AuditContext } from "@/modules/billing/financial-audit";
 import { executePaymentRecovery, planPaymentRecovery, type RecoveryItem, type RecoveryPlan } from "@/modules/billing/checkout/recovery";
 import { stripeFinancialReport, stripeRefundAdapter } from "@/modules/billing/finance";
 import { approveRefund, cancelRefund, openExceptionalRefund, rejectRefund, requestPassRefund, submitRefund, RefundRejectedError, type RefundActor, type RefundBasis, type RefundView } from "@/modules/billing/refunds";
@@ -30,6 +32,10 @@ const aud = (minor: number) => `AUD ${(minor / 100).toFixed(2)}`;
 
 function staffActor(op: AuthenticatedOperator): RefundActor {
   return { type: "STAFF", id: actorRef(op), role: op.roles.includes("OWNER") ? "OWNER" : "FINANCE" };
+}
+/** PG2C: the operator identity and one correlation id per command, recorded in every FinancialAuditEvent the command writes. */
+function auditContext(op: AuthenticatedOperator): AuditContext {
+  return { operator: { oid: op.oid, evidence: String(op.evidence), tokenId: op.tokenId ?? null }, correlationId: randomUUID() };
 }
 function requireRole(op: AuthenticatedOperator, ...roles: ("OWNER" | "FINANCE")[]) {
   if (!hasRole(op, ...roles)) throw new BillingOpsError("NOT_AUTHORISED", `this command needs the ${roles.join(" or ")} role`);
@@ -101,10 +107,11 @@ export async function executeRefundRequest(input: RefundRequestInput & { op: Aut
   const p = await previewRefundRequest(input);
   checkConfirm(input.confirm, p.confirm);
   const actor = staffActor(input.op);
+  const context = auditContext(input.op);
   const view = p.subject === "PREMIUM_PASS" && input.basis === "VOLUNTARY_14_DAY"
-    ? await requestPassRefund({ accountId: p.accountId, passId: p.passId!, requestKey: p.requestKey, now: input.now, actor, reason: input.reason })
+    ? await requestPassRefund({ accountId: p.accountId, passId: p.passId!, requestKey: p.requestKey, now: input.now, actor, reason: input.reason, context })
     : await openExceptionalRefund({
-      accountId: p.accountId, requestKey: p.requestKey, now: input.now, actor, basis: input.basis as Exclude<RefundBasis, "VOLUNTARY_14_DAY">, amountMinor: p.amountMinor, reason: input.reason,
+      accountId: p.accountId, requestKey: p.requestKey, now: input.now, actor, basis: input.basis as Exclude<RefundBasis, "VOLUNTARY_14_DAY">, amountMinor: p.amountMinor, reason: input.reason, context,
       target: p.passId ? { kind: "PASS", passId: p.passId } : p.subject === "SUBSCRIPTION_PAYMENT" ? { kind: "SUBSCRIPTION_PAYMENT", paymentId: p.paymentId! } : { kind: "PAYMENT", paymentId: p.paymentId! },
     });
   await audit(db, "billing.refund.requested", input.op, { refundId: view.id, target: p.target, basis: input.basis, amountMinor: view.amountMinor, status: view.status });
@@ -173,16 +180,18 @@ export async function executeDecision(input: {
   const p = await previewDecision(input.decision, input.refundId);
   checkConfirm(input.confirm, p.confirm);
   const actor = staffActor(input.op);
+  const context = auditContext(input.op); // PG2C: the durable record is written by the library, in the decision's own transaction
   let v: RefundView;
-  if (input.decision === "approve") v = await approveRefund({ refundId: input.refundId, actor, now: input.now, reason: input.reason, evidenceRef: input.evidenceRef, entitlementDecision: input.coverage });
-  else if (input.decision === "reject") v = await rejectRefund({ refundId: input.refundId, actor, now: input.now, reason: input.reason ?? "rejected" });
-  else if (input.decision === "cancel") v = await cancelRefund({ refundId: input.refundId, actor, now: input.now, reason: input.reason });
+  if (input.decision === "approve") v = await approveRefund({ refundId: input.refundId, actor, now: input.now, reason: input.reason, evidenceRef: input.evidenceRef, entitlementDecision: input.coverage, context });
+  else if (input.decision === "reject") v = await rejectRefund({ refundId: input.refundId, actor, now: input.now, reason: input.reason ?? "rejected", context });
+  else if (input.decision === "cancel") v = await cancelRefund({ refundId: input.refundId, actor, now: input.now, reason: input.reason, context });
   else {
     // Money leaves here: one Stripe refund on the recorded charge, idempotency key mawica-refund-<id>. Completion is fact-driven
     // (the refund webhook, or the reconcile job's refund sweep), never assumed. submitRefund records the intent first and calls
     // Stripe with no transaction open (P2D D5 resolved), so no pooled connection waits on Stripe.
-    v = await submitRefund({ refundId: input.refundId, now: input.now, adapter: stripeRefundAdapter });
+    v = await submitRefund({ refundId: input.refundId, now: input.now, actor, adapter: stripeRefundAdapter, context });
   }
+  // Operator activity log (AuditLog, kept 7 years for billing.* since PG2C). The durable, atomic financial record is FinancialAuditEvent.
   await audit(db, `billing.refund.${input.decision === "approve" ? "approved" : input.decision === "reject" ? "rejected" : input.decision === "cancel" ? "cancelled" : "submitted"}`, input.op, {
     refundId: v.id, amountMinor: v.amountMinor, status: v.status, ...(input.coverage ? { coverage: input.coverage } : {}), ...(input.evidenceRef ? { evidenceRef: input.evidenceRef.slice(0, 200) } : {}),
   });
@@ -295,7 +304,7 @@ export { RefundRejectedError };
  */
 export type ModeAdmin = {
   plan: (env: Record<string, string | undefined>) => Promise<import("@/modules/billing/mode-admin").SetLivePlan>;
-  setLive: (o: { operator: string; reason: string; env: Record<string, string | undefined> }) => Promise<import("@/modules/billing/mode-admin").SetLivePlan>;
+  setLive: (o: { operator: string; reason: string; env: Record<string, string | undefined>; context?: AuditContext }) => Promise<import("@/modules/billing/mode-admin").SetLivePlan>;
   verifyAccount: (env: Record<string, string | undefined>) => Promise<boolean>;
   account: (env: Record<string, string | undefined>) => string | null;
 };
@@ -333,7 +342,7 @@ export async function executeSetLive(input: { op: AuthenticatedOperator; confirm
   const p = await previewSetLive(input.env, input.admin);
   if (!p.allowed || !p.confirm) throw new BillingOpsError("BLOCKED", `set-live is not possible here: ${p.why}`);
   checkConfirm(input.confirm, p.confirm);
-  const r = await input.admin.setLive({ operator: actorRef(input.op), reason: input.reason, env: input.env });
+  const r = await input.admin.setLive({ operator: actorRef(input.op), reason: input.reason, env: input.env, context: auditContext(input.op) });
   await audit(db, r.ok && !r.alreadyLive ? "billing.mode_set_live_operator" : "billing.mode_set_live_refused", input.op, { result: r.ok ? "LIVE" : r.code });
   if (!r.ok) throw new BillingOpsError("BLOCKED", `set-live refused: ${r.code}`);
   return r;

@@ -22,6 +22,9 @@ import { getRequestUser } from "@/modules/auth/session";
 import { postgresMediaStore, type MediaStore } from "@/modules/media/store";
 import { simulatedCancellationAdapter } from "@/modules/billing/provider-adapters";
 
+// PG2C (D-A): money leaves only on an OWNER's submission; the library now requires the submitting actor.
+const OWNER_SUBMIT = { type: "STAFF" as const, id: "owner-vitest", role: "OWNER" as const };
+
 // Stripe Phase 3G cross-phase journeys (A–K) and regression tests for the security review findings (F1–F11).
 // Controlled clocks, simulated verified facts, mocked media store, local file deletion registry. No Stripe, no external calls.
 const T0 = new Date("2028-03-01T00:00:00.000Z");
@@ -35,7 +38,8 @@ const uid = (p: string) => `${p}${Date.now().toString(36)}${(++n).toString(36)}`
 const key = () => uid("key_").padEnd(16, "x");
 const accounts: string[] = [], users: string[] = [];
 const STAFF: RefundActor = { type: "STAFF", id: "staff-finance-9", role: "FINANCE" };
-const SYS: RefundActor = { type: "SYSTEM", id: "refund-policy" };
+// PG2C (D-A): no automatic (SYSTEM) approvals; voluntary refunds are approved by finance or owner staff.
+const FIN_APPROVER: RefundActor = { type: "STAFF", id: "staff-finance-approver", role: "FINANCE" };
 const regDir = mkdtempSync(path.join(tmpdir(), "mawica-p3g-registry-"));
 const registry = (name = "main"): DeletionRegistry => fileDeletionRegistry(path.join(regDir, `${name}.jsonl`));
 const media: MediaStore = postgresMediaStore;
@@ -207,7 +211,7 @@ describe("cross-phase journeys", () => {
     expect(refunds.reduce((a, r) => a + r.amountMinor, 0)).toBe(1000);
     const one = refunds[0];
     await approveRefund({ refundId: one.id, actor: STAFF, now: t(DAY), reason: "partial", evidenceRef: "case-1" });
-    const s = await submitRefund({ refundId: one.id, now: t(DAY) });
+    const s = await submitRefund({ actor: OWNER_SUBMIT, refundId: one.id, now: t(DAY) });
     const fact = uid("rf_");
     const out = await Promise.all(Array.from({ length: 6 }, () => settle(one.id, s.providerRefundRef!, one.amountMinor, "SUCCEEDED", fact)));
     expect(out.filter((o) => o.outcome === "APPLIED")).toHaveLength(1);
@@ -244,8 +248,8 @@ describe("cross-phase journeys", () => {
     await applyBillingFact(f.paid(T0, P1, T0, "CREATE"), T0);
     const { passId } = await buyPass(p, t(DAY));
     const r = await requestPassRefund({ accountId: p.acc.id, passId, requestKey: key(), now: t(DAY), actor: { type: "CUSTOMER", id: p.u.id } });
-    await approveRefund({ refundId: r.id, actor: SYS, now: t(DAY) });
-    const s = await submitRefund({ refundId: r.id, now: t(DAY) });
+    await approveRefund({ refundId: r.id, actor: FIN_APPROVER, now: t(DAY) });
+    const s = await submitRefund({ actor: OWNER_SUBMIT, refundId: r.id, now: t(DAY) });
     await del(p, t(2 * DAY));
     await applyBillingFact(f.ended(t(2 * DAY + H)), t(2 * DAY + H));
     await resumeDeletions(t(2 * DAY + H), { cancellation: simulatedCancellationAdapter, media, registry: registry() });
@@ -302,7 +306,7 @@ describe("cross-phase journeys", () => {
       const id = await sched(p, t(3 * DAY));
       await applyBillingFact(f.status("ACCESS_SUSPENDED", t(2 * DAY)), t(2 * DAY));
       await Promise.allSettled([
-        approveRefund({ refundId: r.id, actor: SYS, now: t(3 * DAY) }),
+        approveRefund({ refundId: r.id, actor: FIN_APPROVER, now: t(3 * DAY) }),
         reserve(p, t(3 * DAY), true),
         requestSubscriptionChange({ accountId: p.acc.id, subscriptionId: sub.id, target: { plan: "unlimited" }, requestKey: uid("req_"), now: t(3 * DAY) }),
         applyBillingFact(f.status("ACCESS_RESTORED", t(3 * DAY)), t(3 * DAY)),
@@ -325,8 +329,8 @@ describe("security review regressions (F1–F11)", () => {
     const pay = await db.billingPayment.create({ data: { accountId: p.acc.id, orderId, stripeChargeId: uid("ch_t"), amount: 299, currency: "aud", paidAt: T0, livemode: false } });
     const r = await requestPassRefund({ accountId: p.acc.id, passId, requestKey: key(), now: t(DAY), actor: { type: "CUSTOMER", id: p.u.id } });
     await expect(openExceptionalRefund({ accountId: p.acc.id, requestKey: key(), now: t(DAY), actor: STAFF, basis: "DUPLICATE_PAYMENT", amountMinor: 299, reason: "dup", target: { kind: "PAYMENT", paymentId: pay.id } })).rejects.toThrow();
-    await approveRefund({ refundId: r.id, actor: SYS, now: t(DAY) });
-    const s = await submitRefund({ refundId: r.id, now: t(DAY) });
+    await approveRefund({ refundId: r.id, actor: FIN_APPROVER, now: t(DAY) });
+    const s = await submitRefund({ actor: OWNER_SUBMIT, refundId: r.id, now: t(DAY) });
     await settle(r.id, s.providerRefundRef!, 299);
     expect((await db.billingPayment.findUniqueOrThrow({ where: { id: pay.id } })).amountRefunded).toBe(299); // mirrored onto the payment
   });
@@ -339,7 +343,7 @@ describe("security review regressions (F1–F11)", () => {
     expect((await db.premiumPass.findUniqueOrThrow({ where: { id: passId } })).status).toBe("REDEEMED");
     const one = await openExceptionalRefund({ accountId: p.acc.id, requestKey: key(), now: t(DAY), actor: STAFF, basis: "STATUTORY", amountMinor: 299, reason: "x", target: { kind: "PASS", passId } });
     await approveRefund({ refundId: one.id, actor: STAFF, now: t(DAY), reason: "ACL", evidenceRef: "c1" });
-    const s = await submitRefund({ refundId: one.id, now: t(DAY) });
+    const s = await submitRefund({ actor: OWNER_SUBMIT, refundId: one.id, now: t(DAY) });
     await settle(one.id, s.providerRefundRef!, 299);
     await expect(openExceptionalRefund({ accountId: p.acc.id, requestKey: key(), now: t(2 * DAY), actor: STAFF, basis: "STATUTORY", amountMinor: 299, reason: "again", target: { kind: "PASS", passId } })).rejects.toThrow();
   });
@@ -357,7 +361,7 @@ describe("security review regressions (F1–F11)", () => {
     const calls: string[] = [];
     const r2 = await openExceptionalRefund({ accountId: p.acc.id, requestKey: key(), now: at(DAY), actor: STAFF, basis: "STATUTORY", amountMinor: 1000, reason: "x", target: { kind: "SUBSCRIPTION_PAYMENT", paymentId: curPay.id } });
     await approveRefund({ refundId: r2.id, actor: STAFF, now: at(DAY), reason: "ACL", evidenceRef: "c", entitlementDecision: "END_COVERAGE_NOW" });
-    const s2 = await submitRefund({ refundId: r2.id, now: at(DAY) });
+    const s2 = await submitRefund({ actor: OWNER_SUBMIT, refundId: r2.id, now: at(DAY) });
     await settle(r2.id, s2.providerRefundRef!, 1000, "SUCCEEDED", uid("rf_"), at(2 * DAY));
     expect(await db.billingSubscription.findUniqueOrThrow({ where: { id: sub.id } })).toMatchObject({ entitlementState: "ENDED", endedReason: "REFUNDED" });
     expect(await db.auditLog.count({ where: { action: "billing.cancellation_requested", meta: { path: ["subscriptionId"], equals: sub.id } } })).toBe(1);

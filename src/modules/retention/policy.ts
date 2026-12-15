@@ -24,9 +24,9 @@ export type RetentionRule = { period: Period; anchor: string; financial: boolean
 export const RETENTION_POLICY: Readonly<Record<RetentionCategory, RetentionRule>> = Object.freeze({
   FINANCIAL_TRANSACTION: { period: { years: 7 }, anchor: "payment / order / refund settlement date", financial: true, records: "BillingOrder, BillingPayment, RefundRequest, FinancialResolution (financial fields)", executable: "NEVER_AUTOMATIC" },
   FINANCIAL_LEDGER: { period: { years: 7 }, anchor: "ledger entry date (minimum; longer if another obligation applies)", financial: true, records: "CreditGrant, CreditReservation, LedgerEntry, PremiumPass", executable: "NEVER_AUTOMATIC" },
-  FINANCIAL_AUDIT: { period: { years: 7 }, anchor: "event date", financial: true, records: "PremiumPassEvent, RefundEvent, SubscriptionLifecycleEvent, SubscriptionChange, AccountDeletion, RetentionRun", executable: "NEVER_AUTOMATIC" },
+  FINANCIAL_AUDIT: { period: { years: 7 }, anchor: "event date", financial: true, records: "FinancialAuditEvent, AuditLog billing.* operator actions, PremiumPassEvent, RefundEvent, SubscriptionLifecycleEvent, SubscriptionChange, AccountDeletion, RetentionRun", executable: "NEVER_AUTOMATIC" },
   SUBSCRIPTION_HISTORY: { period: { years: 7 }, anchor: "subscription end date (or last change)", financial: true, records: "BillingSubscription, BillingCustomer, StripeEvent", executable: "NEVER_AUTOMATIC" },
-  APPLICATION_LOG: { period: { days: 90 }, anchor: "log entry date", financial: false, records: "AuditLog (non-account actions), application logs", executable: "CLEANUP_SERVICE" },
+  APPLICATION_LOG: { period: { days: 90 }, anchor: "log entry date", financial: false, records: "AuditLog (actions other than account.* and billing.*), application logs", executable: "CLEANUP_SERVICE" },
   NOTIFICATION: { period: { days: 90 }, anchor: "notification date", financial: false, records: "NotificationIntent (in-app, never sent externally)", executable: "CLEANUP_SERVICE" },
   EXPIRED_SESSION: { period: "IMMEDIATE", anchor: "session expiry; revoked immediately on deletion", financial: false, records: "session (incl. IP address and user agent)", executable: "CLEANUP_SERVICE" },
   EXPIRED_VERIFICATION: { period: "IMMEDIATE", anchor: "one-time code expiry", financial: false, records: "verification", executable: "CLEANUP_SERVICE" },

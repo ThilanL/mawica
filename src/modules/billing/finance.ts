@@ -4,7 +4,8 @@ import { db } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
 import { lockStripeObject } from "@/modules/billing/checkout/fulfil";
 import { SWEEP_BATCH, SWEEP_MIN_AGE_MS, type SweepOptions, type SweepSummary } from "@/modules/billing/checkout/sweep";
-import { adoptProviderRefundTx, applyRefundOutcomeTx, refundExpectation, RefundRejectedError, submitRefund, type RefundProviderAdapter, type RefundView } from "@/modules/billing/refunds";
+import { adoptProviderRefundTx, applyRefundOutcomeTx, refundExpectation, RefundRejectedError, submitRefund, type RefundActor, type RefundProviderAdapter, type RefundView } from "@/modules/billing/refunds";
+import type { AuditContext } from "@/modules/billing/financial-audit";
 import { stripeGateway } from "@/modules/billing/stripe-gateway";
 import { logWebhook } from "@/modules/billing/webhook/log";
 import { billingLivemode } from "@/modules/billing/mode";
@@ -42,11 +43,28 @@ export const stripeRefundAdapter: RefundProviderAdapter = {
     }
     return { providerRefundRef: refund.id };
   },
+  /**
+   * PG2C (F-4): the refund an earlier attempt already created on the charge (metadata mawica_refund_id), read before a resumed
+   * submission. Fails closed: an incomplete refund list or more than one match stops the submission for manual review; a match whose
+   * amount, currency or charge differs from the approval is refused like a mismatched create.
+   */
+  async findExisting(r) {
+    if (!r.chargeRef) throw new RefundRejectedError("STATE", "No recorded payment to refund");
+    const charge = await stripeGateway().retrieveCharge(r.chargeRef);
+    const list = charge.refunds;
+    if (!list || list.has_more) throw new RefundRejectedError("STATE", "The charge's refund list is incomplete; review the charge's refunds before resuming");
+    const mine = list.data.filter((x) => x.metadata?.mawica_refund_id === r.refundId);
+    if (mine.length > 1) throw new RefundRejectedError("STATE", "More than one provider refund exists for this refund; manual review required");
+    if (mine.length === 0) return null;
+    const [x] = mine;
+    if (x.amount !== r.amountMinor || x.currency !== "aud" || idOf(x.charge) !== r.chargeRef) throw new RefundRejectedError("AMOUNT", "The provider refund does not match the approved refund");
+    return { providerRefundRef: x.id };
+  },
 };
 
-/** Sends an APPROVED refund to Stripe (staff tooling / future admin console only; never called automatically). */
-export async function submitApprovedRefundToStripe(refundId: string, now = new Date()): Promise<RefundView> {
-  return submitRefund({ refundId, now, adapter: stripeRefundAdapter });
+/** Sends an APPROVED refund to Stripe (staff tooling / future admin console only; never called automatically). PG2C: an OWNER actor is required. */
+export async function submitApprovedRefundToStripe(refundId: string, actor: RefundActor, now = new Date(), context?: AuditContext): Promise<RefundView> {
+  return submitRefund({ refundId, now, actor, adapter: stripeRefundAdapter, context });
 }
 
 /** Pure: the Phase 3F outcome a Stripe refund status proves. */

@@ -4,6 +4,8 @@ import type { Prisma } from "@/generated/prisma/client";
 import { beginPassRefund, completePassRefund, failPassRefund, forfeitPass, passRefundEligibility, recordUsedPassStatutoryRefund, VOLUNTARY_REFUND_DAYS, type Actor } from "@/modules/wallet/passes";
 import { openResolution, resolveResolutionsForRefund } from "@/modules/account/resolutions";
 import { endSubscriptionForRefund } from "./lifecycle";
+import { refundPolicy, type RefundAction } from "./refund-policy";
+import { recordFinancialAudit, type AuditContext, type FinancialAuditAction } from "./financial-audit";
 
 /**
  * Refunds (Stripe Phase 3F, P3-1). ONE authoritative record per refund (RefundRequest) with an append-only history (RefundEvent).
@@ -25,7 +27,8 @@ import { endSubscriptionForRefund } from "./lifecycle";
  * the simulated adapter stays the default here, so nothing reaches Stripe unless a caller passes the Stripe adapter.
  */
 type Tx = Prisma.TransactionClient;
-export type RefundActor = { type: "CUSTOMER" | "STAFF" | "SYSTEM"; id: string; role?: "FINANCE" | "OWNER" | "SUPPORT" };
+/** PG2C (D-A): staff roles are FINANCE and OWNER only (the operator registry's roles); what each may do is src/modules/billing/refund-policy.ts. */
+export type RefundActor = { type: "CUSTOMER" | "STAFF" | "SYSTEM"; id: string; role?: "FINANCE" | "OWNER" };
 export type RefundStatus = "REQUESTED" | "UNDER_REVIEW" | "APPROVED" | "REJECTED" | "AWAITING_PROVIDER" | "REFUNDED" | "FAILED" | "CANCELLED";
 export type RefundBasis = "VOLUNTARY_14_DAY" | "STATUTORY" | "DUPLICATE_PAYMENT" | "DEFECTIVE_SERVICE";
 export type RefundView = {
@@ -37,11 +40,20 @@ export class RefundRejectedError extends Error {
 }
 
 /** Simulated provider adapter. Phase 3F never calls a payment provider; a later, separately authorised phase swaps the implementation. */
-export interface RefundProviderAdapter { submit(r: { refundId: string; amountMinor: number; currency: "aud"; chargeRef: string | null }): Promise<{ providerRefundRef: string }> }
+export interface RefundProviderAdapter {
+  submit(r: { refundId: string; amountMinor: number; currency: "aud"; chargeRef: string | null }): Promise<{ providerRefundRef: string }>;
+  /**
+   * PG2C (F-4): before a RESUMED submission, the provider refund this refund already created, if any (matched by metadata, validated
+   * like submit). null = none exists, so creating one cannot pay twice. Throws when the provider state is ambiguous (more than one
+   * match, or the charge's refund list is incomplete). Needed because the provider keeps idempotency keys only for about 24 hours.
+   */
+  findExisting?(r: { refundId: string; amountMinor: number; currency: "aud"; chargeRef: string | null }): Promise<{ providerRefundRef: string } | null>;
+}
 export const simulatedRefundAdapter: RefundProviderAdapter = { async submit(r) { return { providerRefundRef: `re_sim_${r.refundId.replace(/-/g, "")}` }; } };
 
 const OPEN: RefundStatus[] = ["REQUESTED", "UNDER_REVIEW", "APPROVED", "AWAITING_PROVIDER"];
 const STAFF_APPROVERS = new Set(["FINANCE", "OWNER"]);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 type Row = {
   id: string; accountId: string; subject: RefundView["subject"]; basis: RefundBasis; status: RefundStatus; amountMinor: number; passId: string | null; orderId: string | null;
   paymentId: string | null; subscriptionId: string | null; requestedAt: Date; entitlementDecision: string | null; providerRefundRef: string | null; requestKey: string;
@@ -50,6 +62,29 @@ const COLS = `id::text, "accountId"::text AS "accountId", subject::text AS subje
   "orderId"::text AS "orderId", "paymentId"::text AS "paymentId", "subscriptionId"::text AS "subscriptionId", "requestedAt", "entitlementDecision", "providerRefundRef", "requestKey"`;
 const view = (r: Row): RefundView => ({ id: r.id, subject: r.subject, basis: r.basis, status: r.status, amountMinor: r.amountMinor, currency: "aud", passId: r.passId, requestedAt: r.requestedAt.toISOString(), entitlementDecision: r.entitlementDecision, providerRefundRef: r.providerRefundRef });
 const passActor = (a: RefundActor): Actor => ({ type: a.type, id: a.id });
+
+/**
+ * PG2C (PS-1): the library-level authorisation, inside the caller's transaction. A CUSTOMER's ownership of the wallet is read from the
+ * database (CreditAccount.userId = the actor id), never taken from the caller's word. A customer acting on someone else's refund sees
+ * NOT_FOUND (no existence leak); every other refusal is NOT_AUTHORISED, raised before any row changes or any provider call.
+ */
+async function authorise(tx: Tx, action: RefundAction, actor: RefundActor, accountId: string): Promise<void> {
+  let owns = false;
+  if (actor?.type === "CUSTOMER" && typeof actor.id === "string" && UUID_RE.test(actor.id)) {
+    const [a] = await tx.$queryRaw<{ ok: number }[]>`SELECT 1 AS ok FROM "CreditAccount" WHERE id = ${accountId}::uuid AND "userId" = ${actor.id}::uuid`;
+    owns = !!a;
+  }
+  const d = refundPolicy(action, actor, owns);
+  if (d.allowed) return;
+  if (actor?.type === "CUSTOMER" && !owns && (action === "cancel" || action === "request")) throw new RefundRejectedError("NOT_FOUND", action === "cancel" ? "No such refund" : "No such premium pass for this account");
+  throw new RefundRejectedError("NOT_AUTHORISED", `Not authorised: ${d.why}`);
+}
+
+/** PG2C (PS-2): the financial audit row for a refund, in the same transaction as the change it records. */
+function auditRefund(tx: Tx, action: FinancialAuditAction, r: Pick<Row, "id" | "amountMinor">, actor: RefundActor, now: Date, context?: AuditContext,
+  extra: { reason?: string | null; evidenceRef?: string | null; detail?: Record<string, string | number | boolean | null>; idempotencyKey?: string } = {}) {
+  return recordFinancialAudit(tx, { action, subjectType: "REFUND", subjectId: r.id, occurredAt: now, actor, amountMinor: r.amountMinor, currency: "aud", context, ...extra });
+}
 
 async function lockRefund(tx: Tx, id: string): Promise<Row> {
   if (!/^[0-9a-f-]{36}$/i.test(id)) throw new RefundRejectedError("NOT_FOUND", "No such refund");
@@ -88,9 +123,11 @@ async function passFacts(tx: Tx, accountId: string, passId: string) {
 }
 
 /** Customer: voluntary refund REQUEST for an unused purchased pass. Never touches the pass. Idempotent per requestKey. */
-export async function requestPassRefund(input: { accountId: string; passId: string; requestKey: string; now: Date; actor: RefundActor; reason?: string }): Promise<RefundView> {
+export async function requestPassRefund(input: { accountId: string; passId: string; requestKey: string; now: Date; actor: RefundActor; reason?: string; context?: AuditContext }): Promise<RefundView> {
   if (!/^[A-Za-z0-9_-]{8,80}$/.test(input.requestKey)) throw new RefundRejectedError("MALFORMED", "Invalid request key");
+  if (!UUID_RE.test(input.accountId)) throw new RefundRejectedError("NOT_FOUND", "No such premium pass for this account");
   return db.$transaction(async (tx) => {
+    await authorise(tx, "request", input.actor, input.accountId);
     const [existing] = await tx.$queryRawUnsafe<Row[]>(`SELECT ${COLS} FROM "RefundRequest" WHERE "accountId" = $1::uuid AND "requestKey" = $2`, input.accountId, input.requestKey);
     if (existing) {
       if (existing.passId !== input.passId) throw new RefundRejectedError("KEY_REUSED", "Request key reused for a different refund");
@@ -112,6 +149,7 @@ export async function requestPassRefund(input: { accountId: string; passId: stri
        VALUES ($1::uuid,'PREMIUM_PASS','VOLUNTARY_14_DAY','REQUESTED',$2,$3::uuid,$4::uuid,$5,'aud',$6,$7::"AuditActorType",$8,$9,$10,$10) RETURNING ${COLS}`,
       input.accountId, input.requestKey, p.id, p.orderId, p.unitAmount, p.purchasedAt, input.actor.type, input.actor.id.slice(0, 80), input.reason?.slice(0, 300) ?? null, input.now);
     await tx.$executeRaw`INSERT INTO "RefundEvent" ("refundId","toStatus","actorType","actorId",reason,"amountMinor","occurredAt") VALUES (${row.id}::uuid, 'REQUESTED', ${input.actor.type}::"AuditActorType", ${input.actor.id.slice(0, 80)}, 'voluntary 14-day refund requested', ${row.amountMinor}, ${input.now})`;
+    await auditRefund(tx, "refund.requested", row, input.actor, input.now, input.context, { reason: input.reason ?? "voluntary 14-day refund requested", detail: { basis: "VOLUNTARY_14_DAY", subject: "PREMIUM_PASS" } });
     return view(row);
   }, { timeout: 15_000, maxWait: 15_000 });
 }
@@ -123,8 +161,10 @@ export async function requestPassRefund(input: { accountId: string; passId: stri
 export async function openExceptionalRefund(input: {
   accountId: string; requestKey: string; now: Date; actor: RefundActor; basis: Exclude<RefundBasis, "VOLUNTARY_14_DAY">; amountMinor: number; reason: string;
   target: { kind: "PASS"; passId: string } | { kind: "PAYMENT"; paymentId: string } | { kind: "SUBSCRIPTION_PAYMENT"; paymentId: string };
+  context?: AuditContext;
 }): Promise<RefundView> {
-  if (input.actor.type !== "STAFF") throw new RefundRejectedError("NOT_AUTHORISED", "Exceptional refunds are recorded by staff");
+  const allowed = refundPolicy("open_exceptional", input.actor);
+  if (!allowed.allowed) throw new RefundRejectedError("NOT_AUTHORISED", `Exceptional refunds are recorded by finance or owner staff (${allowed.why})`);
   if (!Number.isSafeInteger(input.amountMinor) || input.amountMinor <= 0) throw new RefundRejectedError("AMOUNT", "Refund amounts are positive integer minor units");
   return db.$transaction(async (tx) => {
     const [existing] = await tx.$queryRawUnsafe<Row[]>(`SELECT ${COLS} FROM "RefundRequest" WHERE "accountId" = $1::uuid AND "requestKey" = $2`, input.accountId, input.requestKey);
@@ -161,6 +201,7 @@ export async function openExceptionalRefund(input: {
     }
     await tx.$executeRaw`INSERT INTO "RefundEvent" ("refundId","toStatus","actorType","actorId","actorRole",reason,"amountMinor","occurredAt") VALUES (${row.id}::uuid, 'REQUESTED', 'STAFF', ${input.actor.id.slice(0, 80)}, ${input.actor.role ?? null}, ${input.reason.slice(0, 300)}, ${row.amountMinor}, ${input.now})`;
     await transition(tx, row, "UNDER_REVIEW", input.actor, input.now, { reason: "exceptional refund under review" });
+    await auditRefund(tx, "refund.opened_exceptional", row, input.actor, input.now, input.context, { reason: input.reason, detail: { basis: input.basis, subject: row.subject } });
     return view(row);
   }, { timeout: 15_000, maxWait: 15_000 });
 }
@@ -170,16 +211,16 @@ export async function openExceptionalRefund(input: {
  * unused now. Exceptional: STAFF with a FINANCE/OWNER role, a reason and an evidence reference. Unused passes are held out of the balance
  * (REFUND_PENDING) in the same transaction, so a concurrent spend either took the pass first (approval refused) or cannot take it.
  */
-export async function approveRefund(input: { refundId: string; actor: RefundActor; now: Date; reason?: string; evidenceRef?: string; entitlementDecision?: "KEEP_COVERAGE" | "END_COVERAGE_NOW" }): Promise<RefundView> {
+export async function approveRefund(input: { refundId: string; actor: RefundActor; now: Date; reason?: string; evidenceRef?: string; entitlementDecision?: "KEEP_COVERAGE" | "END_COVERAGE_NOW"; context?: AuditContext }): Promise<RefundView> {
   return db.$transaction(async (tx) => {
     const r = await lockRefund(tx, input.refundId);
+    await authorise(tx, "approve", input.actor, r.accountId);
     if (r.status === "APPROVED" || r.status === "AWAITING_PROVIDER" || r.status === "REFUNDED") return view(r);
     if (r.status !== "REQUESTED" && r.status !== "UNDER_REVIEW") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
     const exceptional = r.basis !== "VOLUNTARY_14_DAY";
     if (exceptional && (input.actor.type !== "STAFF" || !STAFF_APPROVERS.has(input.actor.role ?? "") || !input.reason?.trim() || !input.evidenceRef?.trim())) {
       throw new RefundRejectedError("NOT_AUTHORISED", "Exceptional refunds need a finance or owner staff approval with a reason and an evidence reference");
     }
-    if (!exceptional && input.actor.type === "CUSTOMER") throw new RefundRejectedError("NOT_AUTHORISED", "Customers cannot approve refunds");
     let decision: string;
     if (r.subject === "PREMIUM_PASS") {
       const [p] = await tx.$queryRaw<{ status: string }[]>`SELECT status::text AS status FROM "PremiumPass" WHERE id = ${r.passId}::uuid`;
@@ -205,33 +246,37 @@ export async function approveRefund(input: { refundId: string; actor: RefundActo
       }
     } else decision = "NO_CHANGE";
     await transition(tx, r, "APPROVED", input.actor, input.now, { decision: true, reason: input.reason ?? "voluntary 14-day refund of an unused pass", evidenceRef: input.evidenceRef, entitlementDecision: decision });
+    await auditRefund(tx, "refund.approved", r, input.actor, input.now, input.context, { reason: input.reason ?? "voluntary 14-day refund of an unused pass", evidenceRef: input.evidenceRef, detail: { basis: r.basis, entitlementDecision: decision } });
     return view(r);
   }, { timeout: 15_000, maxWait: 15_000 });
 }
 
-export async function rejectRefund(input: { refundId: string; actor: RefundActor; now: Date; reason: string }): Promise<RefundView> {
-  if (input.actor.type === "CUSTOMER") throw new RefundRejectedError("NOT_AUTHORISED", "Customers cannot reject refunds");
+export async function rejectRefund(input: { refundId: string; actor: RefundActor; now: Date; reason: string; context?: AuditContext }): Promise<RefundView> {
   return db.$transaction(async (tx) => {
     const r = await lockRefund(tx, input.refundId);
+    await authorise(tx, "reject", input.actor, r.accountId);
     if (r.status === "REJECTED") return view(r);
     if (r.status !== "REQUESTED" && r.status !== "UNDER_REVIEW") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
     await transition(tx, r, "REJECTED", input.actor, input.now, { decision: true, reason: input.reason });
+    await auditRefund(tx, "refund.rejected", r, input.actor, input.now, input.context, { reason: input.reason });
     await afterRefundClosedOnClosedWallet(tx, r, input.now);
     return view(r);
   });
 }
 
 /** Withdraw a refund before it reaches the provider. The owner (customer) or staff. An approved hold is released (Phase 3A). */
-export async function cancelRefund(input: { refundId: string; actor: RefundActor; accountId?: string; now: Date; reason?: string }): Promise<RefundView> {
+export async function cancelRefund(input: { refundId: string; actor: RefundActor; accountId?: string; now: Date; reason?: string; context?: AuditContext }): Promise<RefundView> {
   return db.$transaction(async (tx) => {
     const r = await lockRefund(tx, input.refundId);
-    if (input.actor.type === "CUSTOMER" && r.accountId !== input.accountId) throw new RefundRejectedError("NOT_FOUND", "No such refund");
+    if (input.actor?.type === "CUSTOMER" && input.accountId !== undefined && r.accountId !== input.accountId) throw new RefundRejectedError("NOT_FOUND", "No such refund");
+    await authorise(tx, "cancel", input.actor, r.accountId); // a customer must own the wallet (read from the database)
     if (r.status === "CANCELLED") return view(r);
     if (!["REQUESTED", "UNDER_REVIEW", "APPROVED"].includes(r.status)) throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
     if (r.status === "APPROVED" && r.entitlementDecision === "PASS_WITHDRAWN") {
       await failPassRefund(tx, { accountId: r.accountId, passId: r.passId!, now: input.now, actor: passActor(input.actor), refundRef: r.id, reason: "refund withdrawn" });
     }
     await transition(tx, r, "CANCELLED", input.actor, input.now, { reason: input.reason ?? "withdrawn" });
+    await auditRefund(tx, "refund.cancelled", r, input.actor, input.now, input.context, { reason: input.reason ?? "withdrawn" });
     await afterRefundClosedOnClosedWallet(tx, r, input.now);
     return view(r);
   });
@@ -259,28 +304,56 @@ async function chargeOf(tx: Tx, r: Row): Promise<string | null> {
  * again resumes at step 2; the verified provider event adopts the ref on its own (adoptProviderRefundTx); refund reconciliation
  * reports SUBMISSION_UNCONFIRMED until one of those happens.
  */
-export async function submitRefund(input: { refundId: string; now: Date; adapter?: RefundProviderAdapter }): Promise<RefundView> {
+export async function submitRefund(input: { refundId: string; now: Date; actor: RefundActor; adapter?: RefundProviderAdapter; context?: AuditContext }): Promise<RefundView> {
   const adapter = input.adapter ?? simulatedRefundAdapter;
+  const stamp = input.now.toISOString();
   const intent = await db.$transaction(async (tx) => {
     const r = await lockRefund(tx, input.refundId);
-    if (r.status === "AWAITING_PROVIDER" && !r.providerRefundRef) return { r, chargeRef: await chargeOf(tx, r), resume: true };
+    await authorise(tx, "submit", input.actor, r.accountId); // PG2C (D-A): money leaves only on an OWNER's submission
+    if (r.status === "AWAITING_PROVIDER" && !r.providerRefundRef) {
+      await auditRefund(tx, "refund.submit.resumed", r, input.actor, input.now, input.context, { idempotencyKey: `refund.submit.resumed:${r.id}:${stamp}`, reason: "interrupted submission resumed" });
+      return { r, chargeRef: await chargeOf(tx, r), resume: true };
+    }
     if (r.status === "AWAITING_PROVIDER" || r.status === "REFUNDED" || r.status === "FAILED") return { r, chargeRef: null, done: true };
     if (r.status !== "APPROVED") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
     const chargeRef = await chargeOf(tx, r);
     if (!chargeRef && adapter !== simulatedRefundAdapter) throw new RefundRejectedError("STATE", "No recorded payment to refund");
     await transition(tx, r, "AWAITING_PROVIDER", { type: "SYSTEM", id: "refund-adapter" }, input.now, { reason: "submission started (provider call pending)" });
+    await auditRefund(tx, "refund.submit.intent", r, input.actor, input.now, input.context, { reason: "submission started (provider call pending)", detail: { simulated: adapter === simulatedRefundAdapter } });
     return { r, chargeRef, resume: false };
   }, { timeout: 15_000, maxWait: 15_000 });
   if ("done" in intent) return view(intent.r);
 
-  const { providerRefundRef } = await adapter.submit({ refundId: intent.r.id, amountMinor: intent.r.amountMinor, currency: "aud", chargeRef: intent.chargeRef });
+  const request = { refundId: intent.r.id, amountMinor: intent.r.amountMinor, currency: "aud" as const, chargeRef: intent.chargeRef };
+  let providerRefundRef: string;
+  let adopted = false;
+  try {
+    // PG2C (F-4): a resume first looks for the refund an earlier attempt may already have created, so a resume after the provider's
+    // idempotency window cannot pay twice. A first submission needs no lookup (nothing can exist yet; the key covers retries).
+    const existing = intent.resume && adapter.findExisting ? await adapter.findExisting(request) : null;
+    if (existing) {
+      providerRefundRef = existing.providerRefundRef;
+      adopted = true;
+    } else {
+      ({ providerRefundRef } = await adapter.submit(request));
+    }
+  } catch (e) {
+    // Best effort: the provider error happened outside any transaction. The refund stays AWAITING_PROVIDER without a ref (resumable).
+    await db.$transaction((tx) => auditRefund(tx, "refund.submit.failed", intent.r, input.actor, new Date(), input.context, {
+      idempotencyKey: `refund.submit.failed:${intent.r.id}:${stamp}`, reason: `provider call failed: ${e instanceof RefundRejectedError ? e.code : e instanceof Error ? e.name : "error"}`.slice(0, 300),
+    })).catch(() => undefined);
+    throw e;
+  }
 
   return db.$transaction(async (tx) => {
     const r = await lockRefund(tx, input.refundId);
-    if (r.providerRefundRef === providerRefundRef) return view(r); // already recorded (the webhook adopted it, or a parallel resume)
+    const outcome = () => auditRefund(tx, adopted ? "refund.submit.adopted" : "refund.submit.sent", r, input.actor, input.now, input.context,
+      { detail: { providerRefundRef, simulated: adapter === simulatedRefundAdapter }, reason: adopted ? "existing provider refund adopted on resume (no new refund)" : "submitted to the provider" });
+    if (r.providerRefundRef === providerRefundRef) { await outcome(); return view(r); } // already recorded (the webhook adopted it, or a parallel resume)
     if (r.providerRefundRef) throw new RefundRejectedError("STATE", "A different provider refund is already recorded for this refund");
     if (r.status !== "AWAITING_PROVIDER") throw new RefundRejectedError("STATE", `The refund is ${r.status}`);
-    await recordProviderRef(tx, r, providerRefundRef, input.now, adapter === simulatedRefundAdapter ? "submitted (simulated provider)" : intent.resume ? "submitted to the provider (resumed)" : "submitted to the provider");
+    await recordProviderRef(tx, r, providerRefundRef, input.now, adopted ? "existing provider refund adopted (resumed)" : adapter === simulatedRefundAdapter ? "submitted (simulated provider)" : intent.resume ? "submitted to the provider (resumed)" : "submitted to the provider");
+    await outcome();
     return view(r);
   }, { timeout: 15_000, maxWait: 15_000 });
 }

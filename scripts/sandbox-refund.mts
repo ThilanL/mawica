@@ -28,6 +28,7 @@ if (!["list", "pass", "exceptional", "approve", "reject", "submit"].includes(cmd
 const { db } = await import("../src/lib/db");
 const refunds = await import("../src/modules/billing/refunds");
 const STAFF = { type: "STAFF", id: "owner-sandbox", role: "FINANCE" } as const;
+const SUBMITTER = { type: "STAFF", id: "owner-sandbox", role: "OWNER" } as const; // PG2C (D-A): submission is OWNER only
 const show = (r: { id: string; subject: string; basis: string; status: string; amountMinor: number; entitlementDecision: string | null; providerRefundRef: string | null }) =>
   console.log(`refund ${r.id} ${r.subject} ${r.basis} ${r.status} amount=${r.amountMinor} decision=${r.entitlementDecision ?? "-"} stripe=${r.providerRefundRef ? `…${r.providerRefundRef.slice(-6)}` : "-"}`);
 
@@ -74,7 +75,7 @@ try {
     const { purchaseRuntimeAllowed } = await import("../src/modules/billing/purchase-gate");
     if (!purchaseRuntimeAllowed()) fail("Refusing: STRIPE_SECRET_KEY is not a restricted sandbox key, or live payments are on.");
     const { submitApprovedRefundToStripe } = await import("../src/modules/billing/finance");
-    show(await submitApprovedRefundToStripe(need("refund", UUID)));
+    show(await submitApprovedRefundToStripe(need("refund", UUID), SUBMITTER)); // PG2C: money leaves only on an OWNER submission
   }
 } catch (e) {
   const code = e instanceof refunds.RefundRejectedError ? e.code : e instanceof Error ? e.name : "error";
