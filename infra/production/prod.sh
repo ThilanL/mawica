@@ -56,6 +56,8 @@
 #                                                                          job, identity, alerts); read-only
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-deploy <tag>   CHARGEABLE: deploys billing.json (APPROVED=yes required;
 #                                                                          SCHEDULES=yes turns the job schedules on; OPERATOR_REGISTRY=<json>)
+#                                                                          Both need the live account: STRIPE_LIVE_ACCOUNT=acct_..., or the
+#                                                                          web app's live billing account (carried; must be equal if both)
 #   PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing [<tag>] -- <args>  ONE execution of the operator CLI on caj-mawica-prd-billing-ops
 #                                                                          with your own Entra access token (az login with MFA first), which
 #                                                                          the CLI verifies: e.g. -- billing refund list
@@ -671,8 +673,19 @@ PY
     echo "operator path deployed: job $OPS_JOB (first check: $0 ops -- help)" ;;
   billing-what-if|billing-deploy)
     need_tag
+    # PG2A (B3): every billing job and the billing operator job verify the configured live account (MAWICA_STRIPE_LIVE_ACCOUNT) and refuse
+    # without it, so billing.json requires it. One value for the whole deployment: STRIPE_LIVE_ACCOUNT if given, else the web app's live
+    # billing account; both given and different = STOP. No default and no "none": a billing deployment without the live account is refused.
+    web_acct="$(az containerapp show -g "$RG" -n "$APP" --query "properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_ACCOUNT'].value | [0]" -o tsv 2>/dev/null)" \
+      || { echo "STOP: could not read the web app's live billing account (az containerapp show $APP)" >&2; exit 1; }
+    web_acct="$(tr -d '\r' <<<"$web_acct")"
+    bacct="${STRIPE_LIVE_ACCOUNT:-$web_acct}"
+    [[ -n "$bacct" && "$bacct" != none ]] || { echo "STOP: billing operations need the live Stripe account id: STRIPE_LIVE_ACCOUNT=acct_... (the web app has none yet)" >&2; exit 1; }
+    [[ "$bacct" =~ ^acct_[A-Za-z0-9]{16,32}$ ]] || { echo "STOP: STRIPE_LIVE_ACCOUNT must be the live account id acct_... (16-32 letters or digits)" >&2; exit 1; }
+    [[ -z "$web_acct" || "$web_acct" == "$bacct" ]] || { echo "STOP: STRIPE_LIVE_ACCOUNT differs from the web app's live billing account; billing jobs and the web app must verify the same account" >&2; exit 1; }
+    echo "billing operations: live account $bacct ($([[ -n "${STRIPE_LIVE_ACCOUNT:-}" ]] && echo given || echo "carried from the web app"))."
     BILLING_ARGS=(--template-file "$HERE/billing.json" --parameters jobsImage="$(digest_ref mawica/jobs "$TAG")" existingSecrets="$(secrets_json)"
-      enableSchedules="$([[ "${SCHEDULES:-}" == yes ]] && echo true || echo false)" operatorRegistry="${OPERATOR_REGISTRY:-[]}")
+      enableSchedules="$([[ "${SCHEDULES:-}" == yes ]] && echo true || echo false)" operatorRegistry="${OPERATOR_REGISTRY:-[]}" stripeLiveAccount="$bacct")
     if [[ "$MODE" == billing-what-if ]]; then
       az deployment group validate -g "$RG" -n mawica-production-billing "${BILLING_ARGS[@]}" -o none || { echo "STOP: ARM template validation failed" >&2; exit 1; }
       echo "ARM template validation: passed (billing.json)"

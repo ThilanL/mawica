@@ -153,12 +153,13 @@ Live billing is **absent** in this step: same env as today, free-only.
 1. Billing jobs:
    - **G0:**
      ```bash
-     PROD_SUBSCRIPTION=<id> infra/production/prod.sh billing-what-if <tag>
+     PROD_SUBSCRIPTION=<id> STRIPE_LIVE_ACCOUNT=acct_… infra/production/prod.sh billing-what-if <tag>
      ```
    - **G4:**
      ```bash
-     PROD_SUBSCRIPTION=<id> APPROVED=yes OPERATOR_REGISTRY=<json> infra/production/prod.sh billing-deploy <tag>
+     PROD_SUBSCRIPTION=<id> APPROVED=yes STRIPE_LIVE_ACCOUNT=acct_… OPERATOR_REGISTRY=<json> infra/production/prod.sh billing-deploy <tag>
      ```
+   - `STRIPE_LIVE_ACCOUNT` is required (the jobs verify it; PG2A). Once the web app has live billing it is carried forward from there, and a different value stops the run.
    - Add `SCHEDULES=yes` only after the reconcile dry run.
    - See `infra/production/BILLING-WHAT-IF.md`.
 2. Live preflight, read-only:
