@@ -25,7 +25,7 @@
     "existingSecrets": {
       "type": "array",
       "metadata": {
-        "description": "Key Vault secret names that exist (prod.sh passes the live inventory). A grant is created only for a secret that exists; stripe-secret-key exists only after P3."
+        "description": "Key Vault secret names that exist (prod.sh passes the live inventory). A grant is created only for a secret that exists; stripe-secret-key exists only after P3, and prod.sh billing-what-if/billing-deploy refuse until every name in secretNames exists (PG2B)."
       }
     },
     "stripeLiveAccount": {

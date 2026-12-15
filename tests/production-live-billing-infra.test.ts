@@ -26,7 +26,7 @@ const render = (t: Tpl, given: Record<string, unknown>) => {
 
 const FREE = ["database-url", "better-auth-secret", "welcome-pepper", "rate-limit-salt", "resend-api-key", "database-app-url"];
 const LIVE = [...FREE, "stripe-secret-key", "stripe-webhook-secret"];
-const ACCT = "acct_1LiveAccount00";
+const ACCT = "acct_1LiveAccount0000"; // 16 characters after acct_: the minimum the app accepts (PG2B N-2; was 14, which only prod.sh accepted)
 const PRICES = "premium_card=price_1PremiumCard000";
 // Parameter sets the free-only app is deployed with today (closed beta, launch, Turnstile deferred, email stop, restore lock).
 const FREE_RUNS: Record<string, unknown>[] = [

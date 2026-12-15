@@ -1,4 +1,5 @@
 import Stripe from "stripe";
+import { isStripeAccountId } from "@/modules/billing/account-id";
 import { CATALOGUE, type CatalogueCode } from "@/modules/billing/catalogue";
 
 /**
@@ -20,7 +21,6 @@ export const PREFLIGHT_API_VERSION = "2026-11-18.endive" as const; // == STRIPE_
 export const PREFLIGHT_TIMEOUT_MS = 10_000;
 export const LIVE_ACCOUNT_ENV = "MAWICA_STRIPE_LIVE_ACCOUNT"; // == readiness.ts
 export const LIVE_PRICES_ENV = "MAWICA_STRIPE_LIVE_PRICE_IDS"; // == readiness.ts
-const ACCOUNT_RE = /^acct_[A-Za-z0-9]{16,32}$/; // == readiness.ts
 const PRICE_RE = /^price_[A-Za-z0-9]{8,64}$/; // == readiness.ts
 const RESTRICTED_LIVE_KEY = /^rk_live_[A-Za-z0-9]{16,255}$/; // == config.ts
 /** Anything shaped like a Stripe API key or webhook secret (scrubbed from every output line). */
@@ -324,7 +324,7 @@ export async function runPreflightChecks(key: string, config: PreflightConfig, m
 
   // ---- configuration (no network)
   const expected = config.expectedAccount?.trim() ?? "";
-  const accountConfigured = ACCOUNT_RE.test(expected);
+  const accountConfigured = isStripeAccountId(expected);
   if (accountConfigured) add("CONFIG_ACCOUNT", "PASS", "OK", `${LIVE_ACCOUNT_ENV} set (${maskAccount(expected)})`);
   else add("CONFIG_ACCOUNT", "FAIL", expected ? "MALFORMED" : "MISSING", `${LIVE_ACCOUNT_ENV} ${expected ? "is not an acct_ id" : "is not set"}`);
 
