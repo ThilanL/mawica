@@ -2,6 +2,7 @@ import "server-only";
 import { resolveStripeApiConfig } from "@/modules/billing/config";
 import { PAYMENT_GATES } from "@/modules/billing/flags";
 import { deployEnvOf } from "@/modules/billing/mode";
+import { isStripeAccountId } from "@/modules/billing/account-id";
 
 /**
  * P2B (WP-L, owner directive 10 December 2026): PRODUCTION billing readiness, split so that each capability depends only on what it
@@ -29,7 +30,6 @@ export const PRODUCTION_ORIGIN = "https://www.mawica.com";
 export const LIVE_ACCOUNT_ENV = "MAWICA_STRIPE_LIVE_ACCOUNT";
 /** Comma-separated `code=price_…` fingerprints of the live prices (configuration, not secrets), set after P3 provisioning. */
 export const LIVE_PRICES_ENV = "MAWICA_STRIPE_LIVE_PRICE_IDS";
-const ACCOUNT_RE = /^acct_[A-Za-z0-9]{16,32}$/;
 const PRICE_RE = /^price_[A-Za-z0-9]{8,64}$/;
 
 export type ProductionRefusal = "NOT_PRODUCTION" | "HOST" | "KEY" | "ACCOUNT_CONFIG" | "LIVE_PAYMENTS_OFF" | "TEST_ONLY_SWITCH";
@@ -47,7 +47,7 @@ export function productionEnvironmentCheck(env: Env = process.env): ProductionCh
   const key = resolveStripeApiConfig(env);
   if (!key.enabled || key.mode !== "live") return { ok: false, reason: "KEY" };
   const account = env[LIVE_ACCOUNT_ENV]?.trim() ?? "";
-  if (!ACCOUNT_RE.test(account)) return { ok: false, reason: "ACCOUNT_CONFIG" };
+  if (!isStripeAccountId(account)) return { ok: false, reason: "ACCOUNT_CONFIG" };
   if (!PAYMENT_GATES.livePayments) return { ok: false, reason: "LIVE_PAYMENTS_OFF" };
   if (env.MAWICA_ENV !== undefined || (env.STRIPE_TEST_CLOCK_ID ?? "") !== "" || env.MAWICA_TEST_BILLING_MODE !== undefined) return { ok: false, reason: "TEST_ONLY_SWITCH" };
   return { ok: true, account };

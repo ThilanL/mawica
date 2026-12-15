@@ -80,6 +80,9 @@ set -euo pipefail
 STAGING_SUBSCRIPTION="d5b6244c-44ac-49fb-9e93-a628acfea802"
 TENANT="82fd894e-62c7-4fc9-9773-4dc2ae8b2ee8"
 RG="rg-mawica-prod-aue"; LOCATION="australiaeast"; APP="ca-mawica-prd"; ENVN="cae-mawica-prd"
+# PG2B (N-2): the one Stripe account id rule, equal to the app (src/modules/billing/account-id.ts STRIPE_ACCOUNT_ID_RE) and to the ARM
+# length bounds of stripeLiveAccount in app.json and billing.json; tests/pg2b-billing-config-guards.test.ts keeps them equal.
+ACCT_RE='^acct_[A-Za-z0-9]{16,32}$'
 HERE="$(cd "$(dirname "$0")" && pwd)"; STG="$HERE/../staging"
 export AZURE_CONFIG_DIR="${AZURE_CONFIG_DIR:-$HOME/.azure-mawica}" AZURE_CORE_ONLY_SHOW_ERRORS=true
 MODE="${1:-status}"; TAG="${2:-}"
@@ -241,7 +244,7 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
   esac
   has_secret() { printf '%s' "$secrets" | python3 -I -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(sys.stdin) else 1)' "$1"; }
   if [[ -n "$sacct" ]]; then
-    [[ "$sacct" =~ ^acct_[A-Za-z0-9]{8,40}$ ]] || { echo "STOP: STRIPE_LIVE_ACCOUNT must be the live account id acct_... (or none)" >&2; exit 1; }
+    [[ "$sacct" =~ $ACCT_RE ]] || { echo "STOP: STRIPE_LIVE_ACCOUNT must be the live account id acct_... (16-32 letters or digits), or none" >&2; exit 1; }
     printf '%s' "$sprices" | python3 -I -c '
 import re, sys
 raw = sys.stdin.read().strip()
@@ -681,9 +684,25 @@ PY
     web_acct="$(tr -d '\r' <<<"$web_acct")"
     bacct="${STRIPE_LIVE_ACCOUNT:-$web_acct}"
     [[ -n "$bacct" && "$bacct" != none ]] || { echo "STOP: billing operations need the live Stripe account id: STRIPE_LIVE_ACCOUNT=acct_... (the web app has none yet)" >&2; exit 1; }
-    [[ "$bacct" =~ ^acct_[A-Za-z0-9]{16,32}$ ]] || { echo "STOP: STRIPE_LIVE_ACCOUNT must be the live account id acct_... (16-32 letters or digits)" >&2; exit 1; }
+    [[ "$bacct" =~ $ACCT_RE ]] || { echo "STOP: STRIPE_LIVE_ACCOUNT must be the live account id acct_... (16-32 letters or digits)" >&2; exit 1; }
     [[ -z "$web_acct" || "$web_acct" == "$bacct" ]] || { echo "STOP: STRIPE_LIVE_ACCOUNT differs from the web app's live billing account; billing jobs and the web app must verify the same account" >&2; exit 1; }
     echo "billing operations: live account $bacct ($([[ -n "${STRIPE_LIVE_ACCOUNT:-}" ]] && echo given || echo "carried from the web app"))."
+    # PG2B (N-1): every billing job references each Key Vault secret in billing.json variables('secretNames') (stripe-secret-key among
+    # them), so a missing one would fail at job creation. Fail closed BEFORE validate/what-if/create: the names come from the template
+    # itself, and the check lists secret NAMES and ATTRIBUTES (enabled, nbf, exp) through the management API (kv_secrets.py
+    # require-usable): a secret that is missing, disabled, expired, not yet valid or has unreadable attributes stops the run. No secret
+    # value is ever read (the control plane does not return values).
+    breq="$(python3 -I -c 'import json,sys; n=json.load(open(sys.argv[1]))["variables"]["secretNames"]; assert n and all(isinstance(x,str) and x for x in n); print(" ".join(n))' "$HERE/billing.json")" \
+      || { echo "STOP: could not read the required secret names from billing.json" >&2; exit 1; }
+    [[ -n "$(kv)" ]] || { echo "STOP: no Key Vault in $RG" >&2; exit 1; }
+    rc=0; kvout="$(python3 -I "$STG/kv_secrets.py" require-usable "$(kv_url)" $breq 2>&1 >/dev/null)" || rc=$?
+    case "$rc" in
+      0) echo "Key Vault: the billing jobs' secrets exist and are usable ($breq; names and attributes only, no value read)."
+         [[ -z "$kvout" ]] || echo "$kvout" ;;
+      5) echo "STOP: billing operations need these Key Vault secrets first: $(tr '\n' ' ' <<<"$kvout")-- store the live key with $0 stripe-secret" >&2; exit 1 ;;
+      6) echo "STOP: Key Vault secrets the billing jobs use are not usable: ${kvout#unusable: } -- fix or replace them in Key Vault first; nothing was deployed" >&2; exit 1 ;;
+      *) echo "STOP: could not list the Key Vault secrets; nothing was deployed (${kvout:-no detail})" >&2; exit 1 ;;
+    esac
     BILLING_ARGS=(--template-file "$HERE/billing.json" --parameters jobsImage="$(digest_ref mawica/jobs "$TAG")" existingSecrets="$(secrets_json)"
       enableSchedules="$([[ "${SCHEDULES:-}" == yes ]] && echo true || echo false)" operatorRegistry="${OPERATOR_REGISTRY:-[]}" stripeLiveAccount="$bacct")
     if [[ "$MODE" == billing-what-if ]]; then
