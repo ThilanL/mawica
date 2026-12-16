@@ -70,7 +70,7 @@ Stopping PostgreSQL when it's idle removes the AUD 27 compute cost (storage stay
 
 | Item | Change / finding |
 |---|---|
-| Node runtime | `Dockerfile` uses `node:24-bookworm-slim` (Node 22 on Azure's App Service reaches end of life on 30 Apr 2027) |
+| Node runtime | `Dockerfile` uses `node:24-bookworm-slim` (official image, via the ECR Public mirror) (Node 22 on Azure's App Service reaches end of life on 30 Apr 2027) |
 | Linux build | the multi-stage `Dockerfile` builds on Linux x64 in CI (sharp and Prisma native binaries); runs as non-root `node` on port 8080; a `migrate` target runs `prisma migrate deploy` |
 | Database connections | new `DATABASE_POOL_MAX` (default 10; staging 5) passed to the pg pool |
 | Secrets | runtime secrets come only from Key Vault references on the container app; build-time placeholders are non-secret |

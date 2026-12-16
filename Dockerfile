@@ -4,7 +4,9 @@
 #   docker build --target jobs -t mawica-jobs .                                                          # scheduled billing jobs (infra/staging/jobs.json)
 # No secrets are baked in: runtime values come from Container Apps secrets (Key Vault references) and env vars.
 
-FROM node:24-bookworm-slim AS deps
+# Official Docker image library/node, pulled from the AWS ECR Public mirror of Docker official images: anonymous Docker Hub pulls
+# from GitHub-hosted runners were refused (auth.docker.io 429). Same image index digest as docker.io/library/node:24-bookworm-slim.
+FROM public.ecr.aws/docker/library/node:24-bookworm-slim AS deps
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 # Prisma's migration engine needs OpenSSL, and verifies the database certificate against the system CA store (the slim image ships neither).
@@ -42,7 +44,7 @@ RUN DATABASE_URL="postgresql://build:build@127.0.0.1:5433/build" RATE_LIMIT_SALT
  && mkdir -p .next/standalone/public && cp -r public/. .next/standalone/public/ \
  && MAWICA_DEPLOY_ENV="$MAWICA_DEPLOY_ENV" npx tsx scripts/video-media-prune.mts .next/standalone/public
 
-FROM node:24-bookworm-slim AS runner
+FROM public.ecr.aws/docker/library/node:24-bookworm-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=8080
 COPY --from=build --chown=node:node /app/.next/standalone ./
