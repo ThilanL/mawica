@@ -4,17 +4,24 @@ import { Suspense } from "react";
 import { CreateWizard } from "@/components/create/CreateWizard";
 import { getSessionUser } from "@/modules/auth/session";
 import { SandboxModeBanner } from "@/components/billing/SandboxModeBanner";
+import { offeredVideoKeys } from "@/modules/templates/availability";
 import { premiumBillingAvailable, premiumCheckoutOpen, prepareStagingSandbox, stagingSandboxModeFor, stagingUserAllowed } from "@/modules/billing/purchase-gate";
 
 export const metadata: Metadata = { title: "Create a card | mawica.", description: "Choose a card, add a name and a message, then share it by link, WhatsApp or QR code.", alternates: { canonical: "/create" } };
 
+/**
+ * Decided on the server: held cards and (in public builds) unverified media rights never reach the page. Season windows are applied in
+ * the browser (the page is prerendered and has no clock) and again on publish.
+ */
+const videoKeys = () => offeredVideoKeys();
+
 export default function CreatePage() {
   // E2B: false in committed code (gates off), so the wizard never offers a purchase. Outside staging the page stays prerendered.
   // P2C/P2E: purchasePaused (billing path configured, kill switch closed) is also false in committed code.
-  if (process.env.MAWICA_DEPLOY_ENV !== "staging") return <CreateWizard purchaseEnabled={premiumCheckoutOpen()} purchasePaused={premiumBillingAvailable() && !premiumCheckoutOpen()} />;
+  if (process.env.MAWICA_DEPLOY_ENV !== "staging") return <CreateWizard purchaseEnabled={premiumCheckoutOpen()} purchasePaused={premiumBillingAvailable() && !premiumCheckoutOpen()} videoKeys={videoKeys()} />;
   // C-2: staging (MAWICA_DEPLOY_ENV=staging at build AND run time) decides per request, for allowlisted test users only.
   return (
-    <Suspense fallback={<CreateWizard purchaseEnabled={false} />}>
+    <Suspense fallback={<CreateWizard purchaseEnabled={false} videoKeys={videoKeys()} />}>
       <StagingCreate />
     </Suspense>
   );
@@ -25,7 +32,7 @@ async function StagingCreate() {
   await prepareStagingSandbox();
   const user = premiumBillingAvailable() ? await getSessionUser() : null;
   const allowed = stagingUserAllowed(user);
-  const wizard = <CreateWizard purchaseEnabled={premiumCheckoutOpen() && allowed} purchasePaused={premiumBillingAvailable() && !premiumCheckoutOpen() && allowed} />;
+  const wizard = <CreateWizard purchaseEnabled={premiumCheckoutOpen() && allowed} purchasePaused={premiumBillingAvailable() && !premiumCheckoutOpen() && allowed} videoKeys={videoKeys()} />;
   if (!stagingSandboxModeFor(user)) return wizard;
   return <><div className="mx-auto w-full max-w-3xl px-5 pt-6"><SandboxModeBanner /></div>{wizard}</>;
 }

@@ -10,7 +10,7 @@ import { ReportCard } from "@/components/cards/ReportCard";
 import { getPublishedCard } from "@/modules/cards/service";
 import { restoreLockActive } from "@/modules/account/restore-lock";
 import { resolveEffectiveMusic } from "@/modules/music/catalogue";
-import { getTemplate, isAnyTemplateKey } from "@/modules/templates/registry";
+import { getTemplate, isAnyTemplateKey, isVideoTemplateKey } from "@/modules/templates/registry";
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
@@ -30,6 +30,22 @@ export default async function CardPage({ params }: { params: Promise<{ slug: str
   const card = await getPublishedCard(slug);
   if (!card || !isAnyTemplateKey(card.templateKey)) notFound();
   const music = resolveEffectiveMusic(card.musicTrackId, card.templateKey);
+
+  if (isVideoTemplateKey(card.templateKey)) {
+    // Standard video card: the clip carries its own soundtrack (no background music player), and the message opens below the frame,
+    // so the page footer sits in normal flow under the card instead of over it.
+    return (
+      <div className="flex h-dvh flex-col bg-[#170f24]">
+        <main className="mx-auto min-h-0 w-full max-w-xl flex-1">
+          <CardPlayer card={{ templateKey: card.templateKey, recipientName: card.recipientName, senderName: card.senderName, message: card.message, media: null }} />
+        </main>
+        <footer className="flex shrink-0 items-center justify-center gap-4 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <Link href="/create" className="text-sm text-ivory/70 underline underline-offset-4 hover:text-ivory">Make your own</Link>
+          <ReportCard slug={card.slug} />
+        </footer>
+      </div>
+    );
+  }
 
   return (
     <div className="relative h-dvh bg-midnight">

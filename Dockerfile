@@ -17,6 +17,12 @@ RUN npm ci --no-audit --no-fund
 
 FROM deps AS build
 COPY . .
+# Standard video cards are Git LFS objects: refuse to build an image that would ship LFS pointer files instead of playable MP4s
+# (the checkout must fetch LFS content: actions/checkout lfs: true, or git lfs pull locally). docs/standard-video-cards/GIT-LFS.md
+RUN if [ -d public/art/cards/video ]; then \
+      bad=$(find public/art/cards/video -name '*.mp4' -size -2k -exec grep -l '^version https://git-lfs' {} + 2>/dev/null || true); \
+      if [ -n "$bad" ]; then echo "Git LFS pointer files instead of video (run git lfs pull):"; echo "$bad"; exit 1; fi; \
+    fi
 # NEXT_PUBLIC_SITE_URL is inlined into pages at build time, so each environment gets its own build.
 ARG NEXT_PUBLIC_SITE_URL
 # 1 = staging/preview build: X-Robots-Tag noindex, robots.txt disallows all, empty sitemap. Unset for production.
@@ -33,7 +39,8 @@ RUN DATABASE_URL="postgresql://build:build@127.0.0.1:5433/build" RATE_LIMIT_SALT
     MAWICA_DEPLOY_ENV="$MAWICA_DEPLOY_ENV" \
     MAWICA_NOINDEX="$MAWICA_NOINDEX" npm run build \
  && mkdir -p .next/standalone/.next/static && cp -r .next/static/. .next/standalone/.next/static/ \
- && mkdir -p .next/standalone/public && cp -r public/. .next/standalone/public/
+ && mkdir -p .next/standalone/public && cp -r public/. .next/standalone/public/ \
+ && MAWICA_DEPLOY_ENV="$MAWICA_DEPLOY_ENV" npx tsx scripts/video-media-prune.mts .next/standalone/public
 
 FROM node:24-bookworm-slim AS runner
 WORKDIR /app

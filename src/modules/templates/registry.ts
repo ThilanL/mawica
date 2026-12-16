@@ -2,7 +2,9 @@
  * Data-driven card templates. Adding a card = add an entry here and a scene
  * component in src/components/cards/scenes (registered in scenes/index.ts).
  * Nothing here touches the database.
+ * Standard VIDEO cards are data only (video-catalogue.data.ts, one shared player): see docs/standard-video-cards/.
  */
+import { VIDEO_TEMPLATE_KEYS, videoCardData, type VideoTemplateKey } from "./video-catalogue.data";
 export const TEMPLATE_KEYS = [
   "snow-globe",
   "christmas-tree",
@@ -66,8 +68,15 @@ export const isTemplateKey = (v: string): v is TemplateKey => (TEMPLATE_KEYS as 
  */
 export const PREMIUM_TEMPLATE_KEYS = ["lumis-wish", "lumis-wish-cinema"] as const;
 export type PremiumTemplateKey = (typeof PREMIUM_TEMPLATE_KEYS)[number];
-export type AnyTemplateKey = TemplateKey | PremiumTemplateKey;
+export type { VideoTemplateKey };
+export type AnyTemplateKey = TemplateKey | PremiumTemplateKey | VideoTemplateKey;
+/** The eight scene and premium cards (unchanged). */
 export const ALL_TEMPLATE_KEYS = [...TEMPLATE_KEYS, ...PREMIUM_TEMPLATE_KEYS] as const;
+/**
+ * Every key a card can be stored or rendered with: the eight cards plus every registered video card, including held, archived and
+ * out-of-season ones, so an existing link never breaks. Whether a key may be chosen or published is availability.ts's decision.
+ */
+export const RENDERABLE_TEMPLATE_KEYS = [...ALL_TEMPLATE_KEYS, ...VIDEO_TEMPLATE_KEYS] as const;
 
 export type PremiumCardTemplate = Omit<CardTemplate, "key" | "occasion"> & { key: PremiumTemplateKey; occasion: "Any occasion" };
 
@@ -91,9 +100,20 @@ export const MEDIA_TEMPLATE_KEYS: readonly AnyTemplateKey[] = ["lumis-wish-cinem
 export const templateAllowsMedia = (key: string) => (MEDIA_TEMPLATE_KEYS as readonly string[]).includes(key);
 
 export const isPremiumTemplateKey = (v: string): v is PremiumTemplateKey => (PREMIUM_TEMPLATE_KEYS as readonly string[]).includes(v);
-export const isAnyTemplateKey = (v: string): v is AnyTemplateKey => isTemplateKey(v) || isPremiumTemplateKey(v);
-/** Template data for any card (standard or premium). */
-export const getTemplate = (key: AnyTemplateKey): CardTemplate | PremiumCardTemplate => (isPremiumTemplateKey(key) ? premiumTemplates[key] : templates[key]);
+/** STANDARD video greeting cards (docs/standard-video-cards). Never premium: they are not in PREMIUM_TEMPLATE_KEYS. */
+export const isVideoTemplateKey = (v: string): v is VideoTemplateKey => Object.hasOwn(videoCardData, v);
+export const isAnyTemplateKey = (v: string): v is AnyTemplateKey => isTemplateKey(v) || isPremiumTemplateKey(v) || isVideoTemplateKey(v);
+
+/** Video cards seen through the common template shape (greeting = the greeting that is part of the video). */
+export type VideoCardTemplate = Omit<CardTemplate, "key" | "occasion"> & { key: VideoTemplateKey; occasion: string };
+const videoTemplate = (key: VideoTemplateKey): VideoCardTemplate => {
+  const v = videoCardData[key];
+  return { key, title: v.title, occasion: v.occasion, description: v.description, greeting: v.embeddedGreeting, defaultMessage: v.defaultMessage };
+};
+
+/** Template data for any card (standard scene, premium or standard video). */
+export const getTemplate = (key: AnyTemplateKey): CardTemplate | PremiumCardTemplate | VideoCardTemplate =>
+  isPremiumTemplateKey(key) ? premiumTemplates[key] : isVideoTemplateKey(key) ? videoTemplate(key) : templates[key];
 
 export type CardTierName = "STANDARD" | "PREMIUM";
 export function templateTier(key: string): CardTierName {

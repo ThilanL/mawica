@@ -1,6 +1,9 @@
 import dynamic from "next/dynamic";
 import { Hero } from "@/components/landing/Hero";
 import { CardPreviews } from "@/components/landing/CardPreviews";
+import { VideoCollection } from "@/components/landing/VideoCollection";
+import { offeredVideoKeys } from "@/modules/templates/availability";
+import { videoEntriesFor } from "@/modules/templates/catalogue";
 
 /**
  * Hero + card grid stay in the first paint path.
@@ -28,6 +31,7 @@ export default function Home() {
     <>
       <Hero />
       <CardPreviews />
+      <VideoCollection entries={videoEntriesFor(offeredVideoKeys())} />
       <MeetLumi />
       <HowItWorks />
       <RecipientShowcase />

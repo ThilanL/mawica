@@ -3,7 +3,7 @@
  * Audio files live at public/music/<id>.mp3. The owner declared on 8 Dec 2026 that these Suno tracks were made on a paid Pro or
  * Premier plan (MAWICA-ASSET-LICENSING-REGISTER.md). Invoices are not in the repo. "none" remains a valid choice.
  */
-import { getTemplate, isAnyTemplateKey, isTemplateKey } from "@/modules/templates/registry";
+import { getTemplate, isAnyTemplateKey, isTemplateKey, isVideoTemplateKey } from "@/modules/templates/registry";
 
 export const MUSIC_NONE = "none" as const;
 
@@ -98,6 +98,8 @@ export function resolveEffectiveMusic(
   musicTrackId: string | null | undefined,
   templateKey: string,
 ): { trackId: MusicTrackId | null; track: MusicTrack | null; source: "selected" | "none" | "historical-christmas" | "silent" } {
+  // Video cards play their own soundtrack: never layer a second track over them, whatever is stored.
+  if (isVideoTemplateKey(templateKey)) return { trackId: MUSIC_NONE, track: null, source: "none" };
   if (musicTrackId === MUSIC_NONE) {
     return { trackId: MUSIC_NONE, track: null, source: "none" };
   }

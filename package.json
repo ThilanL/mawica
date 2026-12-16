@@ -14,6 +14,7 @@
     "admin": "tsx scripts/admin.mts",
     "ops": "tsx --conditions=react-server scripts/ops.mts",
     "art:check": "tsx scripts/check-art.mts",
+    "video-cards": "tsx scripts/video-cards.mts",
     "test": "vitest run",
     "delivery:worker": "tsx --conditions=react-server scripts/delivery-worker.mts",
     "billing:sweep": "tsx --conditions=react-server scripts/e2b-sweep.mts",

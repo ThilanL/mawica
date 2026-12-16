@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { allCelebrations, celebrations, HERO_VIDEO_ENABLED } from "@/content/celebrations";
 import { finalCtaArt } from "@/content/finalCta";
 import { listActiveMusicTracks } from "@/modules/music/catalogue";
+import { videoCardData } from "@/modules/templates/video-catalogue.data";
 
 // Public asset inventory: every public file the site refers to exists and ships in the production image (.dockerignore does not
 // exclude it), and every excluded public file is either unreferenced or on the explicit "switched off" list below.
@@ -56,7 +57,13 @@ describe("public asset inventory", () => {
     expect([...prefixes.keys()]).toEqual(expect.arrayContaining(["/art/catalogue/", "/models/snow-globe/"]));
   });
   it("every referenced public file exists on disk", () => {
-    const missing = [...literal.keys()].filter((p) => !existsSync(path.join(root, "public", p)));
+    // Held video cards keep their catalogue entries (with checksums) but, by design, not their media: it is kept outside the
+    // repository and never published (docs/standard-video-cards). Those exact paths must be ABSENT; every other path must exist.
+    const heldMedia = new Set(Object.values(videoCardData).filter((v) => v.status === "held")
+      .flatMap((v) => [v.asset.video.src, v.asset.poster.src, ...(v.asset.light ? [v.asset.light.src] : [])]));
+    expect(heldMedia.size).toBe(6);
+    for (const p of heldMedia) expect(existsSync(path.join(root, "public", p)), p).toBe(false);
+    const missing = [...literal.keys()].filter((p) => !heldMedia.has(p) && !existsSync(path.join(root, "public", p)));
     expect(missing).toEqual([]);
     for (const p of prefixes.keys()) expect(existsSync(path.join(root, "public", p)), p).toBe(true);
   });

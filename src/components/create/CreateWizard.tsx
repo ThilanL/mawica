@@ -1,11 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { MusicField } from "@/components/create/MusicField";
+import { FilterChips, VideoChoiceTile, useToday } from "@/components/catalogue/VideoTiles";
+import { entryInSeason, matchesFilter, videoEntriesFor, visibleFilters, type FilterOption, type SceneCatalogueEntry } from "@/modules/templates/catalogue";
 import { CardArt } from "@/components/landing/CardArt";
 import { Button } from "@/components/ui/Button";
 import { BuyPremiumPass, PurchasesPausedNote } from "@/components/billing/BuyPremiumPass";
@@ -15,7 +17,7 @@ import { LIMITS } from "@/modules/cards/schema";
 import { hasTemporaryArtwork } from "@/content/artwork";
 import { SCHEDULING_GATES } from "@/modules/scheduling/flags";
 import { defaultMusicForTemplate, isMusicTrackId, type MusicTrackId } from "@/modules/music/catalogue";
-import { ALL_TEMPLATE_KEYS, getTemplate, isAnyTemplateKey, isPremiumTemplateKey, premiumTemplates, templateAllowsMedia, templates, type AnyTemplateKey, type PremiumTemplateKey, type TemplateKey } from "@/modules/templates/registry";
+import { ALL_TEMPLATE_KEYS, TEMPLATE_KEYS, getTemplate, isAnyTemplateKey, isPremiumTemplateKey, isTemplateKey, isVideoTemplateKey, premiumTemplates, templateAllowsMedia, templates, type AnyTemplateKey, type PremiumTemplateKey } from "@/modules/templates/registry";
 
 // Scheduling UI (time-zone engine + form) is only needed after "Schedule for later" is chosen: keep it out of the first /create bundle.
 const SchedulePanel = dynamic(() => import("@/components/schedule/SchedulePanel").then((m) => m.SchedulePanel), {
@@ -64,7 +66,12 @@ const inputCls = "mt-2 block w-full rounded-2xl border border-midnight/25 bg-whi
  * `purchaseEnabled`: the server's purchase gates (false in committed code). `purchasePaused` (P2C/P2E): the billing path is configured
  * but the kill switch has paused new purchases, so a member with no premium credit is told why no pass is offered (false in committed code).
  */
-export function CreateWizard({ purchaseEnabled = false, purchasePaused = false }: { purchaseEnabled?: boolean; purchasePaused?: boolean } = {}) {
+/**
+ * `videoKeys`: the STANDARD video cards the server says may be chosen now (availability.ts: held cards, season windows and the rights
+ * gate are decided there, and again on publish). Empty in public builds until the media rights are verified: the creator then
+ * renders exactly as before.
+ */
+export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, videoKeys = [] }: { purchaseEnabled?: boolean; purchasePaused?: boolean; videoKeys?: readonly string[] } = {}) {
   const router = useRouter();
   const [step, setStep] = useState<Step>("choose");
   const [templateKey, setTemplateKey] = useState<AnyTemplateKey>("snow-globe");
@@ -77,6 +84,20 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false }
   const [confirming, setConfirming] = useState(false);
   const [mode, setMode] = useState<"now" | "later">("now");
   const premium = isPremiumTemplateKey(templateKey);
+  const isVideo = isVideoTemplateKey(templateKey);
+  const today = useToday();
+  const offered = useMemo(() => videoEntriesFor(videoKeys), [videoKeys]);
+  const videos = useMemo(() => offered.filter((e) => entryInSeason(e, today)), [offered, today]);
+  const [filter, setFilter] = useState<FilterOption["id"]>("all");
+  const scenes = useMemo<SceneCatalogueEntry[]>(() => TEMPLATE_KEYS.map((k) => ({ kind: "scene", key: k, title: templates[k].title, occasion: templates[k].occasion, description: templates[k].description, filters: [templates[k].occasion === "Christmas" ? "christmas" : "new-year"] })), []);
+  const filters = useMemo(() => visibleFilters([...scenes, ...videos], ALL_TEMPLATE_KEYS.length - TEMPLATE_KEYS.length), [scenes, videos]);
+  const shownScenes = scenes.filter((e) => matchesFilter(e, filter));
+  const showPremium = filter === "all";
+  const shownVideos = videos.filter((e) => matchesFilter(e, filter));
+  // Radio order = what is on screen. The selected card keeps the tab stop; if a filter hides it, the first visible card takes it.
+  const visibleKeys = [...shownScenes.map((e) => e.key), ...(showPremium ? [...ALL_TEMPLATE_KEYS].filter(isPremiumTemplateKey).reverse() : []), ...shownVideos.map((e) => e.key)] as AnyTemplateKey[];
+  const tabKey = visibleKeys.includes(templateKey) ? templateKey : visibleKeys[0];
+  const selectableKey = useCallback((k: string): k is AnyTemplateKey => isAnyTemplateKey(k) && (!isVideoTemplateKey(k) || videos.some((v) => v.key === k)), [videos]);
   const photo = usePhoto(member.state === "member");
   const mediaAllowed = templateAllowsMedia(templateKey);
   const honeypot = useRef<HTMLInputElement>(null);
@@ -113,6 +134,18 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false }
     return () => { live = false; };
   }, []);
 
+  // `/create?card=<key>` (homepage tiles): start with that card chosen, if it may be chosen. A restored draft below still wins.
+  useEffect(() => {
+    const k = new URLSearchParams(window.location.search).get("card");
+    if (!k || !selectableKey(k) || k === templateKey) return;
+    const t = window.setTimeout(() => {
+      chooseTemplate(k);
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(`[role="radio"][data-key="${k}"]`)?.scrollIntoView({ block: "center" }));
+    }, 0);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once on mount
+  }, []);
+
   // After signing in from Publish / Schedule / photo, restore the draft (tab sessionStorage only; removed on read). Never auto-publishes.
   useEffect(() => {
     const t = window.setTimeout(() => {
@@ -121,7 +154,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false }
         if (!raw) return;
         window.sessionStorage.removeItem(DRAFT_KEY);
         const d = JSON.parse(raw) as { templateKey?: string; fields?: Partial<Fields>; mode?: string; mediaId?: string; musicTrackId?: string; publishKey?: string };
-        if (!d.templateKey || !isAnyTemplateKey(d.templateKey) || !d.fields) return;
+        if (!d.templateKey || !selectableKey(d.templateKey) || !d.fields) return;
         const f = d.fields;
         if ([f.recipientName, f.senderName, f.message].some((v) => typeof v !== "string")) return;
         setTemplateKey(d.templateKey);
@@ -183,7 +216,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false }
 
   // Radio-group keyboard pattern: one tab stop, arrow keys move and select.
   function onRadioKeys(e: React.KeyboardEvent<HTMLDivElement>) {
-    const keys = [...ALL_TEMPLATE_KEYS] as AnyTemplateKey[];
+    const keys = videos.length ? visibleKeys : ([...ALL_TEMPLATE_KEYS] as AnyTemplateKey[]);
     const i = keys.indexOf(templateKey);
     const step = ["ArrowRight", "ArrowDown"].includes(e.key) ? 1 : ["ArrowLeft", "ArrowUp"].includes(e.key) ? -1 : 0;
     if (!step) return;
@@ -231,7 +264,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false }
         setStep("published");
       } else if (res.status === 400 && data.errors) {
         setErrors(data.errors);
-        setStep("personalise");
+        setStep(data.errors.templateKey ? "choose" : "personalise"); // a card that stopped being available: choose another
       } else if (res.status === 401 && data.code === "SIGN_IN_REQUIRED") {
         // Session missing or expired mid-flow: keep the draft and use the same OTP path as guests. Never invent a guest card.
         signInToPublish();
@@ -291,7 +324,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false }
         </div>
       )}
 
-      {step === "choose" && (
+      {step === "choose" && videos.length === 0 && (
         <section aria-labelledby="choose-h">
           <h1 id="choose-h" className="text-center font-display text-4xl sm:text-5xl">Choose your card</h1>
           <p className="mt-3 text-center text-ink-soft">Four Christmas cards and two for New Year.</p>
@@ -314,6 +347,44 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false }
         </section>
       )}
 
+      {step === "choose" && videos.length > 0 && (
+        <section aria-labelledby="choose-h">
+          <h1 id="choose-h" className="text-center font-display text-4xl sm:text-5xl">Choose your card</h1>
+          <p className="mt-3 text-center text-ink-soft">{filters[0].count} cards for birthdays, Christmas, New Year and more.</p>
+          <div className="mt-8"><FilterChips options={filters} value={filter} onChange={setFilter} label="Show cards for" /></div>
+          <p role="status" className="sr-only">{visibleKeys.length} cards shown</p>
+          <div role="radiogroup" aria-label="Card template" onKeyDown={onRadioKeys} className="mt-10">
+            {(shownScenes.length > 0 || showPremium) && (
+              <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                {shownScenes.map((t: { key: (typeof TEMPLATE_KEYS)[number] }) => { const tt = templates[t.key]; return (
+              <button key={tt.key} type="button" role="radio" aria-checked={templateKey === tt.key} tabIndex={tabKey === tt.key ? 0 : -1} data-key={tt.key} onClick={() => chooseTemplate(tt.key)}
+                className={`overflow-hidden rounded-[1.5rem] bg-white text-left shadow-soft ring-2 transition ${templateKey === tt.key ? "ring-lavender" : "ring-transparent hover:ring-midnight/10"}`}>
+                <CardArt theme={tt.key} ratio="16x10" className="aspect-[16/10]" />
+                <div className="p-5">
+                  <p className="text-xs font-semibold uppercase tracking-[0.2em]" style={{ color: "#6c4fb5" }}>{tt.occasion}</p>
+                  <p className="mt-1 font-display text-xl">{tt.title}</p>
+                  <p className="mt-1 text-sm text-ink-soft">{tt.description}</p>
+                </div>
+              </button>
+            ); })}
+                {showPremium && <PremiumChoice tkey="lumis-wish-cinema" selected={templateKey === "lumis-wish-cinema"} focusable={tabKey === "lumis-wish-cinema"} onChoose={() => chooseTemplate("lumis-wish-cinema")} member={member} badge="3D · New" />}
+                {showPremium && <PremiumChoice tkey="lumis-wish" selected={templateKey === "lumis-wish"} focusable={tabKey === "lumis-wish"} onChoose={() => chooseTemplate("lumis-wish")} member={member} />}
+              </div>
+            )}
+            {shownVideos.length > 0 && (
+              <>
+                <h2 className={`font-display text-2xl sm:text-3xl ${shownScenes.length > 0 || showPremium ? "mt-14" : ""}`}>Video cards</h2>
+                <p className="mt-1 text-sm text-ink-soft">AI-generated animations, each with its own music. Add your message and it appears when the video ends.</p>
+                <ul role="presentation" className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
+                  {shownVideos.map((e) => <VideoChoiceTile key={e.key} entry={e} selected={templateKey === e.key} focusable={tabKey === e.key} onChoose={() => chooseTemplate(e.key as AnyTemplateKey)} />)}
+                </ul>
+              </>
+            )}
+          </div>
+          <div className="sticky bottom-4 z-10 mt-10 flex justify-center"><Button onClick={() => setStep("personalise")}>{premium ? `Continue with ${premiumTemplates[templateKey as PremiumTemplateKey].title}` : `Continue with ${getTemplate(templateKey).title}`}</Button></div>
+        </section>
+      )}
+
       {step === "personalise" && (
         <form onSubmit={toPreview} noValidate className="mx-auto max-w-xl" aria-labelledby="pers-h">
           <h1 id="pers-h" className="text-center font-display text-4xl sm:text-5xl">Make it personal</h1>
@@ -330,7 +401,9 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false }
               {(p) => <textarea {...p} value={fields.message} onChange={set("message")} maxLength={LIMITS.message} rows={6} className={inputCls} />}
             </Field>
             {mediaAllowed && <PhotoField photo={photo} member={member} onSignIn={signInToPublish} />}
-            <MusicField value={musicTrackId} onChange={setMusicTrackId} />
+            {isVideo
+              ? <p className="rounded-2xl bg-white/70 px-4 py-3 text-sm text-ink-soft ring-1 ring-midnight/10">This video card plays its own soundtrack, so there&rsquo;s no background music to choose.</p>
+              : <MusicField value={musicTrackId} onChange={setMusicTrackId} />}
             <div aria-hidden className="absolute -left-[9999px]"><label>Website<input ref={honeypot} tabIndex={-1} autoComplete="off" name="website" /></label></div>
           </div>
           <div className="mt-10 flex justify-between gap-3">
@@ -344,8 +417,8 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false }
         <section aria-labelledby="prev-h" className="text-center">
           <h1 id="prev-h" className="font-display text-4xl sm:text-5xl">Preview your card</h1>
           <p className="mt-3 text-ink-soft">This is what {fields.recipientName} will see.</p>
-          {!premium && hasTemporaryArtwork(templateKey as TemplateKey) && <p className="mt-1 text-sm text-ink-soft/80">Illustration is temporary while final artwork is produced.</p>}
-          <div className="mx-auto mt-8 aspect-[9/16] max-h-[70dvh] w-auto overflow-hidden rounded-[2.2rem] bg-midnight shadow-lift ring-8 ring-midnight" style={{ maxWidth: "min(100%, 24rem)" }}>
+          {isTemplateKey(templateKey) && hasTemporaryArtwork(templateKey) && <p className="mt-1 text-sm text-ink-soft/80">Illustration is temporary while final artwork is produced.</p>}
+          <div className={`mx-auto mt-8 ${isVideo ? "aspect-[4/7] max-h-[78dvh]" : "aspect-[9/16] max-h-[70dvh]"} w-auto overflow-hidden rounded-[2.2rem] bg-midnight shadow-lift ring-8 ring-midnight`} style={{ maxWidth: "min(100%, 24rem)" }}>
             <CardPlayer compact card={{ templateKey, ...fields, media: mediaAllowed ? photo.preview : null }} />
           </div>
           {/* Launch gate: "Schedule for later" is hidden while there is no delivery worker in production (scheduling/flags.ts). */}
@@ -461,14 +534,14 @@ export function StandardPublish({ member, busy, onEdit, onPublish, onSignIn }: {
   );
 }
 
-function PremiumChoice({ tkey, selected, onChoose, member, badge }: { tkey: PremiumTemplateKey; selected: boolean; onChoose: () => void; member: Member; badge?: string }) {
+function PremiumChoice({ tkey, selected, focusable = selected, onChoose, member, badge }: { tkey: PremiumTemplateKey; selected: boolean; focusable?: boolean; onChoose: () => void; member: Member; badge?: string }) {
   const t = premiumTemplates[tkey];
   const note =
     member.state === "member"
       ? member.premium > 0 ? `You have ${member.premium} premium credit${member.premium === 1 ? "" : "s"}.` : member.passes > 0 ? `You have ${member.passes} premium pass${member.passes === 1 ? "" : "es"}.` : "You have no premium credits left. You can still preview it."
       : member.state === "guest" ? "Sign in to publish. Previewing is free." : "Sign in to publish. Previewing is free.";
   return (
-    <button type="button" role="radio" aria-checked={selected} tabIndex={selected ? 0 : -1} data-key={tkey} onClick={onChoose}
+    <button type="button" role="radio" aria-checked={selected} tabIndex={focusable ? 0 : -1} data-key={tkey} onClick={onChoose}
       className={`group relative overflow-hidden rounded-[1.5rem] bg-[linear-gradient(135deg,#3a2556,#2a1b3d_60%,#22152f)] text-left text-ivory shadow-lift ring-2 transition sm:col-span-2 lg:col-span-3 ${selected ? "ring-gold" : "ring-transparent hover:ring-white/30"}`}>
       <div aria-hidden className="pointer-events-none absolute -right-10 -top-16 size-56 rounded-full bg-lavender/30 blur-3xl" />
       <div aria-hidden className="pointer-events-none absolute -bottom-20 left-10 size-48 rounded-full bg-rose/25 blur-3xl" />
