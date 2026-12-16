@@ -22,7 +22,10 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:17
+        # The official Docker Hub image (library/postgres), pulled from the AWS ECR Public mirror of Docker official images: anonymous
+        # Docker Hub pulls from hosted runners were refused (auth.docker.io 429), and this needs no registry login. Same image index
+        # digest as docker.io/library/postgres:17 (checked 17 Dec 2026).
+        image: public.ecr.aws/docker/library/postgres:17
         env:
           POSTGRES_USER: mawica_app
           POSTGRES_PASSWORD: ci_only_password
