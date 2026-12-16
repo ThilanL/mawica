@@ -423,6 +423,46 @@ body {
 @media (prefers-reduced-motion: reduce) { .stg-panel { transition: none; } .stg-count { animation: none; } }
 .stg-bare .stg-panel, .stg-bare button, .stg-bare .stg-count, .stg-bare .cin-end { display: none !important; }
 
+/* ---- Standard video cards (components/cards/video/VideoCardPlayer). The portrait clip is letterboxed (never stretched or cropped);
+   the personal message opens in its own panel BELOW the frame, so it never covers the greeting that is part of the video. ---- */
+.vcard { container-type: size; position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; height: 100%; width: 100%; background: #170f24; color: #fff7ee; }
+.vcard-stage { position: relative; min-height: 0; overflow: hidden; }
+.vcard-media, .vcard-poster { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #170f24; }
+.vcard-poster { z-index: 1; transition: opacity 0.4s ease; }
+.vcard-hide { opacity: 0; pointer-events: none; }
+.vcard-ai-note { position: absolute; z-index: 3; top: 0.6rem; left: 0.6rem; margin: 0; padding: 0.15rem 0.55rem; border-radius: 9999px; font-size: 0.68rem; line-height: 1.4; letter-spacing: 0.02em; color: rgb(255 247 238 / 0.82); background: rgb(23 15 36 / 0.42); pointer-events: none; }
+/* Lower third: the greetings in these videos sit in the upper and middle part of the frame, so the play control never covers them. */
+.vcard-big-play { position: absolute; z-index: 4; left: 50%; top: 76%; transform: translate(-50%, -50%); display: inline-flex; align-items: center; gap: 0.6rem; min-height: 56px; padding: 0 1.6rem 0 1.25rem; border-radius: 9999px; font-weight: 600; font-size: 1.05rem; color: #2a1b3d; background: linear-gradient(100deg, #f4c371, #ffe9b8 45%, #f0a9cf); box-shadow: 0 10px 34px rgb(0 0 0 / 0.38), 0 0 0 6px rgb(255 247 238 / 0.16); transition: transform 0.2s ease; }
+.vcard-big-play:hover { transform: translate(-50%, -50%) scale(1.04); }
+.vcard-big-play:focus-visible { outline: 3px solid #f0a9cf; outline-offset: 4px; }
+.vcard-loading { position: absolute; z-index: 4; left: 50%; top: 76%; transform: translate(-50%, -50%); margin: 0; display: inline-flex; align-items: center; gap: 0.6rem; padding: 0.55rem 1rem; border-radius: 9999px; font-size: 0.9rem; background: rgb(23 15 36 / 0.72); backdrop-filter: blur(6px); }
+.vcard-spinner { width: 1.1rem; height: 1.1rem; border-radius: 9999px; border: 2px solid rgb(255 247 238 / 0.3); border-top-color: #f4c371; animation: vcard-spin 0.9s linear infinite; }
+@keyframes vcard-spin { to { transform: rotate(360deg); } }
+.vcard-error { position: absolute; z-index: 4; left: 50%; bottom: 4.5rem; transform: translateX(-50%); width: min(calc(100% - 2rem), 22rem); margin: 0; padding: 0.7rem 1rem; text-align: center; border-radius: 1rem; font-size: 0.9rem; background: rgb(23 15 36 / 0.86); box-shadow: inset 0 0 0 1px rgb(240 169 207 / 0.45); }
+.vcard-bar { position: absolute; z-index: 5; inset: 0.75rem 0.75rem auto; display: flex; flex-wrap: wrap; gap: 0.5rem; pointer-events: none; }
+.vcard-bar > * { pointer-events: auto; }
+.vcard-compact .vcard-bar { inset: 0.5rem 0.5rem auto; gap: 0.35rem; }
+.vcard-compact .vcard-bar .cin-pill { min-height: 36px; padding: 0 0.8rem; font-size: 0.78rem; }
+.vcard-message { max-height: 0; overflow: hidden; opacity: 0; transition: max-height 0.8s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.6s ease 0.2s; background: linear-gradient(180deg, #21132f, #1a0e26); box-shadow: inset 0 1px 0 rgb(244 195 113 / 0.35); }
+.vcard[data-revealed] .vcard-message { max-height: 42cqh; opacity: 1; overflow-y: auto; overscroll-behavior: contain; }
+.vcard-message-inner { width: min(100%, 32rem); margin: 0 auto; padding: 1rem 1.25rem 1.1rem; text-align: center; }
+.vcard-text { max-height: none; margin-top: 0.4rem; }
+.vcard-text p { margin: 0; }
+.vcard-compact .vcard-message-inner { padding: 0.7rem 0.9rem 0.8rem; }
+.vcard-compact .vcard-text { font-size: 0.88rem; }
+.vcard-noscript { padding: 1rem 1.25rem; text-align: center; }
+@media (prefers-reduced-motion: reduce) {
+  .vcard-message, .vcard-poster { transition: none; }
+  .vcard-big-play, .vcard-big-play:hover { transition: none; transform: translate(-50%, -50%); }
+  .vcard-spinner { animation-duration: 2.4s; }
+}
+/* Catalogue tiles: poster first; a tile's own preview plays muted and only after a tap. */
+.vtile-media { position: relative; aspect-ratio: 4 / 7; overflow: hidden; background: #2a1b3d; }
+.vtile-media > img, .vtile-media > video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.vtile-play { position: absolute; z-index: 2; right: 0.6rem; bottom: 0.6rem; display: inline-grid; place-items: center; width: 2.6rem; height: 2.6rem; border-radius: 9999px; color: #fff7ee; background: rgb(23 15 36 / 0.62); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.35); backdrop-filter: blur(6px); transition: background 0.2s; }
+.vtile-play:hover { background: rgb(23 15 36 / 0.82); }
+.vtile-play:focus-visible { outline: 3px solid #f0a9cf; outline-offset: 3px; }
+
 /* AR overlay (Phase AR-1b): the WebXR dom-overlay root. Outside a session it covers the page only to show an error. */
 .ar-overlay { position: fixed; inset: 0; z-index: 60; pointer-events: none; color: #fff7ee; font-family: var(--font-jakarta), system-ui, sans-serif; }
 .ar-overlay[hidden] { display: none; }

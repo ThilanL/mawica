@@ -54,6 +54,18 @@ jobs:
       ACR_LOGIN: ${{ vars.PROD_ACR_LOGIN }}
     steps:
       - uses: actions/checkout@v4
+      # Standard video card MP4s are Git LFS objects (.gitattributes, docs/standard-video-cards/GIT-LFS.md). They are restored from the
+      # Actions cache keyed on the LFS object list, so a run downloads only objects the cache lacks (LFS bandwidth counts against
+      # the account quota). Without them the checkout holds pointer files and the build fails on purpose (Dockerfile guard,
+      # tests/video-cards-assets.test.ts).
+      - name: Git LFS object list (cache key)
+        run: git lfs ls-files --long | cut -d' ' -f1 | sort > .lfs-assets-id
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-assets-id') }}
+      - name: Git LFS objects (from the cache; fetches only what is missing)
+        run: git lfs pull && rm .lfs-assets-id
       - name: Require repository variables
         run: |
           for v in "${{ vars.PROD_URL }}" "${{ vars.PROD_AZURE_CLIENT_ID }}" "${{ vars.PROD_AZURE_SUBSCRIPTION_ID }}" "${{ vars.AZURE_TENANT_ID }}" "$ACR_LOGIN"; do

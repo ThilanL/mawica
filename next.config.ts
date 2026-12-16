@@ -62,6 +62,12 @@ const nextConfig: NextConfig = {
         source: "/art/:path*",
         headers: [{ key: "Cache-Control", value: "public, max-age=86400, stale-while-revalidate=604800" }],
       },
+      // Standard video cards: every file lives under a versioned folder (/art/cards/video/<key>/v<n>/) and is never changed in place
+      // (a new poster or clip is a new version), so a year's immutable cache is safe. After the /art rule above: the later rule wins.
+      {
+        source: "/art/cards/video/:path*",
+        headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+      },
     ];
   },
   cacheComponents: true,

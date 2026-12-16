@@ -22,7 +22,10 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:17
+        # The official Docker Hub image (library/postgres), pulled from the AWS ECR Public mirror of Docker official images: anonymous
+        # Docker Hub pulls from hosted runners were refused (auth.docker.io 429), and this needs no registry login. Same image index
+        # digest as docker.io/library/postgres:17 (checked 17 Dec 2026).
+        image: public.ecr.aws/docker/library/postgres:17
         env:
           POSTGRES_USER: mawica_app
           POSTGRES_PASSWORD: ci_only_password
@@ -52,6 +55,18 @@ jobs:
       CI: "true"
     steps:
       - uses: actions/checkout@v4
+      # Standard video card MP4s are Git LFS objects (.gitattributes, docs/standard-video-cards/GIT-LFS.md). They are restored from the
+      # Actions cache keyed on the LFS object list, so a run downloads only objects the cache lacks (LFS bandwidth counts against
+      # the account quota). Without them the checkout holds pointer files and the build fails on purpose (Dockerfile guard,
+      # tests/video-cards-assets.test.ts).
+      - name: Git LFS object list (cache key)
+        run: git lfs ls-files --long | cut -d' ' -f1 | sort > .lfs-assets-id
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-assets-id') }}
+      - name: Git LFS objects (from the cache; fetches only what is missing)
+        run: git lfs pull && rm .lfs-assets-id
       - uses: actions/setup-node@v4
         with:
           node-version: 24

@@ -4,7 +4,9 @@ import { db } from "@/lib/db";
 import type { CreateCardInput } from "@/modules/cards/schema";
 import { newSlug } from "@/modules/cards/slug";
 import { attachMedia } from "@/modules/media/service";
-import { templateTier } from "@/modules/templates/registry";
+import { isVideoTemplateKey, templateTier } from "@/modules/templates/registry";
+import { assertTemplatePublishable, availabilityContext } from "@/modules/templates/availability";
+import { MUSIC_NONE } from "@/modules/music/catalogue";
 import { expireGrants, reserveCredits, settleReservation, balances } from "./engine";
 import { ensureWallet } from "./wallet";
 import { assertNotSuspended } from "@/modules/account/suspension";
@@ -25,17 +27,21 @@ export async function publishOwnedCard(
   user: { id: string; email: string; emailVerified: boolean },
   opts: { idempotencyKey: string; now?: Date; slugFn?: () => string },
 ): Promise<PublishOwnedResult> {
+  const now = opts.now ?? new Date();
+  // Held, archived, out-of-season or (in public builds) rights-unverified video cards are refused here, whatever the client sent.
+  assertTemplatePublishable(input.templateKey, availabilityContext(now));
   const tier = templateTier(input.templateKey);
+  // Video cards play their own soundtrack: the separate background music is always "none" for them (the wizard hides the picker).
+  const musicTrackId = isVideoTemplateKey(input.templateKey) ? MUSIC_NONE : input.musicTrackId;
   // mediaId joins the fingerprint only when present (legacy keys). musicTrackId is always present on new publishes.
   const request = {
     templateKey: input.templateKey,
     recipientName: input.recipientName,
     senderName: input.senderName,
     message: input.message,
-    musicTrackId: input.musicTrackId,
+    musicTrackId,
     ...(input.mediaId ? { mediaId: input.mediaId } : {}),
   };
-  const now = opts.now ?? new Date();
   const slugFn = opts.slugFn ?? newSlug;
 
   for (let attempt = 0; attempt < 5; attempt++) {
@@ -58,7 +64,7 @@ export async function publishOwnedCard(
             recipientName: input.recipientName,
             senderName: input.senderName,
             message: input.message,
-            musicTrackId: input.musicTrackId,
+            musicTrackId,
             ownerId: user.id,
             tier,
           },

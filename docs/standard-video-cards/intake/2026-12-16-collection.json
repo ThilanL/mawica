@@ -1,0 +1,1071 @@
+{
+  "schema": "mawica.video-card-intake/1",
+  "batch": "2026-12-16-collection",
+  "addedOn": "2026-12-16",
+  "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)",
+  "sourceArchive": "Archive.zip (owner supplied, 16 Dec 2026); originals kept outside Git",
+  "cards": [
+    {
+      "source": "hailuo-03_Create_a_spectacular_luxurious_cinematic_3D_birthday_animation_using_the_provide-0.mp4",
+      "sourceSha256": "c2025e5b588961a3621b66ecc20189898cfedece0e4f02ffad1badad0435d9e1",
+      "key": "make-a-wish",
+      "title": "Make a Wish",
+      "occasion": "Birthday",
+      "description": "A glittering three-tier cake, golden sparklers and a ballroom full of friends.",
+      "category": "birthday",
+      "tags": [
+        "birthday",
+        "cake",
+        "celebration"
+      ],
+      "embeddedGreeting": "Happy Birthday",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday! May this year bring you every wish you make tonight, and a few you haven't dreamed of yet.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 10,
+      "auditId": "v32"
+    },
+    {
+      "source": "hailuo-03_Create_an_enchanting_heartwarming_cinematic_3D_birthday_animation_using_the_prov-0.mp4",
+      "sourceSha256": "227346c0089364b8d720f1df73b85ec63216912472af57e9f38277374e265704",
+      "key": "birthday-surprise",
+      "title": "Birthday Surprise",
+      "occasion": "Birthday",
+      "description": "A teddy bear opens a present and the room bursts into hearts, stars and balloons.",
+      "category": "birthday",
+      "tags": [
+        "birthday",
+        "teddy",
+        "gift"
+      ],
+      "embeddedGreeting": "Happy Birthday",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday! Wishing you a day full of surprises, laughter and everyone who loves you.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 20,
+      "auditId": "v34"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_cinematic_flight_through_the_enchanted_rose_garden_passing_colourfu-0.mp4",
+      "sourceSha256": "e2b376ae7c1f3fd342c3b32972ccebb4d9ba64b522b7a9878588ee2ec2b40e88",
+      "key": "little-royal-adventure",
+      "title": "Little Royal Adventure",
+      "occasion": "Kids' Birthday",
+      "description": "A fairytale castle, a sparkling crown and fireworks fit for royalty.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "castle",
+        "crown"
+      ],
+      "embeddedGreeting": "Happy Birthday, Little Royalty!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday to our little royal! May your day be as magical as a fairytale.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 30,
+      "auditId": "v10"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_dynamic_low-angle_camera_journey_through_a_magical_prehistoric_jung-0.mp4",
+      "sourceSha256": "efe61db90b9e8b3604fd119891ada97eab10a0712d80835eb33b50fea8a0c589",
+      "key": "dino-birthday-adventure",
+      "title": "My First ROAR-some Birthday",
+      "occasion": "First Birthday",
+      "description": "A baby dinosaur, a cake with one candle and a jungle full of balloons, for a very first birthday.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "dinosaur",
+        "first-birthday"
+      ],
+      "embeddedGreeting": "Have a ROAR-some Birthday!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Happy first birthday! One whole year of giggles, cuddles and ROAR-some adventures. We love you so much.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 40,
+      "auditId": "v12"
+    },
+    {
+      "source": "hailuo-03_Create_an_exciting_cinematic_journey_through_outer_space._The_camera_flies_past_-0.mp4",
+      "sourceSha256": "c4315ba72ee0ee768468c62ce6167470b9fd54a149771b7723a08712e812d8d3",
+      "key": "birthday-beyond-the-stars",
+      "title": "Birthday Beyond the Stars",
+      "occasion": "Kids' Birthday",
+      "description": "A rocket ride through the galaxy to a little astronaut waving from the Moon.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "space",
+        "astronaut"
+      ],
+      "embeddedGreeting": "Happy Birthday, Little Star!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday, little star! Here's to a year that's out of this world.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 50,
+      "auditId": "v38"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_cinematic_camera_flight_through_fluffy_pastel_clouds_revealing_a_ma-0.mp4",
+      "sourceSha256": "51c86186112fd5bd2643bb7b37a4923dd3879e3b6b62e5aef262f9f5aa1bdbeb",
+      "key": "unicorn-dreamland",
+      "title": "Unicorn Dreamland",
+      "occasion": "Kids' Birthday",
+      "description": "A unicorn gallops across a rainbow above the pastel clouds.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "unicorn",
+        "rainbow"
+      ],
+      "embeddedGreeting": "Have a Magical Birthday!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Have the most magical birthday! May your day be full of rainbows, sparkles and sweet dreams.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 60,
+      "auditId": "v04"
+    },
+    {
+      "source": "hailuo-03_The_camera_gently_travels_through_an_enchanted_forest_and_discovers_an_adorable_-0.mp4",
+      "sourceSha256": "096927993b625706cfab23a8e84ba96d6e91953eaafc5405a61acaf92808e1b2",
+      "key": "my-little-dragon",
+      "title": "My Little Dragon",
+      "occasion": "Kids' Birthday",
+      "description": "A golden baby dragon finds a birthday cupcake in a glowing enchanted forest.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "dragon",
+        "fantasy"
+      ],
+      "embeddedGreeting": "Have a Legendary Birthday!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday! Wishing you a truly legendary day full of adventure and magic.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 70,
+      "auditId": "v40"
+    },
+    {
+      "source": "hailuo-03_Animate_the_provided_superhero_image_into_an_exciting_cinematic_adventure._Begin-0.mp4",
+      "sourceSha256": "9f087ccd12eeac57019811237cee177af80efba9fcd3b0ce93d520e2b0c33769",
+      "key": "birthday-superhero",
+      "title": "Birthday Superhero",
+      "occasion": "Kids' Birthday",
+      "description": "A young superhero soars over the city as birthday fireworks light the sky.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "superhero"
+      ],
+      "embeddedGreeting": "Happy Birthday, Superhero!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday, superhero! You make every day brighter. Have an amazing day.",
+      "posterAtSec": 6.3,
+      "status": "held",
+      "holdReason": "Held by the owner: awaiting a replacement video with a completely original superhero character (VC1 flag F1).",
+      "rights": {
+        "status": "unverified",
+        "note": "Generated on Leonardo.Ai (Hailuo model); C2PA content credentials present. Commercial-use plan, terms and reference-image rights not yet evidenced. C2PA is provenance, not proof of rights."
+      },
+      "season": null,
+      "order": 80,
+      "auditId": "v01"
+    },
+    {
+      "source": "hailuo-03_Begin_with_an_exciting_cinematic_close-up_of_the_racing_car_s_wheels_and_polishe-0.mp4",
+      "sourceSha256": "20e50fe534f01468db66cd6c91d559b716d59d2f44b08fb61a65b13fef5c542b",
+      "key": "birthday-grand-prix",
+      "title": "Birthday Grand Prix",
+      "occasion": "Kids' Birthday",
+      "description": "A race car drifts across the finish line under a sky of fireworks.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "racing",
+        "car"
+      ],
+      "embeddedGreeting": "Happy Birthday, Champion!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday, champion! Wishing you a year in the fast lane.",
+      "posterAtSec": 6.3,
+      "status": "held",
+      "holdReason": "Held by the owner: the brand-like 'oobo' trackside banner in the opening frames needs review or replacement (VC1 flag F3). The source asset is not cropped or modified.",
+      "rights": {
+        "status": "unverified",
+        "note": "Generated on Leonardo.Ai (Hailuo model); C2PA content credentials present. Commercial-use plan, terms and reference-image rights not yet evidenced. C2PA is provenance, not proof of rights."
+      },
+      "season": null,
+      "order": 90,
+      "auditId": "v20"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_cinematic_camera_movement_through_colourful_tropical_flowers_reveal-0.mp4",
+      "sourceSha256": "0ff077d5b886adaebfaf2cceef498178eb97c37a1ccbcc751f7d1253137b6fc6",
+      "key": "elephants-big-surprise",
+      "title": "Elephant's Big Surprise",
+      "occasion": "Birthday · Animals",
+      "description": "A baby elephant brings a bunch of balloons through the tropical flowers.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "animals",
+        "elephant"
+      ],
+      "embeddedGreeting": "Big Hugs & Happy Birthday!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Big hugs and happy birthday! Have a wonderful day.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 100,
+      "auditId": "v07"
+    },
+    {
+      "source": "hailuo-03_The_camera_gently_glides_through_a_magical_bamboo_forest_revealing_the_adorable_-0.mp4",
+      "sourceSha256": "1ab5baa116f6b8bb4be22b9e452ec79166294dc0c036c2b1b143fefe47417873",
+      "key": "panda-party",
+      "title": "Panda Party",
+      "occasion": "Birthday · Animals",
+      "description": "Pandas bring presents under glowing lanterns in a bamboo forest.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "animals",
+        "panda"
+      ],
+      "embeddedGreeting": "Have a Beary Happy Birthday!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Have a beary happy birthday! Wishing you cuddles, cake and lots of fun.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 110,
+      "auditId": "v39"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_low-angle_cinematic_tracking_shot_of_an_adorable_golden_retriever_p-0.mp4",
+      "sourceSha256": "c1008962c81ea13c15be0533b69b35d5ddaac6f1622eda93e4e7735bd4542ba5",
+      "key": "puppy-birthday-delivery",
+      "title": "Puppy Birthday Delivery",
+      "occasion": "Birthday · Animals",
+      "description": "A golden retriever puppy trots down a garden path with a present just for you.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "animals",
+        "puppy"
+      ],
+      "embeddedGreeting": "Have a Pawsome Birthday!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Have a pawsome birthday! Sending you tail wags and lots of love.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 120,
+      "auditId": "v16"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_cinematic_close-up_of_the_kitten_peeking_curiously_over_the_edge_of-0.mp4",
+      "sourceSha256": "bd159e8da496af5de2ed92b8ef0106aba18f89dcb2da481ce73517448cc5709c",
+      "key": "purr-fect-birthday",
+      "title": "A Purr-fect Birthday",
+      "occasion": "Birthday · Animals",
+      "description": "A curious kitten follows glowing paw prints to a birthday surprise.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "animals",
+        "kitten"
+      ],
+      "embeddedGreeting": "Have a Purr-fect Birthday!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Have a purr-fect birthday! Wishing you a cosy, happy day.",
+      "posterAtSec": 4.6,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 130,
+      "auditId": "v09"
+    },
+    {
+      "source": "hailuo-03_Create_an_exciting_cinematic_camera_journey_through_a_magical_jungle_passing_wat-0.mp4",
+      "sourceSha256": "ff2a68103031942fdb6f9622a06afb9cd4ed99422a2c1a9cfa02692d0d030d94",
+      "key": "jungle-birthday-party",
+      "title": "Jungle Birthday Party",
+      "occasion": "Birthday · Animals",
+      "description": "Elephants, giraffes and zebras gather by a waterfall for a jungle party.",
+      "category": "kids",
+      "tags": [
+        "birthday",
+        "animals",
+        "jungle"
+      ],
+      "embeddedGreeting": "Let's Go Wild! Happy Birthday!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Let's go wild! Happy birthday, and have the best day ever.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 140,
+      "auditId": "v35"
+    },
+    {
+      "source": "hailuo-03_Create_a_deeply_emotional_cinematic_journey_using_the_reference_image._Begin_wit-0.mp4",
+      "sourceSha256": "864a9739259a5ce0fe616838a2362a4bf124ec2e2080106efea84bfff096a165",
+      "key": "mum-my-first-love",
+      "title": "Mum, My First Love",
+      "occasion": "Birthday for Mum",
+      "description": "A mother and child embrace in a golden summer meadow at sunset.",
+      "category": "family",
+      "tags": [
+        "birthday",
+        "mum"
+      ],
+      "embeddedGreeting": "Happy Birthday Mum",
+      "embeddedSubline": "You are my first home, my forever love",
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday, Mum. Thank you for everything you are and everything you do. I love you.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 150,
+      "auditId": "v27"
+    },
+    {
+      "source": "hailuo-03_Begin_with_an_elegant_cinematic_macro_shot_travelling_across_delicate_pink_rose_-0.mp4",
+      "sourceSha256": "009275bc690009d925eebf92b1546e2fca36d6763948947def5c5c52f388d072",
+      "key": "a-mothers-love",
+      "title": "A Mother's Love",
+      "occasion": "Birthday for Mum",
+      "description": "Rose petals, pearls and a golden heart locket in soft candlelight.",
+      "category": "family",
+      "tags": [
+        "birthday",
+        "mum"
+      ],
+      "embeddedGreeting": "Happy Birthday, Beautiful Mum",
+      "embeddedSubline": "Thank you for loving me through every chapter of life.",
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday, Mum. Your love has been with me through every chapter. Have a beautiful day.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 160,
+      "auditId": "v17"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_cinematic_close-up_of_a_father_s_strong_hand_holding_his_child_s_ti-0.mp4",
+      "sourceSha256": "47de69591debc90e32c2cb481b4d4383f8d796626e5de5222a6d3394c2f74e79",
+      "key": "dad-my-forever-hero",
+      "title": "Dad, My Forever Hero",
+      "occasion": "Birthday for Dad",
+      "description": "A father carries his child on his shoulders towards a mountain sunrise.",
+      "category": "family",
+      "tags": [
+        "birthday",
+        "dad"
+      ],
+      "embeddedGreeting": "Happy Birthday, Dad",
+      "embeddedSubline": "My first hero. My forever inspiration.",
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday, Dad. You'll always be my hero. Thank you for everything.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 170,
+      "auditId": "v08"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_cinematic_macro_shot_of_the_antique_pocket_watch_ticking_gently._Th-0.mp4",
+      "sourceSha256": "7f453538a807a56a47bd1102af58c7320131465829950e4c667917c30ba45ff8",
+      "key": "timeless-love-for-dad",
+      "title": "Timeless Love for Dad",
+      "occasion": "Birthday for Dad",
+      "description": "An antique pocket watch and compass on a leather journal, lit by a golden sunset.",
+      "category": "family",
+      "tags": [
+        "birthday",
+        "dad"
+      ],
+      "embeddedGreeting": "Happy Birthday, Dad",
+      "embeddedSubline": "Thank you for always showing me the way.",
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday, Dad. Thank you for always showing me the way. Have a wonderful day.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 180,
+      "auditId": "v11"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_gentle_cinematic_camera_movement_through_a_warm_sunlit_cottage_reve-0.mp4",
+      "sourceSha256": "f6c45f21fb99c172f97292cd4440b1230fd00874bf2fc9ac017eb560247eeec5",
+      "key": "grandmas-warm-embrace",
+      "title": "Grandma's Warm Embrace",
+      "occasion": "Birthday for Grandma",
+      "description": "A sunlit cottage window, fresh flowers, a cup of tea and a glowing knitted heart.",
+      "category": "family",
+      "tags": [
+        "birthday",
+        "grandma"
+      ],
+      "embeddedGreeting": "Happy Birthday, Grandma",
+      "embeddedSubline": "Your love makes the world a little warmer.",
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday, Grandma. Your love makes everything warmer. Sending you the biggest hug.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 190,
+      "auditId": "v14"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_cinematic_camera_gliding_gently_across_the_peaceful_lake_capturing_-0.mp4",
+      "sourceSha256": "2f2556b6cdfb7f976ab91cff2177784d66fc210286de87114217b8944cc7e284",
+      "key": "grandpas-golden-memories",
+      "title": "Grandpa's Golden Memories",
+      "occasion": "Birthday for Grandpa",
+      "description": "Grandpa and grandchild fishing together on a jetty at sunset.",
+      "category": "family",
+      "tags": [
+        "birthday",
+        "grandpa"
+      ],
+      "embeddedGreeting": "Happy Birthday, Grandpa",
+      "embeddedSubline": "The little moments with you are my greatest treasures.",
+      "embeddedYear": null,
+      "defaultMessage": "Happy birthday, Grandpa. The little moments with you are my greatest treasures.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 200,
+      "auditId": "v05"
+    },
+    {
+      "source": "hailuo-03_Create_a_spectacular_cinematic_New_Year_celebration._Begin_with_a_breathtaking_a-0.mp4",
+      "sourceSha256": "b87bd25bd6bb970464ab1338917fcd2fd96f96c9f84233cf11e5aa18ee8c7ed9",
+      "key": "midnight-magic",
+      "title": "Midnight Magic: New Year 2027",
+      "occasion": "New Year 2027",
+      "description": "Fireworks over a glittering harbour city at midnight. Made for New Year 2027: the year is part of the video.",
+      "category": "new-year",
+      "tags": [
+        "new-year",
+        "2027",
+        "fireworks"
+      ],
+      "embeddedGreeting": "Happy New Year 2027!",
+      "embeddedSubline": null,
+      "embeddedYear": 2027,
+      "defaultMessage": "Happy New Year! Wishing you joy, health and every happiness in 2027.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": {
+        "availableUntil": "2027-01-31"
+      },
+      "order": 210,
+      "auditId": "v31"
+    },
+    {
+      "source": "hailuo-03_Begin_in_a_peaceful_twilight_landscape_as_the_camera_slowly_approaches_a_magnifi-0.mp4",
+      "sourceSha256": "d003a2214000a3d5f46f441683322b2a15832fc79e39e2d9a85ea3e5f990ea3c",
+      "key": "beautiful-new-beginning",
+      "title": "A Beautiful New Beginning",
+      "occasion": "New Year",
+      "description": "An ornate golden door opens onto waterfalls, butterflies and a new dawn.",
+      "category": "new-year",
+      "tags": [
+        "new-year"
+      ],
+      "embeddedGreeting": "Happy New Year",
+      "embeddedSubline": "New dreams. New hopes. Beautiful beginnings.",
+      "embeddedYear": null,
+      "defaultMessage": "Happy New Year! May the year ahead be full of new dreams and beautiful beginnings.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 220,
+      "auditId": "v02"
+    },
+    {
+      "source": "hailuo-03_Create_a_magnificent_cinematic_journey_through_the_universe._Begin_with_the_came-0.mp4",
+      "sourceSha256": "8f9e335788e7b0612663c730390c44d0d70efe3d0785c0d18d68c0051c9e7853",
+      "key": "journey-into-tomorrow",
+      "title": "Journey into Tomorrow",
+      "occasion": "New Year",
+      "description": "A trail of light races through the galaxy to welcome the year ahead.",
+      "category": "new-year",
+      "tags": [
+        "new-year",
+        "space"
+      ],
+      "embeddedGreeting": "Happy New Year",
+      "embeddedSubline": "Your next beautiful chapter begins now.",
+      "embeddedYear": null,
+      "defaultMessage": "Happy New Year! Here's to your next beautiful chapter.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 230,
+      "auditId": "v29"
+    },
+    {
+      "source": "hailuo-03_Create_a_breathtaking_luxurious_romantic_cinematic_animation_using_the_provided_-0.mp4",
+      "sourceSha256": "b667fef0d4fe4ebd4edea68f475f8253b07b3346ba66e3c99137e15b8b385ef7",
+      "key": "another-beautiful-year",
+      "title": "Another Beautiful Year",
+      "occasion": "Anniversary",
+      "description": "Red roses, candlelight and velvet for a love that keeps growing.",
+      "category": "anniversary",
+      "tags": [
+        "anniversary",
+        "love",
+        "roses"
+      ],
+      "embeddedGreeting": "Happy Anniversary",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Happy anniversary. Here's to another beautiful year together, and all the ones still to come.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 240,
+      "auditId": "v24"
+    },
+    {
+      "source": "hailuo-03_Create_a_spectacular_ultra-premium_cinematic_award_celebration_using_the_provide-0.mp4",
+      "sourceSha256": "b270bd2d56d9030d9349e06c3ce185ad30d8e6b7d1b0ca42d7b09c022e5de7f6",
+      "key": "you-did-it",
+      "title": "You Did It!",
+      "occasion": "Congratulations",
+      "description": "A golden trophy takes centre stage under spotlights and confetti.",
+      "category": "congratulations",
+      "tags": [
+        "congratulations",
+        "achievement"
+      ],
+      "embeddedGreeting": "Congratulations! You Did It!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Congratulations! All your hard work paid off. I'm so proud of you.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 250,
+      "auditId": "v33"
+    },
+    {
+      "source": "hailuo-03_Create_a_breathtaking_heartwarming_cinematic_3D_animation_using_the_provided_ref-0.mp4",
+      "sourceSha256": "edee27b79eefabfec699c8a62fd593662ff48880c004de8c6fb51d68ae9c50e1",
+      "key": "sending-you-sunshine",
+      "title": "Sending You Sunshine",
+      "occasion": "Get Well Soon",
+      "description": "A teddy bear brings a sunflower through a meadow full of light.",
+      "category": "get-well-soon",
+      "tags": [
+        "get-well-soon",
+        "teddy",
+        "sunflower"
+      ],
+      "embeddedGreeting": "Sending You Sunshine",
+      "embeddedSubline": "Get Well Soon",
+      "embeddedYear": null,
+      "defaultMessage": "Sending you sunshine and a big hug. Get well soon, and take good care of yourself.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 260,
+      "auditId": "v23"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_gentle_cinematic_camera_movement_through_a_beautiful_golden_meadow_-0.mp4",
+      "sourceSha256": "967f3a8284c48d5369e24be48c924e081a56b5b6720c33571de6c82b85be416c",
+      "key": "hug-across-the-distance",
+      "title": "A Hug Across the Distance",
+      "occasion": "Thinking of You",
+      "description": "Two teddy bears run across a golden field into a big warm hug.",
+      "category": "thinking-of-you",
+      "tags": [
+        "thinking-of-you",
+        "hug",
+        "teddy"
+      ],
+      "embeddedGreeting": "Sending You a Hug",
+      "embeddedSubline": "No distance is greater than love.",
+      "embeddedYear": null,
+      "defaultMessage": "Thinking of you and sending the biggest hug across the miles.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 270,
+      "auditId": "v13"
+    },
+    {
+      "source": "hailuo-03_Begin_with_an_emotional_cinematic_macro_shot_of_a_tiny_flower_emerging_through_c-0.mp4",
+      "sourceSha256": "a3751fdac2682de7d3e44e4507ac6579d8b43e478a17853525548eb4da17802d",
+      "key": "brighter-days-ahead",
+      "title": "Brighter Days Ahead",
+      "occasion": "Encouragement",
+      "description": "A flower breaks through dry earth and a meadow blooms towards the sunrise.",
+      "category": "encouragement",
+      "tags": [
+        "encouragement",
+        "hope"
+      ],
+      "embeddedGreeting": "You've Got This",
+      "embeddedSubline": "Brighter days are ahead",
+      "embeddedYear": null,
+      "defaultMessage": "You've got this. I believe in you, and brighter days are ahead.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 280,
+      "auditId": "v19"
+    },
+    {
+      "source": "hailuo-03_Create_a_spectacular_cinematic_Christmas_adventure_using_the_reference_image._Be-0.mp4",
+      "sourceSha256": "f6b3f7dfb724e897a47c0b8582522c6fb714bf6b4b0f11aaf8e67d14f642ab87",
+      "key": "santas-magical-journey",
+      "title": "Santa's Magical Journey",
+      "occasion": "Christmas",
+      "description": "Santa's sleigh flies past a full moon over a snowy village.",
+      "category": "christmas",
+      "tags": [
+        "christmas",
+        "santa"
+      ],
+      "embeddedGreeting": "Merry Christmas!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Merry Christmas! Wishing you a magical festive season full of joy and wonder.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 290,
+      "auditId": "v30"
+    },
+    {
+      "source": "hailuo-03_Begin_with_an_intimate_cinematic_camera_movement_past_beautifully_wrapped_Christ-0.mp4",
+      "sourceSha256": "614b995fb1f66547f1d831758d8b6d6941172e6e96c0ec6119ede4d4b361b8ac",
+      "key": "christmas-tree-sparkle",
+      "title": "Christmas Tree Sparkle",
+      "occasion": "Christmas",
+      "description": "A golden ribbon spirals around a glowing tree beside a crackling fire.",
+      "category": "christmas",
+      "tags": [
+        "christmas",
+        "tree"
+      ],
+      "embeddedGreeting": "Merry Christmas",
+      "embeddedSubline": "May your Christmas sparkle with love and joy.",
+      "embeddedYear": null,
+      "defaultMessage": "Merry Christmas! May your Christmas sparkle with love and joy.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 300,
+      "auditId": "v21"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_low-angle_cinematic_camera_movement_through_colourful_Christmas_pre-0.mp4",
+      "sourceSha256": "612edbf8026837a89ef9c346a80db8c0434c64ad71a2558654e7f003926eae3d",
+      "key": "christmas-teddy-surprise",
+      "title": "Christmas Teddy Surprise",
+      "occasion": "Christmas",
+      "description": "A teddy bear bursts out of a Christmas present with candy canes and snowflakes.",
+      "category": "christmas",
+      "tags": [
+        "christmas",
+        "teddy"
+      ],
+      "embeddedGreeting": "Have a Beary Merry Christmas!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Have a beary merry Christmas! Sending you warm hugs and festive cheer.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 310,
+      "auditId": "v15"
+    },
+    {
+      "source": "hailuo-03_Create_a_joyful_magical_Christmas_adventure._Begin_with_a_smooth_cinematic_camer-0.mp4",
+      "sourceSha256": "0ce4e8b9c0f214552bc23b7e5d3c571a7ab94cc2611b826b7764e1927f0a65b2",
+      "key": "little-snowmans-christmas",
+      "title": "The Little Snowman's Christmas",
+      "occasion": "Christmas",
+      "description": "A cheerful snowman waves from a snowy forest clearing.",
+      "category": "christmas",
+      "tags": [
+        "christmas",
+        "snowman"
+      ],
+      "embeddedGreeting": "Merry Christmas!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Merry Christmas! Wishing you a snowy, cosy and happy holiday.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 320,
+      "auditId": "v28"
+    },
+    {
+      "source": "hailuo-03_Create_a_deeply_emotional_cinematic_Christmas_experience._Begin_with_a_close-up_-0.mp4",
+      "sourceSha256": "46ea1ff6025ef81b6bab4cbb4350012e2d2094255abe8ee4564628418a0d59f3",
+      "key": "christmas-with-mum",
+      "title": "Christmas With Mum",
+      "occasion": "Christmas for Mum",
+      "description": "A mother and child hang a golden bauble and share a hug by the fire.",
+      "category": "christmas",
+      "tags": [
+        "christmas",
+        "family",
+        "mum"
+      ],
+      "embeddedGreeting": "Merry Christmas, Mum",
+      "embeddedSubline": "You are the magic that makes Christmas feel like home.",
+      "embeddedYear": null,
+      "defaultMessage": "Merry Christmas, Mum. You make every Christmas feel like home. Love you.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 330,
+      "auditId": "v26"
+    },
+    {
+      "source": "hailuo-03_Begin_with_an_intimate_cinematic_close-up_of_a_father_s_hand_holding_his_child_s-0.mp4",
+      "sourceSha256": "38b443f2f123a5a9088875a73ab77b203b462352c8c18a9eedc1490cb2729d05",
+      "key": "christmas-with-dad",
+      "title": "Christmas With Dad",
+      "occasion": "Christmas for Dad",
+      "description": "Dad and child walk hand in hand through a snowy village to a giant tree.",
+      "category": "christmas",
+      "tags": [
+        "christmas",
+        "family",
+        "dad"
+      ],
+      "embeddedGreeting": "Merry Christmas, Dad",
+      "embeddedSubline": "Thank you for making every Christmas a beautiful memory.",
+      "embeddedYear": null,
+      "defaultMessage": "Merry Christmas, Dad. Thank you for making every Christmas a beautiful memory.",
+      "posterAtSec": 5.2,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 340,
+      "auditId": "v22"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_cinematic_camera_journey_along_a_peaceful_snowy_forest_pathway_illu-0.mp4",
+      "sourceSha256": "dcaaee8e090cb0e4c49081b6024106477d67dd537b79c08fdf512a0eddfb47dd",
+      "key": "home-for-christmas",
+      "title": "Home for Christmas",
+      "occasion": "Christmas",
+      "description": "A snowy forest path leads to a cabin glowing with Christmas lights.",
+      "category": "christmas",
+      "tags": [
+        "christmas",
+        "home"
+      ],
+      "embeddedGreeting": "Merry Christmas",
+      "embeddedSubline": "No matter how far apart we are, Christmas brings our hearts home.",
+      "embeddedYear": null,
+      "defaultMessage": "Merry Christmas. No matter how far apart we are, you're always close to my heart.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 350,
+      "auditId": "v06"
+    },
+    {
+      "source": "hailuo-03_Create_an_exciting_cinematic_journey_through_Santa_s_magical_Christmas_toy_works-0.mp4",
+      "sourceSha256": "e7608b6cd932c483ac0a65ed9da963e7e0a511f41b78c78b25c4c375bb7699ac",
+      "key": "christmas-wish-factory",
+      "title": "The Christmas Wish Factory",
+      "occasion": "Christmas",
+      "description": "Santa and his elves wave from a toy workshop full of presents.",
+      "category": "christmas",
+      "tags": [
+        "christmas",
+        "santa",
+        "elves"
+      ],
+      "embeddedGreeting": "Christmas Wishes Coming Your Way!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Christmas wishes coming your way! Have a wonderful, merry Christmas.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 360,
+      "auditId": "v36"
+    },
+    {
+      "source": "hailuo-03_Begin_with_an_elegant_cinematic_macro_shot_travelling_through_beautiful_red_rose-0.mp4",
+      "sourceSha256": "a012c3866d586fab512981baadbd696eeaf1ad0e0bfb930d993ffff6d900353a",
+      "key": "christmas-love-story",
+      "title": "A Christmas Love Story",
+      "occasion": "Christmas · Love",
+      "description": "Two crystal hearts meet among red roses, gold baubles and candlelight.",
+      "category": "christmas",
+      "tags": [
+        "christmas",
+        "love"
+      ],
+      "embeddedGreeting": "Merry Christmas, My Love",
+      "embeddedSubline": "You are the most beautiful gift in my life.",
+      "embeddedYear": null,
+      "defaultMessage": "Merry Christmas, my love. You are the best gift of all.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 370,
+      "auditId": "v18"
+    },
+    {
+      "source": "hailuo-03_Begin_with_a_breathtaking_cinematic_camera_flight_above_turquoise_ocean_waves_to-0.mp4",
+      "sourceSha256": "e7f128fb29c2ae3a825f88caef2457f4f2834358bc7d884c062ef6476fef2591",
+      "key": "australian-christmas",
+      "title": "An Australian Christmas",
+      "occasion": "Christmas",
+      "description": "A koala in a Santa hat and a kangaroo watch fireworks on a summer beach.",
+      "category": "christmas",
+      "tags": [
+        "christmas",
+        "australia",
+        "beach"
+      ],
+      "embeddedGreeting": "Merry Christmas from Down Under!",
+      "embeddedSubline": null,
+      "embeddedYear": null,
+      "defaultMessage": "Merry Christmas from Down Under! Wishing you sunshine, joy and a very happy holiday.",
+      "posterAtSec": 6.3,
+      "status": "available",
+      "holdReason": null,
+      "rights": {
+        "status": "verified",
+        "note": "Verified 16 Dec 2026 (COMMERCIAL-USE-EVIDENCE.md): owner-confirmed paid Leonardo.Ai subscription, own AI-generated reference images and generated soundtrack; Paid Generation owned by the user (ToS 4 Dec 2026, cl. 8.3); frame review found no third-party marks or real persons; served files keep the Leonardo C2PA content credentials (5.2(i)). Owner approved commercial publication."
+      },
+      "season": null,
+      "order": 380,
+      "auditId": "v03"
+    }
+  ],
+  "excluded": [
+    {
+      "source": "hailuo-03_Create_a_deeply_emotional_cinematic_Christmas_experience._Begin_with_a_close-up_-0 (1).mp4",
+      "sourceSha256": "46ea1ff6025ef81b6bab4cbb4350012e2d2094255abe8ee4564628418a0d59f3",
+      "auditId": "v25",
+      "reason": "Exact duplicate of v26 (Christmas With Mum): byte-identical SHA-256."
+    },
+    {
+      "source": "hailuo-03_Create_an_exciting_cinematic_journey_through_outer_space._The_camera_flies_past_-0 (1).mp4",
+      "sourceSha256": "5a16ced05d2059fd00e5fb3006984d9e9fc55a476412cdd1a00f0f1fabd37462",
+      "auditId": "v37",
+      "reason": "Alternate A of Birthday Beyond the Stars: NASA insignia, US flag patch and a '5' candle. Owner chose alternate B (v38)."
+    }
+  ]
+}

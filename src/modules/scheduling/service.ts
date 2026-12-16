@@ -5,7 +5,9 @@ import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { newSlug } from "@/modules/cards/slug";
-import { getTemplate, isAnyTemplateKey, templateTier } from "@/modules/templates/registry";
+import { getTemplate, isAnyTemplateKey, isVideoTemplateKey, templateTier } from "@/modules/templates/registry";
+import { availabilityContext, templateAvailability } from "@/modules/templates/availability";
+import { MUSIC_NONE } from "@/modules/music/catalogue";
 import { recordAudit } from "@/modules/auth/audit";
 import { normalizeEmail } from "@/modules/auth/request";
 import { AccountClosedError, assertWalletOpen, expireGrants, IdempotencyKeyReuseError, requestHash, reserveCredits, settleReservation, ensurePeriodGrants, type Tx } from "@/modules/wallet/engine";
@@ -122,11 +124,15 @@ export async function createSchedule(
   opts: { idempotencyKey: string; now?: Date },
 ): Promise<{ schedule: ScheduleDto; replay: boolean; premiumRemaining?: number }> {
   if (input.channel !== "LINK") throw new ScheduleValidationError("CHANNEL_UNAVAILABLE", "Email delivery isn't available yet. Schedule a link card instead.");
-  const tier = templateTier(input.templateKey);
   const now = opts.now ?? new Date();
+  // Same availability rule as publishing (held / archived / out-of-season / rights-unverified video cards are refused).
+  if (!templateAvailability(input.templateKey, availabilityContext(now)).ok) throw new ScheduleValidationError("TEMPLATE_UNAVAILABLE", "This card isn't available.");
+  const tier = templateTier(input.templateKey);
+  // Video cards carry their own soundtrack: no separate background music.
+  const musicTrackId = isVideoTemplateKey(input.templateKey) ? MUSIC_NONE : input.musicTrackId;
   const fingerprint = {
     templateKey: input.templateKey, recipientName: input.recipientName, senderName: input.senderName, message: input.message,
-    musicTrackId: input.musicTrackId,
+    musicTrackId,
     recipientId: input.recipientId ?? null, saveRecipient: input.saveRecipient, recipientEmail: input.recipientEmail ?? null, channel: input.channel,
     schedule: { localDate: input.schedule.localDate, localTime: input.schedule.localTime, timeZone: input.schedule.timeZone, ambiguity: input.schedule.ambiguity ?? null },
     ...(input.mediaId ? { mediaId: input.mediaId } : {}), // only when present: existing fingerprints are unchanged
@@ -172,7 +178,7 @@ export async function createSchedule(
             recipientName: input.recipientName,
             senderName: input.senderName,
             message: input.message,
-            musicTrackId: input.musicTrackId,
+            musicTrackId,
             ownerId: user.id,
             tier,
             status: "SCHEDULED",

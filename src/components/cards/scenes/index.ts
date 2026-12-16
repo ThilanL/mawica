@@ -1,6 +1,6 @@
 import dynamic from "next/dynamic";
 import type { ComponentType } from "react";
-import { isPremiumTemplateKey, type AnyTemplateKey, type PremiumTemplateKey, type TemplateKey } from "@/modules/templates/registry";
+import { isPremiumTemplateKey, type AnyTemplateKey, type PremiumTemplateKey, type TemplateKey, type VideoTemplateKey } from "@/modules/templates/registry";
 import type { SceneProps } from "../types";
 
 /**
@@ -24,4 +24,5 @@ export const premiumScenes: Record<PremiumTemplateKey, ComponentType<SceneProps>
   "lumis-wish-cinema": dynamic(() => import("../premium3d/CinematicScene").then((m) => m.CinematicScene)),
 };
 
-export const sceneFor = (key: AnyTemplateKey): ComponentType<SceneProps> => (isPremiumTemplateKey(key) ? premiumScenes[key] : scenes[key]);
+/** Scene cards only: video cards have no scene component (they use components/cards/video/VideoCardPlayer). */
+export const sceneFor = (key: Exclude<AnyTemplateKey, VideoTemplateKey>): ComponentType<SceneProps> => (isPremiumTemplateKey(key) ? premiumScenes[key] : scenes[key]);

@@ -1,0 +1,4 @@
+# Standard video card media (docs/standard-video-cards/GIT-LFS.md). Only the optimised card videos use Git LFS; posters stay in Git.
+# Every checkout that builds or tests the app must fetch LFS objects (actions/checkout with lfs: true). The Docker build and
+# tests/video-cards-assets.test.ts fail if a video is still an LFS pointer.
+public/art/cards/video/**/*.mp4 filter=lfs diff=lfs merge=lfs -text
