@@ -19,4 +19,10 @@ regexes = [
   '''whsec_vitest_only_[A-Za-z0-9]*''',
   # Placeholder Stripe keys made of one repeated character (key-format tests).
   '''(?:sk|rk)_(?:live|test)_(?:L|x|X|0){20,}''',
+  # src/modules/billing/catalogue.ts and billing tests: Stripe price lookup keys (public catalogue identifiers, not credentials).
+  '''mawica_[a-z]+_(?:month|year)_aud_v[0-9]+''',
+  # tests/production-live-billing-infra.test.ts: an alphabet placeholder live key used by a key-format test.
+  '''sk_live_abcdefghijkl''',
+  # tests/fixtures/*.json (Azure exports): Microsoft's published built-in role definition id "Key Vault Secrets User".
+  '''4633458b-17de-408a-b874-0445c86b69e6''',
 ]
