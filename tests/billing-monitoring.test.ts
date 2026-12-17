@@ -293,6 +293,16 @@ describe("12. correct severity assignment", () => {
   });
 });
 
+describe("12b. PG2D dispute integrity checks (owner-approved severities, 17 Dec 2026)", () => {
+  it("DISPUTE_REVIEW_REQUIRED is a Sev2 open finance matter; DISPUTE_PASS_MISMATCH is a Sev1 financial inconsistency; a Sev0 code alongside still wins", () => {
+    expect(problemClass("DISPUTE_REVIEW_REQUIRED")).toEqual({ type: "FINANCIAL_MATTER_OPEN", severity: 2 });
+    expect(problemClass("DISPUTE_PASS_MISMATCH")).toEqual({ type: "FINANCIAL_INCONSISTENCY", severity: 1 });
+    expect(classifyRun(C({ outcome: "FAILED", errorCode: "INTEGRITY_PROBLEMS", problemCounts: { DISPUTE_REVIEW_REQUIRED: 1 } }))).toMatchObject({ eventType: "FINANCIAL_MATTER_OPEN", severity: 2, notify: true });
+    expect(classifyRun(C({ outcome: "FAILED", errorCode: "INTEGRITY_PROBLEMS", problemCounts: { DISPUTE_PASS_MISMATCH: 1, DISPUTE_REVIEW_REQUIRED: 1 } }))).toMatchObject({ eventType: "FINANCIAL_INCONSISTENCY", severity: 1 });
+    expect(classifyRun(C({ outcome: "FAILED", errorCode: "INTEGRITY_PROBLEMS", problemCounts: { DISPUTE_PASS_MISMATCH: 1, DUPLICATE_REFUND_EFFECT: 1 } }))).toMatchObject({ eventType: "FINANCIAL_INCONSISTENCY", severity: 0 });
+  });
+});
+
 // ----------------------------------------------------------------------------------------------------- 13. event output
 
 describe("13. structured event output", () => {
