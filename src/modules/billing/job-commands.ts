@@ -3,7 +3,8 @@ import { PAYMENT_GATES } from "@/modules/billing/flags";
 import { BILLING_JOBS, runScheduledJob, type BillingJob, type JobContext, type JobOutcome, type JobResult, type JobTrigger } from "@/modules/billing/jobs";
 import { purchaseRuntimeAllowed } from "@/modules/billing/purchase-gate";
 import { productionEnvironmentCheck, verifyProductionAccount } from "@/modules/billing/readiness";
-import { stagingOperationsCheck, verifyStagingAccount } from "@/modules/billing/staging-sandbox";
+import { monitorEvent, summaryInputs, type ClassifyInput, type ErrorCause, type HistoryContext, type Outcome } from "@/modules/billing/monitoring";
+import { stagingOperationsCheck, stagingVerificationCause, verifyStagingAccount } from "@/modules/billing/staging-sandbox";
 
 /**
  * C-3 / C-5: the environments a billing job may run in, and the work each job does. Used by scripts/billing-reconcile.mts
@@ -102,15 +103,66 @@ export function jobExitCode(r: JobResult): 0 | 1 {
   return r.status === "FAILED" ? 1 : 0;
 }
 
+/**
+ * Phase 3A: prints the run's structured monitoring event ("billing_monitor", src/modules/billing/monitoring.ts) after its billing_job
+ * line. Never affects the run: any error building or printing it is swallowed, and the run's status and exit code are already decided.
+ */
+type MonitorDeps = { env: Env; log: (line: string) => void; history?: (job: BillingJob, runId: string | null, now: Date) => Promise<HistoryContext | null> };
+async function readHistory(job: BillingJob, runId: string | null, now: Date): Promise<HistoryContext | null> {
+  try {
+    const { db } = await import("@/lib/db");
+    const { jobHistoryContext } = await import("@/modules/billing/jobs");
+    return await jobHistoryContext(db, job, runId, now);
+  } catch {
+    return null; // unreachable database: persistence is then reported as unknown, never as low
+  }
+}
+async function emitMonitor(job: BillingJob, outcome: Outcome, deps: MonitorDeps, extra: Partial<ClassifyInput> & { runId?: string | null; startedAt?: string; durationMs?: number; slotWaitMs?: number; readHistory?: boolean }): Promise<void> {
+  try {
+    const now = extra.startedAt ? new Date(extra.startedAt) : new Date();
+    let history: HistoryContext | null = null;
+    if (extra.readHistory !== false) {
+      try { history = await (deps.history ?? readHistory)(job, extra.runId ?? null, now); } catch { history = null; } // unknown, never low
+    }
+    const ev = monitorEvent({
+      job, intervalMs: BILLING_JOBS[job].intervalMs, staleAfterMs: BILLING_JOBS[job].staleAfterMs, outcome, livePaymentsOn: PAYMENT_GATES.livePayments,
+      history, now, env: deps.env, correlationId: extra.runId ?? null, durationMs: extra.durationMs, slotWaitMs: extra.slotWaitMs,
+      errorCode: extra.errorCode ?? null, errorCause: extra.errorCause ?? null,
+      problemCounts: extra.problemCounts, findings: extra.findings, failedSteps: extra.failedSteps, stepErrors: extra.stepErrors, staleJobs: extra.staleJobs,
+    });
+    deps.log(JSON.stringify(ev));
+  } catch {
+    /* monitoring must never change a billing run */
+  }
+}
+
 /** Checks the environment, then runs the job under its lease with history. Returns the exit code. */
-export async function runBillingJob(job: BillingJob, trigger: JobTrigger, opts: { env?: Env; log?: (line: string) => void; work?: typeof jobWork } = {}): Promise<{ exitCode: 0 | 1 | 2; result?: JobResult; refusal?: JobEnvCheck }> {
+export async function runBillingJob(job: BillingJob, trigger: JobTrigger, opts: { env?: Env; log?: (line: string) => void; work?: typeof jobWork; history?: MonitorDeps["history"] } = {}): Promise<{ exitCode: 0 | 1 | 2; result?: JobResult; refusal?: JobEnvCheck }> {
   const log = opts.log ?? ((line: string) => process.stdout.write(`${line}\n`));
-  const check = await verifyJobEnvironment(job, opts.env ?? process.env);
+  const env = opts.env ?? process.env;
+  const mon: MonitorDeps = { env, log, history: opts.history };
+  const check = await verifyJobEnvironment(job, env);
   if (!check.ok) {
     log(JSON.stringify({ event: "billing_job", job, trigger, status: "REFUSED", errorCode: check.code }));
+    const vc = check.code === "STAGING_ACCOUNT_UNVERIFIED" ? stagingVerificationCause(env) : null;
+    // A refused job may be refused because its environment is wrong: its history is not read (nothing about the database is trusted).
+    await emitMonitor(job, "REFUSED", mon, { errorCode: check.code, errorCause: vc && vc !== "MISMATCH" ? (vc as ErrorCause) : null, readHistory: false });
     return { exitCode: 2, refusal: check };
   }
   const work = opts.work ?? jobWork;
-  const result = await runScheduledJob(job, trigger, (now, ctx) => work(job, now, ctx), { log, leaseMs: BILLING_JOBS[job].leaseMs });
+  let result: JobResult;
+  try {
+    result = await runScheduledJob(job, trigger, (now, ctx) => work(job, now, ctx), { log, leaseMs: BILLING_JOBS[job].leaseMs });
+  } catch (e) {
+    // The runner could not record the run (e.g. the database is unreachable). Unchanged behaviour: the error propagates and the
+    // platform records a failed execution. Phase 3A adds a sanitised event first, so the cause is visible without the stack trace.
+    const { errorCause } = await import("@/modules/billing/monitoring");
+    await emitMonitor(job, "ERROR", mon, { errorCause: errorCause(e), readHistory: false });
+    throw e;
+  }
+  await emitMonitor(job, result.status, mon, {
+    runId: result.runId, startedAt: result.startedAt, durationMs: result.durationMs, slotWaitMs: result.slotWaitMs,
+    errorCode: result.errorCode ?? null, errorCause: result.errorCause ?? null, ...summaryInputs(result.summary),
+  });
   return { exitCode: jobExitCode(result), result };
 }

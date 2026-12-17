@@ -43,6 +43,8 @@ const HOLD_UNTIL: Record<BillingJob, number> = { reconcile: 155 * SEC, "deletion
 
 const lines: string[] = [];
 const log = (l: string) => { lines.push(l); };
+/** The last billing_job line (Phase 3A prints a billing_monitor line after it; that line is tested in billing-monitoring.test.ts). */
+const lastJobLine = () => [...lines].reverse().find((l) => JSON.parse(l).event === "billing_job")!;
 const ok = (summary: Record<string, unknown> = { done: 1 }): JobOutcome => ({ ok: true, summary });
 const clean = async () => { await db.$executeRaw`DELETE FROM "BillingJobRun"`; await db.$executeRaw`DELETE FROM "BillingJobLease"`; };
 const tick = () => new Promise<void>((res) => setTimeout(res, 5));
@@ -206,7 +208,7 @@ describe("16: finance-report and the shared db-slot", () => {
     expect(done).toMatchObject({ status: "SUCCEEDED" });
     expect(done.slotWaitMs).toBeGreaterThanOrEqual(3 * SLOT_POLL_MS);
     expect(done.slotWaitMs).toBeLessThanOrEqual(BILLING_JOBS["finance-report"].slotWaitMs);
-    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ job: "finance-report", status: "SUCCEEDED", slotWaitMs: done.slotWaitMs });
+    expect(JSON.parse(lastJobLine())).toMatchObject({ job: "finance-report", status: "SUCCEEDED", slotWaitMs: done.slotWaitMs });
     expect(await db.billingJobLease.count()).toBe(0);
   });
 
@@ -414,7 +416,7 @@ describe("14 / 15: structured diagnostics and unchanged billing protections", ()
     recon.report = STALE_REPORT([{ check: "BILLING_JOB_STALE", ref: "deletion-resume" }]);
     const r = await runBillingJob("reconcile", "scheduled", { env: STAGING, log });
     expect(r.exitCode).toBe(1); // diagnostics never change the verdict
-    const line = JSON.parse(lines.at(-1)!);
+    const line = JSON.parse(lastJobLine());
     expect(line).toMatchObject({ event: "billing_job", job: "reconcile", status: "FAILED", errorCode: "INTEGRITY_PROBLEMS", summary: { problems: { BILLING_JOB_STALE: 1 } } });
     const [d] = line.summary.staleJobs;
     expect(Object.keys(d).sort()).toEqual(["consecutiveSkips", "contention", "correlationId", "expectedIntervalMs", "job", "lastErrorCode", "lastRunId", "lastStatus", "lastSuccessAgeMs", "lastSuccessAt", "reason", "ref", "staleAfterMs", "stuckRuns"].sort());
@@ -433,17 +435,17 @@ describe("14 / 15: structured diagnostics and unchanged billing protections", ()
     recon.report = STALE_REPORT([]);
     const r = await runBillingJob("reconcile", "scheduled", { env: STAGING, log });
     expect(r.exitCode).toBe(0);
-    expect(JSON.parse(lines.at(-1)!).summary).toEqual({ steps: expect.any(Object), problems: {} });
+    expect(JSON.parse(lastJobLine()).summary).toEqual({ steps: expect.any(Object), problems: {} });
   });
 
   it("15: other integrity problems and step failures still fail exactly as before; refusals still exit 2 before the database", async () => {
     recon.report = STALE_REPORT([{ check: "LEDGER_DRIFT", ref: "g1" }]);
     expect((await runBillingJob("reconcile", "scheduled", { env: STAGING, log })).exitCode).toBe(1);
-    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ status: "FAILED", errorCode: "INTEGRITY_PROBLEMS", summary: { problems: { LEDGER_DRIFT: 1 } } });
-    expect(JSON.parse(lines.at(-1)!).summary.staleJobs).toBeUndefined();
+    expect(JSON.parse(lastJobLine())).toMatchObject({ status: "FAILED", errorCode: "INTEGRITY_PROBLEMS", summary: { problems: { LEDGER_DRIFT: 1 } } });
+    expect(JSON.parse(lastJobLine()).summary.staleJobs).toBeUndefined();
     recon.report = { ...STALE_REPORT([]), steps: { refunds: { failed: true } } };
     expect((await runBillingJob("reconcile", "scheduled", { env: STAGING, log })).exitCode).toBe(1);
-    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ status: "FAILED", errorCode: "STEP_FAILED" });
+    expect(JSON.parse(lastJobLine())).toMatchObject({ status: "FAILED", errorCode: "STEP_FAILED" });
 
     await clean();
     lines.length = 0;
