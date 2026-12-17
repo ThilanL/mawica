@@ -267,7 +267,7 @@ describe("I-5 scheduled jobs (jobs.json, Dockerfile, workflow)", () => {
     // PG2D: the jobs image starts from the clean base and receives only the jobs runtime closure and the generated Prisma client
     // (built in jobs-deps); tests/pg2d-container-images.test.ts pins the closure itself.
     expect(docker).toMatch(/FROM deps AS jobs-deps\nCOPY tsconfig\.json \.\/\nCOPY src \.\/src\nCOPY scripts \.\/scripts\nRUN npx prisma generate /);
-    expect(docker).toMatch(/FROM public\.ecr\.aws\/docker\/library\/node:24-bookworm-slim AS jobs\nWORKDIR \/app\nCOPY --from=jobs-deps \/out\/node_modules \.\/node_modules\nCOPY --from=jobs-deps \/out\/runtime-closure\.json \.\/runtime-closure\.json\nCOPY package\.json tsconfig\.json \.\/\nCOPY --from=jobs-deps \/app\/src \.\/src\nCOPY scripts \.\/scripts\nENV NODE_ENV=production\nUSER node\nCMD \["node_modules\/\.bin\/tsx", "--conditions=react-server", "scripts\/billing-job\.mts"\]/);
+    expect(docker).toMatch(/FROM public\.ecr\.aws\/docker\/library\/node:24-bookworm-slim@sha256:[0-9a-f]{64} AS jobs\nWORKDIR \/app\nCOPY --from=jobs-deps \/out\/node_modules \.\/node_modules\nCOPY --from=jobs-deps \/out\/runtime-closure\.json \.\/runtime-closure\.json\nCOPY package\.json tsconfig\.json \.\/\nCOPY --from=jobs-deps \/app\/src \.\/src\nCOPY scripts \.\/scripts\nENV NODE_ENV=production\nUSER node\nCMD \["node_modules\/\.bin\/tsx", "--conditions=react-server", "scripts\/billing-job\.mts"\]/);
     const wf = read(".github/workflows/deploy-staging.yml");
     expect(wf).toContain('docker build --target jobs -t "$ACR_LOGIN/mawica/jobs:$tag" .');
     expect(wf).toContain('case "$JOBS_IMAGE" in "$ACR_LOGIN/mawica/jobs@sha256:"*)');

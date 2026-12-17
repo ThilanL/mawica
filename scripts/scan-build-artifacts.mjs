@@ -16,32 +16,48 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { forbiddenPath, report, scanSecrets } from "./lib/secret-rules.mjs";
 
-// Exceptions (.github/artifact-scan-allowlist.json):
-//  - osLibraries: OS files of the base image (one rule at one OS-library path pattern), every target (legacy; under owner review);
-//  - thirdParty: one reviewed finding in one unmodified third-party file in ONE labelled image target. It applies only when ALL hold:
-//    the image is labelled with the entry's target; the in-image path is exactly the entry's path; the rule matches; the finding's
-//    fingerprint (rule + path + matched value) is one the entry lists; the whole file's SHA-256 equals the entry's; and every
-//    app/node_modules/<package>/package.json in that image declares the entry's version. Any other value in the same file, any edit to
-//    the file, a package upgrade, another path or another target is reported. Directory scans and unlabelled images get none.
-const ALLOW_FILE = ".github/artifact-scan-allowlist.json";
+// Exceptions (.github/artifact-scan-allowlist.json; tests may pass --allowlist <file>, CI never does). Two kinds, same principle:
+// one reviewed finding in one unmodified file in ONE labelled image target. An entry applies only when ALL hold: the image is labelled
+// with the entry's target; the in-image path is exactly the entry's path; the rule matches; the finding's fingerprint (rule + path +
+// matched value) is one the entry lists; the whole file's SHA-256 equals the entry's; and the package that installed the file has the
+// reviewed version in that image:
+//  - thirdParty (npm): every app/node_modules/<package>/package.json in the image declares the entry's version;
+//  - osPackages (Debian): every var/lib/dpkg/status in the image lists <debPackage>:<debArchitecture> installed at debVersion.
+// Anything else is reported: another value or key in the same file, any edit to the file, a package upgrade, an unknown or conflicting
+// version, another path (a similarly named file included) or another target. Directory scans and unlabelled images get none.
+const argAt = process.argv.indexOf("--allowlist");
+const ALLOW_FILE = argAt > 0 ? process.argv[argAt + 1] : ".github/artifact-scan-allowlist.json";
 const allowCfg = existsSync(ALLOW_FILE) ? JSON.parse(readFileSync(ALLOW_FILE, "utf8")) : {};
-const OS = (allowCfg.osLibraries ?? []).map((e) => ({ rule: e.rule, path: new RegExp(e.path) }));
-const THIRD = (allowCfg.thirdParty ?? []).map((e) => ({ ...e, fingerprints: new Set(e.fingerprints) }));
+if (allowCfg.osLibraries) throw new Error(`${ALLOW_FILE}: osLibraries (path-pattern exceptions) are no longer accepted`);
+const ENTRIES = [
+  ...(allowCfg.thirdParty ?? []).map((e) => ({ ...e, versionKey: `npm:${e.package}`, expected: e.version })),
+  ...(allowCfg.osPackages ?? []).map((e) => ({ ...e, versionKey: `deb:${e.debPackage}:${e.debArchitecture}`, expected: e.debVersion })),
+].map((e) => ({ ...e, fingerprints: new Set(e.fingerprints) }));
+const DEB_TRACKED = [...new Set((allowCfg.osPackages ?? []).map((e) => `${e.debPackage}:${e.debArchitecture}`))];
 let target = ""; // the image being scanned (--image <target>=<tar>); "" for directories and unlabelled images
-let pending = []; // third-party candidates of the current image, settled once its package versions are known
-let versions = new Map(); // package → versions declared by app/node_modules/<package>/package.json in the current image
+let pending = []; // candidates of the current image, settled once its package versions are known
+let versions = new Map(); // "npm:<pkg>" / "deb:<pkg>:<arch>" → versions seen in the current image (every layer)
 const PKG_JSON = /^app\/node_modules\/((?:@[^/]+\/)?[^/@][^/]*)\/package\.json$/;
+const seenVersion = (key, v) => { if (!versions.has(key)) versions.set(key, new Set()); versions.get(key).add(v); };
+/** Installed Debian packages from a dpkg status file: "<pkg>:<arch>" → version (only "install ok installed"). */
+function dpkgInstalled(text) {
+  const out = new Map();
+  for (const stanza of text.split(/\n\s*\n/)) {
+    const f = Object.fromEntries(stanza.split("\n").map((l) => /^([A-Za-z-]+):\s*(.*)$/.exec(l)).filter(Boolean).map((m) => [m[1], m[2].trim()]));
+    if (f.Package && f.Status === "install ok installed") out.set(`${f.Package}:${f.Architecture}`, f.Version);
+  }
+  return out;
+}
 function classify(f, name, sha256, where) {
-  if (OS.some((a) => a.rule === f.rule && a.path.test(name))) { allowedCount++; return; }
-  const e = target && THIRD.find((a) => a.target === target && a.path === name && a.rule === f.rule && a.fingerprints.has(f.fingerprint));
+  const e = target && ENTRIES.find((a) => a.target === target && a.path === name && a.rule === f.rule && a.fingerprints.has(f.fingerprint));
   if (e && e.sha256 === sha256()) pending.push({ f, where, name, e });
   else findings.push({ ...f, file: `${where}${name}` });
 }
 function settleImage() {
   for (const { f, where, name, e } of pending) {
-    const seen = versions.get(e.package);
-    if (seen && seen.size === 1 && seen.has(e.version)) allowedCount++;
-    else findings.push({ ...f, file: `${where}${name}`, note: "package version differs from the reviewed exception" });
+    const seen = versions.get(e.versionKey);
+    if (seen && seen.size === 1 && seen.has(e.expected)) allowedCount++;
+    else findings.push({ ...f, file: `${where}${name}`, note: "package version differs from the reviewed exception or is unknown" });
   }
   pending = []; versions = new Map();
 }
@@ -60,8 +76,11 @@ function scanContent(name, buf, where) {
   if (pj) {
     let v = "(unreadable)";
     try { v = String(JSON.parse(buf.toString("utf8")).version); } catch { /* recorded as unreadable: never matches an exception */ }
-    if (!versions.has(pj[1])) versions.set(pj[1], new Set());
-    versions.get(pj[1]).add(v);
+    seenVersion(`npm:${pj[1]}`, v);
+  }
+  if (name === "var/lib/dpkg/status" && DEB_TRACKED.length) {
+    const installed = dpkgInstalled(buf.toString("utf8"));
+    for (const k of DEB_TRACKED) seenVersion(`deb:${k}`, installed.get(k) ?? "(not installed)");
   }
   // Fingerprints are computed from the in-image path (not the layer id), so they are stable across builds and can anchor an exception.
   const p = forbiddenPath(name);
@@ -153,7 +172,8 @@ function scanImage(file) {
 const args = process.argv.slice(2);
 const dirs = [], images = [];
 for (let i = 0; i < args.length; i++) {
-  if (args[i] === "--dir") dirs.push(args[++i]);
+  if (args[i] === "--allowlist") i++; // read above
+  else if (args[i] === "--dir") dirs.push(args[++i]);
   else if (args[i] === "--image") { const v = args[++i]; const m = /^([a-z][a-z0-9-]*)=(.+)$/.exec(v); images.push(m ? { target: m[1], file: m[2] } : { target: "", file: v }); }
 }
 if (!dirs.length && !images.length) { console.error("usage: scan-build-artifacts.mjs --dir <path> ... --image [<target>=]<docker-save.tar> ..."); process.exit(2); }
@@ -169,5 +189,5 @@ target = "";
 
 report(findings, "artifact");
 for (const u of stats.unscannable) console.log(`UNSCANNABLE: ${u}`);
-console.log(`artifact scan: ${stats.files} files, ${stats.layers} image layers, ${stats.chunked} over ${MAX_FILE / 1048576} MiB scanned in chunks, ${allowedCount} allow-listed (.github/artifact-scan-allowlist.json), ${findings.length} finding(s), ${stats.unscannable.length} unscannable`);
+console.log(`artifact scan: ${stats.files} files, ${stats.layers} image layers, ${stats.chunked} over ${MAX_FILE / 1048576} MiB scanned in chunks, ${allowedCount} allow-listed (${ALLOW_FILE}), ${findings.length} finding(s), ${stats.unscannable.length} unscannable`);
 process.exit(findings.length || stats.unscannable.length ? 1 : 0);

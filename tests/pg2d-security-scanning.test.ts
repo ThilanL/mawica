@@ -113,22 +113,119 @@ describe("S2 container image layers (docker save)", () => {
     expect(runScript("scripts/scan-build-artifacts.mjs", ["--image", bad])).toMatchObject({ code: 1, out: expect.stringContaining("UNSCANNABLE") });
   });
 
-  type Os = { rule: string; path: string; reason: string };
+  type Os = { target: string; rule: string; path: string; debPackage: string; debArchitecture: string; debVersion: string; sha256: string; fingerprints: string[]; placeholder: string; reason: string; source: Record<string, string> };
   type Third = { target: string; rule: string; package: string; version: string; path: string; sha256: string; fingerprints: string[]; placeholder: string; reason: string; source: { npm: string; repository: string | null; file: string } };
-  const cfg = () => JSON.parse(readFileSync(".github/artifact-scan-allowlist.json", "utf8")) as { osLibraries: Os[]; thirdParty: Third[]; entries?: unknown; buildStageThirdParty?: unknown };
+  const cfg = () => JSON.parse(readFileSync(".github/artifact-scan-allowlist.json", "utf8")) as { osPackages: Os[]; osLibraries?: unknown; thirdParty: Third[]; entries?: unknown; buildStageThirdParty?: unknown };
 
-  it("OS-library exceptions stay narrow: at most three, one rule at one OS-library path, never a Mawica path", () => {
-    const { osLibraries, entries } = cfg();
-    expect(entries).toBeUndefined(); // the old unscoped list is gone
-    expect(osLibraries.length).toBeLessThanOrEqual(3);
-    for (const a of osLibraries) {
-      expect(a.reason.length).toBeGreaterThan(20);
-      expect(a.path.startsWith("^usr/lib/")).toBe(true);
-      expect(new RegExp(a.path).test("app/.next/server/chunks/x.js")).toBe(false);
-      expect(new RegExp(a.path).test("usr/lib/x86_64-linux-gnu/libgnutls.so.30.34.3")).toBe(true);
+  const GNUTLS = "usr/lib/x86_64-linux-gnu/libgnutls.so.30.34.3";
+  it("the GnuTLS exception is exact: one Debian library file per image target, bound to package version, file hash and six findings", () => {
+    const { osPackages, osLibraries, entries } = cfg();
+    expect(osLibraries).toBeUndefined(); // the path-pattern exception is gone…
+    expect(entries).toBeUndefined();
+    expect(osPackages.map((e) => e.target).sort()).toEqual(["build", "jobs", "migrate", "runner"]); // …replaced by one entry per target
+    const pinned = /FROM (public\.ecr\.aws\/docker\/library\/node:24-bookworm-slim@sha256:[0-9a-f]{64}) AS tls-base/.exec(readFileSync("Dockerfile", "utf8"))![1];
+    for (const e of osPackages) {
+      expect(e).toMatchObject({ rule: "private-key", path: GNUTLS, debPackage: "libgnutls30", debArchitecture: "amd64", debVersion: "3.7.9-2+deb12u7" });
+      expect(e.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(new Set(e.fingerprints).size).toBe(6);
+      for (const f of e.fingerprints) expect(f).toMatch(/^[0-9a-f]{16}$/);
+      expect(e.source.baseImage).toBe(pinned); // tied to the pinned base image
+      expect(e.source.debianDebSha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(e.source.upstreamFile).toBe("gnutls-3.7.9/lib/crypto-selftests-pk.c");
+      expect(e.reason.length).toBeGreaterThan(40);
     }
-    const img = fakeImage("img-allow", [{ "app/lib/libgnutls.so.30.1": SYN.pem }]);
-    expect(runScript("scripts/scan-build-artifacts.mjs", ["--image", img]).code).toBe(1); // same content outside the OS path: a finding
+    expect(new Set(osPackages.map((e) => `${e.sha256} ${[...e.fingerprints].sort().join(",")}`)).size).toBe(1); // same file everywhere
+    // CI scans with the repository allowlist only; --allowlist exists for these tests.
+    for (const w of [".github/workflows/security.yml", ".github/workflows/ci.yml"]) expect(readFileSync(w, "utf8")).not.toContain("--allowlist");
+  });
+
+  describe("GnuTLS regressions (synthetic library and a fixture allowlist; the real library is checked in the CI image scans)", () => {
+    // Two synthetic "self-test" keys inside a fake library; never real key material.
+    const key = (c: string) => j("-----BEGIN ", "PRIVATE KEY-----\n", "MIIE".padEnd(64, c), "\n", c.repeat(64), "\nAB==\n-----END PRIVATE KEY-----\n");
+    const LIB = `\x7fELF fake libgnutls\n${key("A")}\0\0${key("B")}\0`;
+    const extraKey = key("Q");
+    const STATUS = (v = "3.7.9-2+deb12u7", arch = "amd64") =>
+      `Package: libc6\nStatus: install ok installed\nArchitecture: amd64\nVersion: 2.36-9+deb12u10\n\nPackage: libgnutls30\nStatus: install ok installed\nArchitecture: ${arch}\nVersion: ${v}\n\n`;
+    let k = 0;
+    const img = (layers: Record<string, string>[]) => fakeImage(`gt-${k++}`, layers);
+    const fps = (() => { // the fixture library's findings, as the scanner fingerprints them
+      const out = runScript("scripts/scan-build-artifacts.mjs", ["--image", img([{ [GNUTLS]: LIB }])]).out;
+      return [...out.matchAll(/fp=([0-9a-f]{16})/g)].map((m) => m[1]);
+    })();
+    const allow = (over: Partial<Os> = {}) => {
+      const f = path.join(tmp, `allow-${k++}.json`);
+      writeFileSync(f, JSON.stringify({ osPackages: [{ target: "runner", rule: "private-key", path: GNUTLS, debPackage: "libgnutls30", debArchitecture: "amd64", debVersion: "3.7.9-2+deb12u7", sha256: createHash("sha256").update(Buffer.from(LIB, "latin1")).digest("hex"), fingerprints: fps, ...over }], thirdParty: [] }));
+      return f;
+    };
+    const scan = (layers: Record<string, string>[], target = "runner", allowFile = allow()) =>
+      runScript("scripts/scan-build-artifacts.mjs", ["--allowlist", allowFile, "--image", `${target}=${img(layers)}`]);
+    const base = { [GNUTLS]: LIB, "var/lib/dpkg/status": STATUS() };
+    const noKeyMaterial = (out: string) => { expect(out).not.toContain("MIIE"); expect(out).not.toMatch(/A{40}|B{40}|Q{40}/); };
+
+    it("the fixture library has two findings, and the exact library with its package version is allowed", () => {
+      expect(fps).toHaveLength(2);
+      expect(scan([base])).toMatchObject({ code: 0, out: expect.stringContaining("2 allow-listed") });
+    });
+    it("1-2, 8: a private key under libgnutls.so.30.99.1, any similarly named file, or a copy at another path is reported", () => {
+      for (const p of ["usr/lib/x86_64-linux-gnu/libgnutls.so.30.99.1", "usr/lib/x86_64-linux-gnu/libgnutls.so.30", "usr/lib/x86_64-linux-gnu/libgnutls.so.30.34.3.bak",
+        "usr/lib/aarch64-linux-gnu/libgnutls.so.30.34.3", "usr/local/lib/x86_64-linux-gnu/libgnutls.so.30.34.3", "usr/lib/x86_64-linux-gnu/libgnutls-dane.so.0", "app/lib/libgnutls.so.30.34.3"]) {
+        const content = p.endsWith("30.99.1") ? `\x7fELF${SYN.pem}` : LIB; // a realistic key, or the genuine library copied elsewhere
+        const r = scan([{ ...base, [p]: content }]);
+        expect(r.code, p).toBe(1);
+        expect(r.out).toContain(`rule=private-key file=layer layer0/layer.tar:${p}`);
+        expect(r.out).toContain("2 allow-listed"); // the genuine library itself is still handled
+        noKeyMaterial(r.out);
+      }
+    });
+    it("3-4: an additional key inside the excepted library, or any other change to its bytes, is reported", () => {
+      const added = scan([{ ...base, [GNUTLS]: `${LIB}${extraKey}` }]);
+      expect(added.code).toBe(1);
+      expect(added.out).toContain("0 allow-listed"); // the file hash no longer matches: every key in it is reported
+      expect((added.out.match(/rule=private-key/g) ?? []).length).toBe(3);
+      noKeyMaterial(added.out);
+      const flipped = LIB.replace("fake libgnutls", "fake libgnutlx"); // same keys, modified binary
+      expect(scan([{ ...base, [GNUTLS]: flipped }])).toMatchObject({ code: 1, out: expect.stringContaining("0 allow-listed") });
+    });
+    it("5-6: a changed, missing, unverifiable or conflicting Debian package version is reported", () => {
+      const cases: [string, Record<string, string>[]][] = [
+        ["changed version", [{ ...base, "var/lib/dpkg/status": STATUS("3.7.9-2+deb12u8") }]],
+        ["other architecture only", [{ ...base, "var/lib/dpkg/status": STATUS("3.7.9-2+deb12u7", "arm64") }]],
+        ["no dpkg status", [{ [GNUTLS]: LIB }]],
+        ["package not listed", [{ [GNUTLS]: LIB, "var/lib/dpkg/status": "Package: libc6\nStatus: install ok installed\nArchitecture: amd64\nVersion: 2.36\n\n" }]],
+        ["not installed", [{ [GNUTLS]: LIB, "var/lib/dpkg/status": STATUS().replace("libgnutls30\nStatus: install ok installed", "libgnutls30\nStatus: deinstall ok config-files") }]],
+        ["unreadable status", [{ [GNUTLS]: LIB, "var/lib/dpkg/status": "\0\0garbage" }]],
+        ["later layer changes the version", [base, { "var/lib/dpkg/status": STATUS("3.7.9-2+deb12u8") }]],
+      ];
+      for (const [name, layers] of cases) {
+        const r = scan(layers);
+        expect(r.code, name).toBe(1);
+        expect(r.out, name).toContain("package version differs from the reviewed exception or is unknown");
+        noKeyMaterial(r.out);
+      }
+    });
+    it("7: a finding outside the approved fingerprints is reported", () => {
+      const r = scan([base], "runner", allow({ fingerprints: [fps[0]] }));
+      expect(r.code).toBe(1);
+      expect(r.out).toContain("1 allow-listed");
+      expect(r.out).toContain(`fp=${fps[1]}`);
+    });
+    it("9: the excepted library in an unapproved target, or an unlabelled image, is reported", () => {
+      for (const t of ["jobs", "migrate", "build"]) expect(scan([base], t).code, t).toBe(1);
+      expect(runScript("scripts/scan-build-artifacts.mjs", ["--allowlist", allow(), "--image", img([base])]).code).toBe(1);
+    });
+    it("10: after a base-image upgrade (new library bytes and package version) the stale exception no longer applies", () => {
+      const upgraded = LIB.replace("fake libgnutls", "fake libgnutls 3.7.9-2+deb12u8");
+      const r = scan([{ [GNUTLS]: upgraded, "var/lib/dpkg/status": STATUS("3.7.9-2+deb12u8") }]);
+      expect(r).toMatchObject({ code: 1, out: expect.stringContaining("0 allow-listed") });
+      expect((r.out.match(/rule=private-key/g) ?? []).length).toBe(2);
+    });
+    it("the retired path-pattern format is refused outright", () => {
+      const f = path.join(tmp, "legacy.json");
+      writeFileSync(f, JSON.stringify({ osLibraries: [{ rule: "private-key", path: "^usr/lib/.*$" }] }));
+      const r = runScript("scripts/scan-build-artifacts.mjs", ["--allowlist", f, "--image", `runner=${img([base])}`]);
+      expect(r.code).not.toBe(0);
+      expect(r.out).toContain("osLibraries (path-pattern exceptions) are no longer accepted");
+    });
   });
 
   // The owner-approved inventory (17 Dec 2026). A new exception, or one moved to another target, must change this list on purpose.

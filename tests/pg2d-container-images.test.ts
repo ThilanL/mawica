@@ -24,7 +24,9 @@ function stages(): Stage[] {
 }
 const stage = (n: string) => stages().find((s) => s.name === n)!;
 const lock = JSON.parse(readFileSync("package-lock.json", "utf8")) as { packages: Record<string, { version?: string }> };
-const CLEAN_BASES = new Set(["public.ecr.aws/docker/library/node:24-bookworm-slim", "tls-base"]);
+// The pinned base image: ECR Public mirror of the official image, by multi-arch index digest; every shipped stage uses exactly this.
+const NODE_BASE = "public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8";
+const CLEAN_BASES = new Set([NODE_BASE, "tls-base"]);
 
 describe("Dockerfile: shipped images are built from clean bases and receive only their closure", () => {
   it("runner, jobs and migrate start from a clean base (never deps or build) and never install packages", () => {
@@ -33,7 +35,7 @@ describe("Dockerfile: shipped images are built from clean bases and receive only
       expect(CLEAN_BASES.has(s.from), `${n} FROM ${s.from}`).toBe(true);
       for (const l of s.lines) expect(l, `${n}: ${l}`).not.toMatch(/\bnpm (ci|install|i)\b|apt-get|COPY --from=(deps|build)\b.*node_modules|COPY\s+(\.\s|node_modules)/);
     }
-    expect(stage("tls-base").from).toBe("public.ecr.aws/docker/library/node:24-bookworm-slim"); // base-image mirror unchanged
+    expect(stage("tls-base").from).toBe(NODE_BASE); // base-image mirror unchanged, pinned by digest
     expect(stage("tls-base").lines.join("\n")).not.toMatch(/npm|COPY/); // only the OS TLS packages
   });
 

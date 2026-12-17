@@ -35,3 +35,20 @@ Missing/short/malformed header with `hops > 0` also falls into the shared bucket
 
 ## Accounts
 See docs/accounts.md: deny-by-default auth route allowlist, per-IP/per-email/global OTP limits, Origin checks on all mutating routes, hashed codes, no secrets in logs or audit rows, and the UTC connection requirement for timestamptz.
+
+## Container base image updates
+The Dockerfile pins `public.ecr.aws/docker/library/node:24-bookworm-slim` (the AWS ECR Public mirror of the official image, which
+avoids Docker Hub rate limits on CI runners) by its multi-arch image index digest. All three `FROM` lines use the same reference
+(checked by `tests/pg2d-container-images.test.ts`). Pinning makes builds reproducible and ties the image-scan exception for Debian's
+GnuTLS library (`.github/artifact-scan-allowlist.json`, `osPackages`) to exact bytes. The pin must not go stale:
+
+- **Identify.** Dependabot (`.github/dependabot.yml`, Docker only, weekly) opens a pull request when the tag's digest changes. Also
+  check by hand at least monthly, and at once for any Debian security advisory (DSA/DLA) affecting packages in the image:
+  compare the pinned digest with the tag's current digest on the mirror and on Docker Hub (they must match).
+- **Review.** The pull request runs every CI check. If Debian updated GnuTLS, the image scan reports the library again (its file
+  hash, package version or findings no longer match the exception): that is intended. Re-verify before updating the exception:
+  the new `libgnutls30` version in `var/lib/dpkg/status`; the `.deb` from Debian's archive, checked against the signed
+  `InRelease` → `Packages` hashes; the library's SHA-256 inside the `.deb` equal to the image's; every reported key block present
+  in that GnuTLS release's `lib/crypto-selftests-pk.c`. Then record the new path, version, hash and fingerprints, and nothing else.
+- **Apply.** Merge only with all checks green, then rebuild and redeploy web, jobs and migrate together through the normal
+  approved release (the image digests change even when the application does not).

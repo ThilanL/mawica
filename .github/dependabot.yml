@@ -1,0 +1,13 @@
+# Base image updates only (docs/security.md "Container base image updates"): a pull request when the pinned node:24-bookworm-slim
+# digest in the Dockerfile has a newer image behind the same tag. No npm or Actions updates are configured here.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    ignore:
+      # Stay on Node 24 / Debian bookworm: a major runtime or distribution change is a separate, planned upgrade.
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]

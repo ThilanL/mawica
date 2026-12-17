@@ -5,11 +5,14 @@
 # No secrets are baked in: runtime values come from Container Apps secrets (Key Vault references) and env vars.
 
 # Official Docker image library/node, pulled from the AWS ECR Public mirror of Docker official images: anonymous Docker Hub pulls
-# from GitHub-hosted runners were refused (auth.docker.io 429). Same image index digest as docker.io/library/node:24-bookworm-slim.
+# from GitHub-hosted runners were refused (auth.docker.io 429). PINNED by image index digest (multi-arch: linux/amd64, arm64, ppc64le;
+# CI and Azure build and run linux/amd64), identical to docker.io/library/node:24-bookworm-slim at pinning (verified 18 Dec 2026).
+# The three FROM lines below use the same reference (tests/pg2d-container-images.test.ts). Updating it is a reviewed change: see
+# docs/security.md "Container base image updates" (the GnuTLS scan exception is bound to this image's library and must be re-verified).
 # Base with OpenSSL and the system CA store: Prisma's migration engine needs OpenSSL and verifies the database certificate against the
 # system CA store (the slim image ships neither). The web runtime and the scheduled jobs do not need them: node-postgres and the Stripe
 # SDK verify with Node's bundled CA list (checked against the Azure server: trusted, TLS 1.3).
-FROM public.ecr.aws/docker/library/node:24-bookworm-slim AS tls-base
+FROM public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS tls-base
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 
 # Full dependency install from package-lock.json (development dependencies included). Used by the build stage and as the SOURCE of the
@@ -49,7 +52,7 @@ RUN DATABASE_URL="postgresql://build:build@127.0.0.1:5433/build" RATE_LIMIT_SALT
  && mkdir -p .next/standalone/public && cp -r public/. .next/standalone/public/ \
  && MAWICA_DEPLOY_ENV="$MAWICA_DEPLOY_ENV" npx tsx scripts/video-media-prune.mts .next/standalone/public
 
-FROM public.ecr.aws/docker/library/node:24-bookworm-slim AS runner
+FROM public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS runner
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 HOSTNAME=0.0.0.0 PORT=8080
 COPY --from=build --chown=node:node /app/.next/standalone ./
@@ -92,7 +95,7 @@ CMD ["npx", "prisma", "migrate", "deploy"]
 # `npm run billing:reconcile -- --scheduled` and `npm run billing:job -- <job>` do locally. No web server, no build output, no secrets:
 # DATABASE_URL, RATE_LIMIT_SALT and STRIPE_SECRET_KEY come from Key Vault references on the job. The job's command stays
 # node_modules/.bin/tsx --conditions=react-server <script> (infra/staging/jobs.json, infra/production/billing.json).
-FROM public.ecr.aws/docker/library/node:24-bookworm-slim AS jobs
+FROM public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 AS jobs
 WORKDIR /app
 COPY --from=jobs-deps /out/node_modules ./node_modules
 COPY --from=jobs-deps /out/runtime-closure.json ./runtime-closure.json

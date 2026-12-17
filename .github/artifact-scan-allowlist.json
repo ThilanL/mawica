@@ -1,10 +1,113 @@
 {
-  "note": "PG2D exceptions for scripts/scan-build-artifacts.mjs (owner-approved 17 Dec 2026). osLibraries: legacy, one rule at one base-image OS library path pattern, every target (under owner review). thirdParty: one reviewed finding in one unmodified third-party file in ONE image target, matched by exact target, rule, in-image path, finding fingerprint, whole-file SHA-256 and the package version declared in that image. Never a Mawica path, a directory, a whole package, a rule or a credential format. A package upgrade or any change to the file invalidates the entry and the finding is reported again. The runner (web) image has none.",
-  "osLibraries": [
+  "note": "PG2D exceptions for scripts/scan-build-artifacts.mjs (owner-approved 17 Dec 2026). osPackages: one Debian library file in ONE image target, matched by exact target, rule, path, finding fingerprints, whole-file SHA-256 and the Debian package version installed in that image. thirdParty: one reviewed finding in one unmodified third-party file in ONE image target, matched by exact target, rule, in-image path, finding fingerprint, whole-file SHA-256 and the package version declared in that image. Never a Mawica path, a directory, a whole package, a rule or a credential format. A package upgrade or any change to the file invalidates the entry and the finding is reported again. The runner (web) image has no third-party entries; its only entry is the GnuTLS osPackages one.",
+  "osPackages": [
     {
+      "target": "build",
       "rule": "private-key",
-      "path": "^usr/lib/(?:x86_64|aarch64)-linux-gnu/libgnutls\\.so\\.30(?:\\.[0-9]+)*$",
-      "reason": "Debian's GnuTLS library (node:24-bookworm-slim base image) embeds its published FIPS self-test key vectors. Public test data shipped by the OS, not a credential."
+      "path": "usr/lib/x86_64-linux-gnu/libgnutls.so.30.34.3",
+      "debPackage": "libgnutls30",
+      "debArchitecture": "amd64",
+      "debVersion": "3.7.9-2+deb12u7",
+      "sha256": "779b25d20249988bea2c1aa6bbeb218f5ae7ea8a9d30ce4f54ea37372965cc4b",
+      "fingerprints": [
+        "22b26aa8cbb8be67",
+        "35c14c320069f38b",
+        "5d89a90e1842dd1e",
+        "88e23c6e24cedb20",
+        "9c5aef916a8fb3f8",
+        "a57e0ad4faa483ce"
+      ],
+      "placeholder": "GnuTLS power-on self-test key pairs compiled into the library: 10 PEM private-key blocks (1 RSA, 1 DSA, 5 EC, 3 PKCS#8), each present verbatim in upstream gnutls-3.7.9 lib/crypto-selftests-pk.c; public test vectors, identical in every Debian installation of this version.",
+      "reason": "Debian package libgnutls30 from the pinned node:24-bookworm-slim base image (present in every Mawica image; not used by Node, which bundles OpenSSL). Unmodified: file SHA-256 equals the library inside the Debian .deb, whose hash is listed in the signed bookworm-security index. Reviewed 18 Dec 2026.",
+      "source": {
+        "debianDeb": "https://security.debian.org/debian-security/pool/updates/main/g/gnutls28/libgnutls30_3.7.9-2+deb12u7_amd64.deb",
+        "debianDebSha256": "30abec8c824feb1d2d7e9000a34083cccd19d139625e1b21547e3ac53b922f8e",
+        "debianIndex": "bookworm-security main/binary-amd64/Packages.xz (InRelease signed by the Debian Security Archive Automatic Signing Key (12/bookworm))",
+        "upstreamFile": "gnutls-3.7.9/lib/crypto-selftests-pk.c",
+        "upstreamTarballSha256": "aaa03416cdbd54eb155187b359e3ec3ed52ec73df4df35a0edd49429ff64d844",
+        "baseImage": "public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"
+      }
+    },
+    {
+      "target": "runner",
+      "rule": "private-key",
+      "path": "usr/lib/x86_64-linux-gnu/libgnutls.so.30.34.3",
+      "debPackage": "libgnutls30",
+      "debArchitecture": "amd64",
+      "debVersion": "3.7.9-2+deb12u7",
+      "sha256": "779b25d20249988bea2c1aa6bbeb218f5ae7ea8a9d30ce4f54ea37372965cc4b",
+      "fingerprints": [
+        "22b26aa8cbb8be67",
+        "35c14c320069f38b",
+        "5d89a90e1842dd1e",
+        "88e23c6e24cedb20",
+        "9c5aef916a8fb3f8",
+        "a57e0ad4faa483ce"
+      ],
+      "placeholder": "GnuTLS power-on self-test key pairs compiled into the library: 10 PEM private-key blocks (1 RSA, 1 DSA, 5 EC, 3 PKCS#8), each present verbatim in upstream gnutls-3.7.9 lib/crypto-selftests-pk.c; public test vectors, identical in every Debian installation of this version.",
+      "reason": "Debian package libgnutls30 from the pinned node:24-bookworm-slim base image (present in every Mawica image; not used by Node, which bundles OpenSSL). Unmodified: file SHA-256 equals the library inside the Debian .deb, whose hash is listed in the signed bookworm-security index. Reviewed 18 Dec 2026.",
+      "source": {
+        "debianDeb": "https://security.debian.org/debian-security/pool/updates/main/g/gnutls28/libgnutls30_3.7.9-2+deb12u7_amd64.deb",
+        "debianDebSha256": "30abec8c824feb1d2d7e9000a34083cccd19d139625e1b21547e3ac53b922f8e",
+        "debianIndex": "bookworm-security main/binary-amd64/Packages.xz (InRelease signed by the Debian Security Archive Automatic Signing Key (12/bookworm))",
+        "upstreamFile": "gnutls-3.7.9/lib/crypto-selftests-pk.c",
+        "upstreamTarballSha256": "aaa03416cdbd54eb155187b359e3ec3ed52ec73df4df35a0edd49429ff64d844",
+        "baseImage": "public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"
+      }
+    },
+    {
+      "target": "jobs",
+      "rule": "private-key",
+      "path": "usr/lib/x86_64-linux-gnu/libgnutls.so.30.34.3",
+      "debPackage": "libgnutls30",
+      "debArchitecture": "amd64",
+      "debVersion": "3.7.9-2+deb12u7",
+      "sha256": "779b25d20249988bea2c1aa6bbeb218f5ae7ea8a9d30ce4f54ea37372965cc4b",
+      "fingerprints": [
+        "22b26aa8cbb8be67",
+        "35c14c320069f38b",
+        "5d89a90e1842dd1e",
+        "88e23c6e24cedb20",
+        "9c5aef916a8fb3f8",
+        "a57e0ad4faa483ce"
+      ],
+      "placeholder": "GnuTLS power-on self-test key pairs compiled into the library: 10 PEM private-key blocks (1 RSA, 1 DSA, 5 EC, 3 PKCS#8), each present verbatim in upstream gnutls-3.7.9 lib/crypto-selftests-pk.c; public test vectors, identical in every Debian installation of this version.",
+      "reason": "Debian package libgnutls30 from the pinned node:24-bookworm-slim base image (present in every Mawica image; not used by Node, which bundles OpenSSL). Unmodified: file SHA-256 equals the library inside the Debian .deb, whose hash is listed in the signed bookworm-security index. Reviewed 18 Dec 2026.",
+      "source": {
+        "debianDeb": "https://security.debian.org/debian-security/pool/updates/main/g/gnutls28/libgnutls30_3.7.9-2+deb12u7_amd64.deb",
+        "debianDebSha256": "30abec8c824feb1d2d7e9000a34083cccd19d139625e1b21547e3ac53b922f8e",
+        "debianIndex": "bookworm-security main/binary-amd64/Packages.xz (InRelease signed by the Debian Security Archive Automatic Signing Key (12/bookworm))",
+        "upstreamFile": "gnutls-3.7.9/lib/crypto-selftests-pk.c",
+        "upstreamTarballSha256": "aaa03416cdbd54eb155187b359e3ec3ed52ec73df4df35a0edd49429ff64d844",
+        "baseImage": "public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "private-key",
+      "path": "usr/lib/x86_64-linux-gnu/libgnutls.so.30.34.3",
+      "debPackage": "libgnutls30",
+      "debArchitecture": "amd64",
+      "debVersion": "3.7.9-2+deb12u7",
+      "sha256": "779b25d20249988bea2c1aa6bbeb218f5ae7ea8a9d30ce4f54ea37372965cc4b",
+      "fingerprints": [
+        "22b26aa8cbb8be67",
+        "35c14c320069f38b",
+        "5d89a90e1842dd1e",
+        "88e23c6e24cedb20",
+        "9c5aef916a8fb3f8",
+        "a57e0ad4faa483ce"
+      ],
+      "placeholder": "GnuTLS power-on self-test key pairs compiled into the library: 10 PEM private-key blocks (1 RSA, 1 DSA, 5 EC, 3 PKCS#8), each present verbatim in upstream gnutls-3.7.9 lib/crypto-selftests-pk.c; public test vectors, identical in every Debian installation of this version.",
+      "reason": "Debian package libgnutls30 from the pinned node:24-bookworm-slim base image (present in every Mawica image; not used by Node, which bundles OpenSSL). Unmodified: file SHA-256 equals the library inside the Debian .deb, whose hash is listed in the signed bookworm-security index. Reviewed 18 Dec 2026.",
+      "source": {
+        "debianDeb": "https://security.debian.org/debian-security/pool/updates/main/g/gnutls28/libgnutls30_3.7.9-2+deb12u7_amd64.deb",
+        "debianDebSha256": "30abec8c824feb1d2d7e9000a34083cccd19d139625e1b21547e3ac53b922f8e",
+        "debianIndex": "bookworm-security main/binary-amd64/Packages.xz (InRelease signed by the Debian Security Archive Automatic Signing Key (12/bookworm))",
+        "upstreamFile": "gnutls-3.7.9/lib/crypto-selftests-pk.c",
+        "upstreamTarballSha256": "aaa03416cdbd54eb155187b359e3ec3ed52ec73df4df35a0edd49429ff64d844",
+        "baseImage": "public.ecr.aws/docker/library/node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8"
+      }
     }
   ],
   "thirdParty": [
