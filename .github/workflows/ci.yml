@@ -54,7 +54,7 @@ jobs:
       EMAIL_DELIVERY_ENABLED: "0"
       CI: "true"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Standard video card MP4s are Git LFS objects (.gitattributes, docs/standard-video-cards/GIT-LFS.md). They are restored from the
       # Actions cache keyed on the LFS object list, so a run downloads only objects the cache lacks (LFS bandwidth counts against
       # the account quota). Without them the checkout holds pointer files and the build fails on purpose (Dockerfile guard,
@@ -67,7 +67,7 @@ jobs:
           key: lfs-${{ hashFiles('.lfs-assets-id') }}
       - name: Git LFS objects (from the cache; fetches only what is missing)
         run: git lfs pull && rm .lfs-assets-id
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
           cache: npm
@@ -85,3 +85,42 @@ jobs:
         run: npm test
       - name: Production build
         run: npm run build
+
+  # PG2D: the shipped images themselves (runner, jobs, migrate), built and run against a throwaway PostgreSQL service container.
+  # Migrations in containers (previous release → this commit), the minimised jobs image's entry points and operator CLI, billing smoke
+  # checks with fake Stripe objects, web health, previous images on the migrated schema, sizes and dependency counts. No cloud access,
+  # no secrets, no Stripe key: see scripts/ci/container-validation.sh.
+  containers:
+    name: container images (functional)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: public.ecr.aws/docker/library/postgres:17   # same mirror and image as the checks job
+        env:
+          POSTGRES_USER: mawica_app
+          POSTGRES_PASSWORD: ci_only_password
+          POSTGRES_DB: mawica_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U mawica_app -d mawica_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Git LFS object list (cache key)
+        run: git lfs ls-files --long | cut -d' ' -f1 | sort > .lfs-assets-id
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-assets-id') }}
+      - name: Git LFS objects (from the cache; fetches only what is missing)
+        run: git lfs pull && rm .lfs-assets-id
+      - name: Build and validate the images (previous release vs this commit)
+        env:
+          PREV: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: bash scripts/ci/container-validation.sh "$PREV"

@@ -58,3 +58,54 @@ next-env.d.ts
 
 # Snow globe review renders and visual-regression baselines: kept locally, not in git (regenerate with scripts/globe/*)
 /docs/screenshots/snow-globe/
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# PG2D: private material never published (this repository is public). scripts/check-public-repo-safety.mjs enforces the same rules
+# in CI for anything added despite these patterns (e.g. `git add -f`).
+# Private operational reports live under docs/launch/; only the reviewed public documents below are tracked there.
+/docs/launch/**/*.md
+!/docs/launch/commercial/P2C-PURCHASE-KILL-SWITCH.md
+!/docs/launch/commercial/P2D-BILLING-OPERATIONS-DESIGN.md
+!/docs/launch/commercial/RC-INFRA-COMMANDS.md
+!/docs/launch/commercial/STRIPE-CHECKOUT-STUDIO-ALIGNMENT.md
+!/docs/launch/moderation-workflow.md
+!/docs/launch/operator-runbook.md
+!/docs/launch/public-registration-runbook.md
+!/docs/launch/turnstile-deferral.md
+# Incident, vulnerability and private reports, anywhere.
+*PRIVATE*.md
+*INCIDENT*.md
+*VULNERABILITY*.md
+*SECURITY-REVIEW*.md
+*PENTEST*.md
+# Key material, local credentials, cloud / Stripe exports, database dumps.
+*.key
+*.p12
+*.pfx
+*.jks
+*.ppk
+id_rsa*
+id_ecdsa*
+id_ed25519*
+.app_pw
+.admin_pw
+.pgpass
+.netrc
+.git-credentials
+*.publishsettings
+*.tfstate
+*.tfstate.backup
+az-export*.json
+azure-export*.json
+arm-export*.json
+stripe-account*.json
+stripe-export*.json
+stripe-config*.json
+*.bacpac
+*.dump
+*.pgdump
+*.sql.gz
+# Local scratch and evidence folders.
+/storage/
+/tmp/
+/.worktrees/

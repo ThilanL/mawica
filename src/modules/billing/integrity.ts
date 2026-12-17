@@ -71,6 +71,13 @@ const CHECKS: Record<string, string> = {
                                                     WHERE x."subscriptionId" = s.id AND x.status = 'APPLIED' AND x."targetPriceId" = s."stripePriceId"))`, // E2D: an applied change moves the price
   // E2E: a card dispute Stripe has not closed (a finance matter; nothing automatic).
   DISPUTE_OPEN: `SELECT id::text AS ref FROM "BillingDispute" WHERE "closedAt" IS NULL`,
+  // PG2D: a dispute whose entitlement effect the approved policy does not define (lost membership payment, a pass reserved for a
+  // scheduled card, a refund overlap, "prevented", an unknown status): a staff decision is required; nothing automatic happened.
+  DISPUTE_REVIEW_REQUIRED: `SELECT id::text AS ref FROM "BillingDispute" WHERE "reviewRequired"`,
+  // PG2D: pass ↔ dispute consistency: a held pass belongs to an OPEN (or prevented / unknown) dispute; a clawed-back pass to a lost one.
+  DISPUTE_PASS_MISMATCH: `SELECT p.id::text AS ref FROM "PremiumPass" p JOIN "BillingDispute" d ON d.id = p."disputeId"
+                            WHERE (p.status::text = 'DISPUTE_HOLD' AND d.status IN ('won','warning_closed','lost'))
+                               OR (p.status::text = 'DISPUTE_LOST' AND d.status NOT IN ('lost','appeal_needs_response','appeal_under_review'))`,
   OPEN_MATTER_WITHOUT_CONTACT_PURPOSE: `SELECT id::text AS ref FROM "FinancialResolution" WHERE status = 'OPEN' AND "contactEmail" IS NOT NULL AND ("contactPurpose" IS NULL OR "contactRetainUntil" IS NULL)`,
 };
 

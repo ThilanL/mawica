@@ -1,0 +1,137 @@
+# PG2D: repository and build-artifact secret scanning, and the public-repository safety gate. Test-only: no deployment, no cloud or
+# Stripe credentials, no repository secrets (pull_request, never pull_request_target, so a fork's code never sees any). Findings are
+# printed sanitised (redacted / fingerprints only); no report, image or build output is uploaded.
+name: security
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"   # weekly full-history scan
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GITLEAKS_VERSION: 8.30.1
+  # sha256 of gitleaks_8.30.1_linux_x64.tar.gz, from the release's checksums file (reviewed 16 Dec 2026).
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+
+jobs:
+  repository:
+    name: gitleaks and public-repository safety
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install gitleaks (pinned release, checksum verified)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+      - name: Gitleaks (the commits this run brings; full history weekly or on demand)
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request) RANGE="${PR_BASE}..${PR_HEAD}" ;;
+            push) if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then RANGE="${PUSH_BEFORE}..${PUSH_AFTER}"; else RANGE=""; fi ;;
+            *) RANGE="" ;;
+          esac
+          ARGS=(git --config .gitleaks.toml --redact=100 --no-banner --no-color --exit-code 1 --report-path "$RUNNER_TEMP/gitleaks.json")
+          if [ -n "$RANGE" ]; then ARGS+=(--log-opts="$RANGE"); fi
+          echo "scanning: ${RANGE:-full history}"
+          rc=0; "$RUNNER_TEMP/gitleaks" "${ARGS[@]}" . || rc=$?
+          # Sanitised summary only (rule, file, line, commit); never the secret or the matched text.
+          [ -s "$RUNNER_TEMP/gitleaks.json" ] && jq -r '.[] | "FINDING gitleaks: rule=\(.RuleID) file=\(.File):\(.StartLine) commit=\(.Commit[0:12])"' "$RUNNER_TEMP/gitleaks.json"
+          exit $rc
+      - name: Gitleaks (working tree)
+        run: |
+          set -uo pipefail
+          rc=0; "$RUNNER_TEMP/gitleaks" dir --config .gitleaks.toml --redact=100 --no-banner --no-color --exit-code 1 --report-path "$RUNNER_TEMP/gitleaks-dir.json" . || rc=$?
+          [ -s "$RUNNER_TEMP/gitleaks-dir.json" ] && jq -r '.[] | "FINDING gitleaks: rule=\(.RuleID) file=\(.File):\(.StartLine)"' "$RUNNER_TEMP/gitleaks-dir.json"
+          exit $rc
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Public-repository safety (private reports, exports, business and customer data)
+        run: node scripts/check-public-repo-safety.mjs
+
+  artifacts:
+    name: build artifacts and container image layers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Build-time dummies only (same as ci.yml); the build connects to nothing.
+      DATABASE_URL: postgresql://mawica_app:ci_only_password@127.0.0.1:5433/mawica_test?schema=public
+      BETTER_AUTH_SECRET: ci-only-dummy-secret-ci-only-dummy-secret-0000
+      WELCOME_PEPPER: ci-only-dummy-pepper-ci-only-dummy-pepper-00
+      RATE_LIMIT_SALT: ci-only-dummy-salt-ci-only
+      NEXT_PUBLIC_SITE_URL: http://localhost:3000
+      TRUSTED_PROXY_HOPS: "1"
+      EMAIL_DELIVERY_ENABLED: "0"
+      CI: "true"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Standard video card MP4s are Git LFS objects; the Dockerfile refuses to build with pointer files. Same cache as ci.yml.
+      - name: Git LFS object list (cache key)
+        run: git lfs ls-files --long | cut -d' ' -f1 | sort > .lfs-assets-id
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-assets-id') }}
+      - name: Git LFS objects (from the cache; fetches only what is missing)
+        run: git lfs pull && rm .lfs-assets-id
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Mawica Stripe secret scan (source and client bundle)
+        run: node scripts/scan-stripe-secrets.mjs
+      - name: Generated client and server bundles
+        run: node scripts/scan-build-artifacts.mjs --dir .next/static --dir .next/server --dir .next/standalone
+      - name: Container build context and production image layers
+        run: |
+          set -euo pipefail
+          # The build stage holds the whole build context (COPY . .) after .dockerignore. Every image that ships is scanned by its
+          # explicit target: runner (web app), jobs (scheduled billing jobs) and migrate. Without --target, docker builds the LAST stage
+          # (jobs), so the web image must be named explicitly.
+          for t in build runner jobs migrate; do
+            docker build --target "$t" --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 -t "mawica-scan-$t" .
+            docker save "mawica-scan-$t" -o "$RUNNER_TEMP/$t.tar"
+          done
+          # Each tar must be the image built for its target: its only tag is mawica-scan-<target>, and the command in its config equals
+          # the tagged image's (the targets' commands differ). It is then scanned under its target's label: build-stage exceptions apply
+          # to the build image only; runner, jobs and migrate get none. (Image ids are not compared: with the containerd image store
+          # the id is the manifest digest, not the config digest the tar records.)
+          for t in build runner jobs migrate; do
+            tags="$(tar -xOf "$RUNNER_TEMP/$t.tar" manifest.json | jq -c '[.[].RepoTags[]?]')"
+            [ "$tags" = "[\"mawica-scan-$t:latest\"]" ] || { echo "$t: tar holds $tags, not mawica-scan-$t"; exit 1; }
+            cfg="$(tar -xOf "$RUNNER_TEMP/$t.tar" manifest.json | jq -r '.[0].Config')"
+            want="$(docker image inspect --format '{{json .Config.Cmd}}' "mawica-scan-$t")"
+            got="$(tar -xOf "$RUNNER_TEMP/$t.tar" "$cfg" | jq -c '.config.Cmd')"
+            [ "$got" = "$want" ] || { echo "$t: tar config command differs from the tagged image"; exit 1; }
+            echo "$t: tar holds mawica-scan-$t (cmd $got)"
+          done
+          node scripts/scan-build-artifacts.mjs --image "build=$RUNNER_TEMP/build.tar" --image "runner=$RUNNER_TEMP/runner.tar" \
+            --image "jobs=$RUNNER_TEMP/jobs.tar" --image "migrate=$RUNNER_TEMP/migrate.tar"
+          rm -f "$RUNNER_TEMP"/{build,runner,jobs,migrate}.tar

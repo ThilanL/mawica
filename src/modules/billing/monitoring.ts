@@ -118,6 +118,9 @@ export const PROBLEM_CLASSES: Record<string, ProblemClass> = {
   LIFECYCLE_PAID_GRANT_WHILE_NOT_PAID: FINANCIAL,
   INVALID_SUBSCRIPTION_STATE: FINANCIAL,
   SUBSCRIPTION_CHECKOUT_UNLINKED: FINANCIAL,
+  // PG2D: a pass's dispute state disagrees with its dispute (held for a closed dispute, clawed back for one not lost): an entitlement
+  // inconsistency. Sev1; it is Sev0 only with verified evidence of a wrong financial movement, which the Sev0 checks report themselves.
+  DISPUTE_PASS_MISMATCH: FINANCIAL,
   DELETION_WALLET_OPEN: FINANCIAL,
   FINDING_AMOUNT_MISMATCH: FINANCIAL,
   FINDING_REFUNDED_AMOUNT_MISMATCH: FINANCIAL,
@@ -138,6 +141,8 @@ export const PROBLEM_CLASSES: Record<string, ProblemClass> = {
   OPEN_MATTER_WITHOUT_CONTACT_PURPOSE: OPERATIONAL,
   // a finance matter Stripe has opened (a dispute): needs a human, is not an inconsistency
   DISPUTE_OPEN: P("FINANCIAL_MATTER_OPEN", 2),
+  // PG2D: a dispute whose entitlement effect the approved policy does not define needs a staff decision; nothing automatic happened
+  DISPUTE_REVIEW_REQUIRED: P("FINANCIAL_MATTER_OPEN", 2),
   // the finance report could not read a charge from Stripe
   FINDING_UNREADABLE: P("STRIPE_CONNECTIVITY", 2),
   // handled by the stale-job rule below (persistence-aware); listed so it is never "unknown"
