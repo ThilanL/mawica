@@ -1,5 +1,5 @@
 {
-  "note": "PG2D exceptions for scripts/scan-build-artifacts.mjs (owner-approved policy, 17 Dec 2026). osLibraries: one rule at one base-image OS library path, any target. buildStageThirdParty: one third-party file in the BUILD target only, matched by exact rule, target, in-image path and content fingerprint; the shipped runner, jobs and migrate images get none. Never a Mawica path, a directory, a whole package, a rule or a credential format. A dependency update that changes a file changes its fingerprint and must be reviewed again.",
+  "note": "PG2D exceptions for scripts/scan-build-artifacts.mjs (owner-approved 17 Dec 2026). osLibraries: legacy, one rule at one base-image OS library path pattern, every target (under owner review). thirdParty: one reviewed finding in one unmodified third-party file in ONE image target, matched by exact target, rule, in-image path, finding fingerprint, whole-file SHA-256 and the package version declared in that image. Never a Mawica path, a directory, a whole package, a rule or a credential format. A package upgrade or any change to the file invalidates the entry and the finding is reported again. The runner (web) image has none.",
   "osLibraries": [
     {
       "rule": "private-key",
@@ -7,30 +7,24 @@
       "reason": "Debian's GnuTLS library (node:24-bookworm-slim base image) embeds its published FIPS self-test key vectors. Public test data shipped by the OS, not a credential."
     }
   ],
-  "buildStageThirdParty": [
-    {
-      "target": "build",
-      "rule": "database-url-with-password",
-      "package": "@electric-sql/pglite-socket",
-      "version": "0.1.3",
-      "path": "app/node_modules/@electric-sql/pglite-socket/README.md",
-      "fingerprints": [
-        "8c6b26e3c61de1ae"
-      ],
-      "placeholder": "the package's fixed local example connection string (user and password both the word postgres, local socket or localhost)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
-    },
+  "thirdParty": [
     {
       "target": "build",
       "rule": "database-url-with-password",
       "package": "@electric-sql/pglite-socket",
       "version": "0.1.3",
       "path": "app/node_modules/@electric-sql/pglite-socket/dist/scripts/server.cjs",
+      "sha256": "98767b6b31600dcb89988b97a5d7b2425cd32ab3396ad15c7d025030fb483153",
       "fingerprints": [
         "17322df0f71b82ac"
       ],
-      "placeholder": "the package's fixed local example connection string (user and password both the word postgres, local socket or localhost)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "dist/scripts/server.cjs"
+      }
     },
     {
       "target": "build",
@@ -38,11 +32,17 @@
       "package": "@electric-sql/pglite-socket",
       "version": "0.1.3",
       "path": "app/node_modules/@electric-sql/pglite-socket/dist/scripts/server.cjs.map",
+      "sha256": "cd835170c1a5b08a76429616065dfc9cd80d36ea92c8f332f4db34c31b62ae2b",
       "fingerprints": [
         "52bb2741b16f9921"
       ],
-      "placeholder": "the package's fixed local example connection string (user and password both the word postgres, local socket or localhost)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "dist/scripts/server.cjs.map"
+      }
     },
     {
       "target": "build",
@@ -50,11 +50,17 @@
       "package": "@electric-sql/pglite-socket",
       "version": "0.1.3",
       "path": "app/node_modules/@electric-sql/pglite-socket/dist/scripts/server.js",
+      "sha256": "0c5274a22680d8e3ffa700044792b649b83004416cd18223ac700875f778d358",
       "fingerprints": [
         "58e243ea39f0328c"
       ],
-      "placeholder": "the package's fixed local example connection string (user and password both the word postgres, local socket or localhost)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "dist/scripts/server.js"
+      }
     },
     {
       "target": "build",
@@ -62,11 +68,35 @@
       "package": "@electric-sql/pglite-socket",
       "version": "0.1.3",
       "path": "app/node_modules/@electric-sql/pglite-socket/dist/scripts/server.js.map",
+      "sha256": "a0c2b8c445b314dfc8ac268f0242d97a1063c66b23e7664c10ffb1bd84dbe828",
       "fingerprints": [
         "62a0628b359a3707"
       ],
-      "placeholder": "the package's fixed local example connection string (user and password both the word postgres, local socket or localhost)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "dist/scripts/server.js.map"
+      }
+    },
+    {
+      "target": "build",
+      "rule": "database-url-with-password",
+      "package": "@electric-sql/pglite-socket",
+      "version": "0.1.3",
+      "path": "app/node_modules/@electric-sql/pglite-socket/README.md",
+      "sha256": "81711b305e758d1d44c2f83b6bdaf332ee0edf3e38617373963d4c9a423192ac",
+      "fingerprints": [
+        "8c6b26e3c61de1ae"
+      ],
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "README.md"
+      }
     },
     {
       "target": "build",
@@ -74,11 +104,17 @@
       "package": "@electric-sql/pglite-socket",
       "version": "0.1.3",
       "path": "app/node_modules/@electric-sql/pglite-socket/src/scripts/server.ts",
+      "sha256": "e410b5b909ebe17d8210f3adb2d37d1755b6ec06c9ee6c59878607d0bdd2c207",
       "fingerprints": [
         "1d8f4c6ac318ba89"
       ],
-      "placeholder": "the package's fixed local example connection string (user and password both the word postgres, local socket or localhost)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "src/scripts/server.ts"
+      }
     },
     {
       "target": "build",
@@ -86,11 +122,17 @@
       "package": "@electric-sql/pglite-socket",
       "version": "0.1.3",
       "path": "app/node_modules/@electric-sql/pglite-socket/tests/query-with-node-pg.test.ts",
+      "sha256": "53cae8e3db003b05ea8137273bdbde83bd709045ccb324d9963b65b25b18153a",
       "fingerprints": [
         "752a82af10eb2f99"
       ],
-      "placeholder": "the package's fixed local example connection string (user and password both the word postgres, local socket or localhost)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "tests/query-with-node-pg.test.ts"
+      }
     },
     {
       "target": "build",
@@ -98,11 +140,17 @@
       "package": "@electric-sql/pglite-socket",
       "version": "0.1.3",
       "path": "app/node_modules/@electric-sql/pglite-socket/tests/query-with-postgres-js.test.ts",
+      "sha256": "de03b4e8f39951ff036a3c9753ce137a16876c1d25ab629611402fafc0eb9ffd",
       "fingerprints": [
         "0b2529df4f3cabab"
       ],
-      "placeholder": "the package's fixed local example connection string (user and password both the word postgres, local socket or localhost)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "tests/query-with-postgres-js.test.ts"
+      }
     },
     {
       "target": "build",
@@ -110,11 +158,17 @@
       "package": "@prisma/dev",
       "version": "0.24.17",
       "path": "app/node_modules/@prisma/dev/dist/chunk-PP43TGA5.js",
+      "sha256": "af5d9b87c5b05d50b06102394eee4a691ca89b0b5ae5a5e239d1df2abaafb91b",
       "fingerprints": [
         "88c93b3812033a74"
       ],
-      "placeholder": "a connection-string template built from variables (username and password are code expressions, no literal credential)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
+      "placeholder": "Connection string built at run time from variables (${username}:${password} for a local development server on localhost); no literal credential.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@prisma/dev/v/0.24.17",
+        "repository": null,
+        "file": "dist/chunk-PP43TGA5.js"
+      }
     },
     {
       "target": "build",
@@ -122,11 +176,17 @@
       "package": "@prisma/dev",
       "version": "0.24.17",
       "path": "app/node_modules/@prisma/dev/dist/daemon.cjs",
+      "sha256": "10909e666a2213d05ff395fa7f709ad03fc7bef2b23575f89ec8d00ac0713a4d",
       "fingerprints": [
         "479ae20f459f19fa"
       ],
-      "placeholder": "a connection-string template built from variables (username and password are code expressions, no literal credential)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
+      "placeholder": "Connection string built at run time from variables (${username}:${password} for a local development server on localhost); no literal credential.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@prisma/dev/v/0.24.17",
+        "repository": null,
+        "file": "dist/daemon.cjs"
+      }
     },
     {
       "target": "build",
@@ -134,11 +194,17 @@
       "package": "@prisma/dev",
       "version": "0.24.17",
       "path": "app/node_modules/@prisma/dev/dist/db.cjs",
+      "sha256": "4e01cc4ba451f083615f00e5d78d0577950f6a99721e5b98f337842416ba3c8a",
       "fingerprints": [
         "8d9cb7eae6d507b4"
       ],
-      "placeholder": "a connection-string template built from variables (username and password are code expressions, no literal credential)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
+      "placeholder": "Connection string built at run time from variables (${username}:${password} for a local development server on localhost); no literal credential.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@prisma/dev/v/0.24.17",
+        "repository": null,
+        "file": "dist/db.cjs"
+      }
     },
     {
       "target": "build",
@@ -146,47 +212,17 @@
       "package": "@prisma/dev",
       "version": "0.24.17",
       "path": "app/node_modules/@prisma/dev/dist/index.cjs",
+      "sha256": "27ecb928beaa20e9b07a27013a6d00a5d213f805a92e681044e45f178e590726",
       "fingerprints": [
         "f933a2d76ba45627"
       ],
-      "placeholder": "a connection-string template built from variables (username and password are code expressions, no literal credential)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
-    },
-    {
-      "target": "build",
-      "rule": "database-url-with-password",
-      "package": "pg-connection-string",
-      "version": "2.14.1",
-      "path": "app/node_modules/pg-connection-string/README.md",
-      "fingerprints": [
-        "fd8db360df849dd4"
-      ],
-      "placeholder": "README example connection strings (someuser/somepassword style and angle-bracket placeholders)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
-    },
-    {
-      "target": "build",
-      "rule": "database-url-with-password",
-      "package": "pg-pool",
-      "version": "3.14.0",
-      "path": "app/node_modules/pg-pool/README.md",
-      "fingerprints": [
-        "c69011cdb88d32ad"
-      ],
-      "placeholder": "README example connection string (DBuser and the word secret on a placeholder host)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
-    },
-    {
-      "target": "build",
-      "rule": "database-url-with-password",
-      "package": "prisma",
-      "version": "7.10.1",
-      "path": "app/node_modules/prisma/build/cli.js",
-      "fingerprints": [
-        "1b4a06f33f57867b"
-      ],
-      "placeholder": "the CLI's init template and help text example connection strings (johndoe, login, user placeholders)",
-      "reason": "Third-party package installed from package-lock.json; present only because the build stage needs the full development dependency tree (next build, prisma generate). Not a credential."
+      "placeholder": "Connection string built at run time from variables (${username}:${password} for a local development server on localhost); no literal credential.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@prisma/dev/v/0.24.17",
+        "repository": null,
+        "file": "dist/index.cjs"
+      }
     },
     {
       "target": "build",
@@ -194,11 +230,71 @@
       "package": "next",
       "version": "16.4.5",
       "path": "app/node_modules/next/dist/docs/01-app/03-api-reference/01-directives/use-cache-private.md",
+      "sha256": "aa75a7fe133edf58514560ab8a723c25367d9cea3e86a7bc11b4538879e0653e",
       "fingerprints": [
         "f3aec6a59ee400c6"
       ],
-      "placeholder": "a Next.js documentation page about the \"use cache: private\" directive; matched by file name only",
-      "reason": "Third-party documentation file; the rule matches its file name, not a Mawica report."
+      "placeholder": "Next.js documentation page about the 'use cache: private' directive; matched by its file name only (private-report rule), no content finding.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/next/v/16.4.5",
+        "repository": "vercel/next.js",
+        "file": "dist/docs/01-app/03-api-reference/01-directives/use-cache-private.md"
+      }
+    },
+    {
+      "target": "build",
+      "rule": "database-url-with-password",
+      "package": "pg-connection-string",
+      "version": "2.14.1",
+      "path": "app/node_modules/pg-connection-string/README.md",
+      "sha256": "c2cba494f78d950f91ec21298bbf60a949dc379d4f873ffe3ee319c918a175e0",
+      "fingerprints": [
+        "fd8db360df849dd4"
+      ],
+      "placeholder": "README usage example connection string with placeholder user, password, host and database (someuser / somepassword / somehost).",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/pg-connection-string/v/2.14.1",
+        "repository": "git://github.com/brianc/node-postgres",
+        "file": "README.md"
+      }
+    },
+    {
+      "target": "build",
+      "rule": "database-url-with-password",
+      "package": "pg-pool",
+      "version": "3.14.0",
+      "path": "app/node_modules/pg-pool/README.md",
+      "sha256": "9d7028ff70e7cddeb97e7a2fda222e12c0e52fe954baf640d62d29880d9628bb",
+      "fingerprints": [
+        "c69011cdb88d32ad"
+      ],
+      "placeholder": "README example connection string with placeholder user DBuser, password 'secret' and a non-numeric placeholder port on host DBHost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/pg-pool/v/3.14.0",
+        "repository": "git://github.com/brianc/node-postgres",
+        "file": "README.md"
+      }
+    },
+    {
+      "target": "build",
+      "rule": "database-url-with-password",
+      "package": "prisma",
+      "version": "7.10.1",
+      "path": "app/node_modules/prisma/build/cli.js",
+      "sha256": "4ab8a95f0072dfa7c3db869a5ff8f775499f22c346a4556991c0ae28eb1220fd",
+      "fingerprints": [
+        "1b4a06f33f57867b"
+      ],
+      "placeholder": "Template that `prisma init` writes into a new project's .env: johndoe / randompassword on localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/prisma/v/7.10.1",
+        "repository": "https://github.com/prisma/orm",
+        "file": "build/cli.js"
+      }
     },
     {
       "target": "build",
@@ -206,11 +302,287 @@
       "package": "resolve",
       "version": "2.0.0-next.7",
       "path": "app/node_modules/resolve/.github/INCIDENT_RESPONSE_PROCESS.md",
+      "sha256": "a9b2778ae696feee39b39e972f857c43308bac5aac5adb3390724ee3b5e27798",
       "fingerprints": [
         "53fbfa48ecbfc483"
       ],
-      "placeholder": "the resolve maintainers' public incident-response policy; matched by file name only",
-      "reason": "Third-party documentation file; the rule matches its file name, not a Mawica report."
+      "placeholder": "The resolve maintainers' public incident-response policy; matched by its file name only (private-report rule), no content finding.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Build stage: present because the build needs the full development dependency tree. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/resolve/v/2.0.0-next.7",
+        "repository": "ssh://github.com/browserify/resolve",
+        "file": ".github/INCIDENT_RESPONSE_PROCESS.md"
+      }
+    },
+    {
+      "target": "jobs",
+      "rule": "database-url-with-password",
+      "package": "pg-connection-string",
+      "version": "2.14.1",
+      "path": "app/node_modules/pg-connection-string/README.md",
+      "sha256": "c2cba494f78d950f91ec21298bbf60a949dc379d4f873ffe3ee319c918a175e0",
+      "fingerprints": [
+        "fd8db360df849dd4"
+      ],
+      "placeholder": "README usage example connection string with placeholder user, password, host and database (someuser / somepassword / somehost).",
+      "reason": "Third-party file installed unmodified from package-lock.json. Required at runtime: dependency of pg, used by @prisma/adapter-pg. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/pg-connection-string/v/2.14.1",
+        "repository": "git://github.com/brianc/node-postgres",
+        "file": "README.md"
+      }
+    },
+    {
+      "target": "jobs",
+      "rule": "database-url-with-password",
+      "package": "pg-pool",
+      "version": "3.14.0",
+      "path": "app/node_modules/pg-pool/README.md",
+      "sha256": "9d7028ff70e7cddeb97e7a2fda222e12c0e52fe954baf640d62d29880d9628bb",
+      "fingerprints": [
+        "c69011cdb88d32ad"
+      ],
+      "placeholder": "README example connection string with placeholder user DBuser, password 'secret' and a non-numeric placeholder port on host DBHost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Required at runtime: dependency of pg, used by @prisma/adapter-pg. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/pg-pool/v/3.14.0",
+        "repository": "git://github.com/brianc/node-postgres",
+        "file": "README.md"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@electric-sql/pglite-socket",
+      "version": "0.1.3",
+      "path": "app/node_modules/@electric-sql/pglite-socket/dist/scripts/server.cjs",
+      "sha256": "98767b6b31600dcb89988b97a5d7b2425cd32ab3396ad15c7d025030fb483153",
+      "fingerprints": [
+        "17322df0f71b82ac"
+      ],
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared dependency of @prisma/dev (Prisma CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "dist/scripts/server.cjs"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@electric-sql/pglite-socket",
+      "version": "0.1.3",
+      "path": "app/node_modules/@electric-sql/pglite-socket/dist/scripts/server.cjs.map",
+      "sha256": "cd835170c1a5b08a76429616065dfc9cd80d36ea92c8f332f4db34c31b62ae2b",
+      "fingerprints": [
+        "52bb2741b16f9921"
+      ],
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared dependency of @prisma/dev (Prisma CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "dist/scripts/server.cjs.map"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@electric-sql/pglite-socket",
+      "version": "0.1.3",
+      "path": "app/node_modules/@electric-sql/pglite-socket/dist/scripts/server.js",
+      "sha256": "0c5274a22680d8e3ffa700044792b649b83004416cd18223ac700875f778d358",
+      "fingerprints": [
+        "58e243ea39f0328c"
+      ],
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared dependency of @prisma/dev (Prisma CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "dist/scripts/server.js"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@electric-sql/pglite-socket",
+      "version": "0.1.3",
+      "path": "app/node_modules/@electric-sql/pglite-socket/dist/scripts/server.js.map",
+      "sha256": "a0c2b8c445b314dfc8ac268f0242d97a1063c66b23e7664c10ffb1bd84dbe828",
+      "fingerprints": [
+        "62a0628b359a3707"
+      ],
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared dependency of @prisma/dev (Prisma CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "dist/scripts/server.js.map"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@electric-sql/pglite-socket",
+      "version": "0.1.3",
+      "path": "app/node_modules/@electric-sql/pglite-socket/README.md",
+      "sha256": "81711b305e758d1d44c2f83b6bdaf332ee0edf3e38617373963d4c9a423192ac",
+      "fingerprints": [
+        "8c6b26e3c61de1ae"
+      ],
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared dependency of @prisma/dev (Prisma CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "README.md"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@electric-sql/pglite-socket",
+      "version": "0.1.3",
+      "path": "app/node_modules/@electric-sql/pglite-socket/src/scripts/server.ts",
+      "sha256": "e410b5b909ebe17d8210f3adb2d37d1755b6ec06c9ee6c59878607d0bdd2c207",
+      "fingerprints": [
+        "1d8f4c6ac318ba89"
+      ],
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared dependency of @prisma/dev (Prisma CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "src/scripts/server.ts"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@electric-sql/pglite-socket",
+      "version": "0.1.3",
+      "path": "app/node_modules/@electric-sql/pglite-socket/tests/query-with-node-pg.test.ts",
+      "sha256": "53cae8e3db003b05ea8137273bdbde83bd709045ccb324d9963b65b25b18153a",
+      "fingerprints": [
+        "752a82af10eb2f99"
+      ],
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared dependency of @prisma/dev (Prisma CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "tests/query-with-node-pg.test.ts"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@electric-sql/pglite-socket",
+      "version": "0.1.3",
+      "path": "app/node_modules/@electric-sql/pglite-socket/tests/query-with-postgres-js.test.ts",
+      "sha256": "de03b4e8f39951ff036a3c9753ce137a16876c1d25ab629611402fafc0eb9ffd",
+      "fingerprints": [
+        "0b2529df4f3cabab"
+      ],
+      "placeholder": "The package's fixed local example: user and password both the word 'postgres', for an in-process PGlite server on a local socket or localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared dependency of @prisma/dev (Prisma CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@electric-sql/pglite-socket/v/0.1.3",
+        "repository": "https://github.com/electric-sql/pglite",
+        "file": "tests/query-with-postgres-js.test.ts"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@prisma/dev",
+      "version": "0.24.17",
+      "path": "app/node_modules/@prisma/dev/dist/chunk-PP43TGA5.js",
+      "sha256": "af5d9b87c5b05d50b06102394eee4a691ca89b0b5ae5a5e239d1df2abaafb91b",
+      "fingerprints": [
+        "88c93b3812033a74"
+      ],
+      "placeholder": "Connection string built at run time from variables (${username}:${password} for a local development server on localhost); no literal credential.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared hard dependency of the Prisma CLI 7.10.1 (loaded by the CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@prisma/dev/v/0.24.17",
+        "repository": null,
+        "file": "dist/chunk-PP43TGA5.js"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@prisma/dev",
+      "version": "0.24.17",
+      "path": "app/node_modules/@prisma/dev/dist/daemon.cjs",
+      "sha256": "10909e666a2213d05ff395fa7f709ad03fc7bef2b23575f89ec8d00ac0713a4d",
+      "fingerprints": [
+        "479ae20f459f19fa"
+      ],
+      "placeholder": "Connection string built at run time from variables (${username}:${password} for a local development server on localhost); no literal credential.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared hard dependency of the Prisma CLI 7.10.1 (loaded by the CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@prisma/dev/v/0.24.17",
+        "repository": null,
+        "file": "dist/daemon.cjs"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@prisma/dev",
+      "version": "0.24.17",
+      "path": "app/node_modules/@prisma/dev/dist/db.cjs",
+      "sha256": "4e01cc4ba451f083615f00e5d78d0577950f6a99721e5b98f337842416ba3c8a",
+      "fingerprints": [
+        "8d9cb7eae6d507b4"
+      ],
+      "placeholder": "Connection string built at run time from variables (${username}:${password} for a local development server on localhost); no literal credential.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared hard dependency of the Prisma CLI 7.10.1 (loaded by the CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@prisma/dev/v/0.24.17",
+        "repository": null,
+        "file": "dist/db.cjs"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "@prisma/dev",
+      "version": "0.24.17",
+      "path": "app/node_modules/@prisma/dev/dist/index.cjs",
+      "sha256": "27ecb928beaa20e9b07a27013a6d00a5d213f805a92e681044e45f178e590726",
+      "fingerprints": [
+        "f933a2d76ba45627"
+      ],
+      "placeholder": "Connection string built at run time from variables (${username}:${password} for a local development server on localhost); no literal credential.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Declared hard dependency of the Prisma CLI 7.10.1 (loaded by the CLI); not removable without modifying the package. Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/@prisma/dev/v/0.24.17",
+        "repository": null,
+        "file": "dist/index.cjs"
+      }
+    },
+    {
+      "target": "migrate",
+      "rule": "database-url-with-password",
+      "package": "prisma",
+      "version": "7.10.1",
+      "path": "app/node_modules/prisma/build/cli.js",
+      "sha256": "4ab8a95f0072dfa7c3db869a5ff8f775499f22c346a4556991c0ae28eb1220fd",
+      "fingerprints": [
+        "1b4a06f33f57867b"
+      ],
+      "placeholder": "Template that `prisma init` writes into a new project's .env: johndoe / randompassword on localhost.",
+      "reason": "Third-party file installed unmodified from package-lock.json. Required to run `prisma migrate deploy` (the Prisma CLI itself). Not a credential; reviewed 17 Dec 2026.",
+      "source": {
+        "npm": "https://www.npmjs.com/package/prisma/v/7.10.1",
+        "repository": "https://github.com/prisma/orm",
+        "file": "build/cli.js"
+      }
     }
   ]
 }

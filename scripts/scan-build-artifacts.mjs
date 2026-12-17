@@ -10,24 +10,41 @@
  * Output is sanitised (rule, path, layer, one-way fingerprint), never a value, so the log is safe to keep; nothing is uploaded.
  * Exit 1 on any finding, or when something could not be scanned (fail closed).
  */
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { forbiddenPath, report, scanSecrets } from "./lib/secret-rules.mjs";
 
 // Exceptions (.github/artifact-scan-allowlist.json):
-//  - osLibraries: OS files of the base image (one rule at one OS-library path pattern), every target;
-//  - buildStageThirdParty: one third-party file in the BUILD target only, matched by exact rule, exact in-image path, exact target and
-//    exact content fingerprint(s) (rule + path + matched value), so a different value in the same file, the same file in another image,
-//    or any other file is still reported.
+//  - osLibraries: OS files of the base image (one rule at one OS-library path pattern), every target (legacy; under owner review);
+//  - thirdParty: one reviewed finding in one unmodified third-party file in ONE labelled image target. It applies only when ALL hold:
+//    the image is labelled with the entry's target; the in-image path is exactly the entry's path; the rule matches; the finding's
+//    fingerprint (rule + path + matched value) is one the entry lists; the whole file's SHA-256 equals the entry's; and every
+//    app/node_modules/<package>/package.json in that image declares the entry's version. Any other value in the same file, any edit to
+//    the file, a package upgrade, another path or another target is reported. Directory scans and unlabelled images get none.
 const ALLOW_FILE = ".github/artifact-scan-allowlist.json";
 const allowCfg = existsSync(ALLOW_FILE) ? JSON.parse(readFileSync(ALLOW_FILE, "utf8")) : {};
 const OS = (allowCfg.osLibraries ?? []).map((e) => ({ rule: e.rule, path: new RegExp(e.path) }));
-const THIRD = (allowCfg.buildStageThirdParty ?? []).map((e) => ({ rule: e.rule, target: e.target, path: e.path, fingerprints: new Set(e.fingerprints) }));
+const THIRD = (allowCfg.thirdParty ?? []).map((e) => ({ ...e, fingerprints: new Set(e.fingerprints) }));
 let target = ""; // the image being scanned (--image <target>=<tar>); "" for directories and unlabelled images
-export const allowedFinding = (f, name, t = target) =>
-  OS.some((a) => a.rule === f.rule && a.path.test(name))
-  || THIRD.some((a) => a.rule === f.rule && t !== "" && a.target === t && a.path === name && a.fingerprints.has(f.fingerprint));
+let pending = []; // third-party candidates of the current image, settled once its package versions are known
+let versions = new Map(); // package → versions declared by app/node_modules/<package>/package.json in the current image
+const PKG_JSON = /^app\/node_modules\/((?:@[^/]+\/)?[^/@][^/]*)\/package\.json$/;
+function classify(f, name, sha256, where) {
+  if (OS.some((a) => a.rule === f.rule && a.path.test(name))) { allowedCount++; return; }
+  const e = target && THIRD.find((a) => a.target === target && a.path === name && a.rule === f.rule && a.fingerprints.has(f.fingerprint));
+  if (e && e.sha256 === sha256()) pending.push({ f, where, name, e });
+  else findings.push({ ...f, file: `${where}${name}` });
+}
+function settleImage() {
+  for (const { f, where, name, e } of pending) {
+    const seen = versions.get(e.package);
+    if (seen && seen.size === 1 && seen.has(e.version)) allowedCount++;
+    else findings.push({ ...f, file: `${where}${name}`, note: "package version differs from the reviewed exception" });
+  }
+  pending = []; versions = new Map();
+}
 let allowedCount = 0;
 const MAX_FILE = 64 * 1024 * 1024;
 const CHUNK = 32 * 1024 * 1024, OVERLAP = 64 * 1024;
@@ -37,9 +54,18 @@ const stats = { files: 0, layers: 0, chunked: 0, unscannable: [] };
 
 function scanContent(name, buf, where) {
   stats.files++;
+  let digest;
+  const sha256 = () => (digest ??= createHash("sha256").update(buf).digest("hex"));
+  const pj = PKG_JSON.exec(name);
+  if (pj) {
+    let v = "(unreadable)";
+    try { v = String(JSON.parse(buf.toString("utf8")).version); } catch { /* recorded as unreadable: never matches an exception */ }
+    if (!versions.has(pj[1])) versions.set(pj[1], new Set());
+    versions.get(pj[1]).add(v);
+  }
   // Fingerprints are computed from the in-image path (not the layer id), so they are stable across builds and can anchor an exception.
   const p = forbiddenPath(name);
-  if (p) { if (allowedFinding(p, name)) allowedCount++; else findings.push({ ...p, file: `${where}${name}` }); }
+  if (p) classify(p, name, sha256, where);
   // Large files (runtimes, native libraries) are scanned in overlapping chunks, so nothing is skipped and memory stays bounded.
   const seen = new Set();
   for (let at = 0; at < buf.length; at += CHUNK) {
@@ -48,7 +74,7 @@ function scanContent(name, buf, where) {
     for (const f of scanSecrets(slice.toString("latin1"), name)) {
       if (seen.has(f.fingerprint)) continue;
       seen.add(f.fingerprint);
-      if (allowedFinding(f, name)) allowedCount++; else findings.push({ ...(at ? { ...f, line: 0, offset: at } : f), file: `${where}${name}` });
+      classify(at ? { ...f, line: 0, offset: at } : f, name, sha256, where);
     }
   }
 }
@@ -136,6 +162,7 @@ for (const i of images) {
   target = i.target;
   const before = { files: stats.files, findings: findings.length, allowed: allowedCount };
   scanImage(i.file);
+  settleImage();
   console.log(`image ${i.target || "(unlabelled)"}: ${stats.files - before.files} files, ${findings.length - before.findings} finding(s), ${allowedCount - before.allowed} allow-listed`);
 }
 target = "";

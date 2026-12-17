@@ -1,6 +1,7 @@
 // PG2D: repository, build-artifact and container-image secret scanning, and the public-repository safety gate. Every "secret" here
 // is SYNTHETIC and assembled at run time (never a literal in this file), so the file itself stays clean for Gitleaks and the gate.
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -113,8 +114,8 @@ describe("S2 container image layers (docker save)", () => {
   });
 
   type Os = { rule: string; path: string; reason: string };
-  type Third = { target: string; rule: string; package: string; version: string; path: string; fingerprints: string[]; placeholder: string; reason: string };
-  const cfg = () => JSON.parse(readFileSync(".github/artifact-scan-allowlist.json", "utf8")) as { osLibraries: Os[]; buildStageThirdParty: Third[]; entries?: unknown };
+  type Third = { target: string; rule: string; package: string; version: string; path: string; sha256: string; fingerprints: string[]; placeholder: string; reason: string; source: { npm: string; repository: string | null; file: string } };
+  const cfg = () => JSON.parse(readFileSync(".github/artifact-scan-allowlist.json", "utf8")) as { osLibraries: Os[]; thirdParty: Third[]; entries?: unknown; buildStageThirdParty?: unknown };
 
   it("OS-library exceptions stay narrow: at most three, one rule at one OS-library path, never a Mawica path", () => {
     const { osLibraries, entries } = cfg();
@@ -130,48 +131,103 @@ describe("S2 container image layers (docker save)", () => {
     expect(runScript("scripts/scan-build-artifacts.mjs", ["--image", img]).code).toBe(1); // same content outside the OS path: a finding
   });
 
-  it("third-party exceptions are exact: build target only, one file each (exact path, package, locked version, content fingerprint, reason)", () => {
-    const { buildStageThirdParty: third } = cfg();
+  // The owner-approved inventory (17 Dec 2026). A new exception, or one moved to another target, must change this list on purpose.
+  const APPROVED: Record<string, Record<string, number>> = {
+    build: { "@electric-sql/pglite-socket": 8, "@prisma/dev": 4, prisma: 1, "pg-connection-string": 1, "pg-pool": 1, next: 1, resolve: 1 },
+    jobs: { "pg-connection-string": 1, "pg-pool": 1 },
+    migrate: { "@electric-sql/pglite-socket": 8, "@prisma/dev": 4, prisma: 1 },
+  };
+  const sha = (b: Buffer | string) => createHash("sha256").update(b).digest("hex");
+
+  it("third-party exceptions are exactly the approved inventory: per target, exact file, locked version, file hash, fingerprints, evidence", () => {
+    const { thirdParty: third, buildStageThirdParty } = cfg();
+    expect(buildStageThirdParty).toBeUndefined();
     const lock = JSON.parse(readFileSync("package-lock.json", "utf8")) as { packages: Record<string, { version?: string }> };
-    expect(third.length).toBeGreaterThan(0);
+    const counts: Record<string, Record<string, number>> = {};
     const seen = new Set<string>();
     for (const e of third) {
-      expect(e.target).toBe("build"); // never runner, jobs or migrate
+      expect(["build", "jobs", "migrate"]).toContain(e.target); // never the runner (web) image
+      (counts[e.target] ??= {})[e.package] = (counts[e.target][e.package] ?? 0) + 1;
       expect(["database-url-with-password", "private-report"]).toContain(e.rule);
       expect(e.path).toMatch(/^app\/node_modules\/[^*?[\]{}()|\\^$]+$/); // an exact path: no pattern characters
-      expect(e.path.startsWith(`app/node_modules/${e.package}/`)).toBe(true); // inside the named package
-      expect(e.path).not.toMatch(/^app\/(src|scripts|prisma|public|\.next)\//);
+      expect(e.path.startsWith(`app/node_modules/${e.package}/`)).toBe(true); // inside the named package…
+      expect(e.path.slice(`app/node_modules/${e.package}/`.length)).not.toContain("node_modules/"); // …not a nested one
+      expect(e.path).not.toMatch(/^app\/(src|scripts|prisma|public|\.next)\//); // never application-owned files
       expect(lock.packages[`node_modules/${e.package}`]?.version).toBe(e.version); // the version the lockfile installs
+      expect(sha(readFileSync(e.path.replace(/^app\//, "")))).toBe(e.sha256); // the reviewed bytes are what npm ci installs
       expect(e.fingerprints.length).toBeGreaterThan(0);
       for (const f of e.fingerprints) expect(f).toMatch(/^[0-9a-f]{16}$/);
-      expect(e.placeholder.length).toBeGreaterThan(20);
-      expect(e.reason.length).toBeGreaterThan(20);
-      expect(seen.has(e.path)).toBe(false);
-      seen.add(e.path);
+      expect(e.placeholder.length).toBeGreaterThan(40);
+      expect(e.reason.length).toBeGreaterThan(40);
+      expect(e.source.npm).toBe(`https://www.npmjs.com/package/${e.package}/v/${e.version}`);
+      expect(e.source.file).toBe(e.path.slice(`app/node_modules/${e.package}/`.length));
+      expect(seen.has(`${e.target} ${e.path}`)).toBe(false);
+      seen.add(`${e.target} ${e.path}`);
+    }
+    expect(counts).toEqual(APPROVED);
+  });
+
+  // Fixture images: the excepted file plus its package.json (the version the scanner checks), optionally in separate layers.
+  const entry = (target: string, pkg: string) => cfg().thirdParty.find((e) => e.target === target && e.package === pkg && e.rule === "database-url-with-password")!;
+  const original = (e: Third) => readFileSync(path.join(ROOT, e.path.replace(/^app\//, "")), "utf8");
+  const pkgJson = (e: Third, version = e.version) => ({ [`app/node_modules/${e.package}/package.json`]: JSON.stringify({ name: e.package, version }) });
+  let n = 0;
+  const scan = (target: string, layers: Record<string, string>[]) =>
+    runScript("scripts/scan-build-artifacts.mjs", ["--image", `${target ? `${target}=` : ""}${fakeImage(`exc-${n++}`, layers)}`]);
+
+  it("each approved exception suppresses its reviewed finding in its own target only (jobs, migrate, build)", () => {
+    for (const [t, pkg] of [["jobs", "pg-pool"], ["jobs", "pg-connection-string"], ["migrate", "prisma"], ["migrate", "@prisma/dev"], ["migrate", "@electric-sql/pglite-socket"], ["build", "pg-pool"]]) {
+      const e = entry(t, pkg);
+      expect(scan(t, [{ [e.path]: original(e), ...pkgJson(e) }]), `${t} ${pkg}`).toMatchObject({ code: 0, out: expect.stringContaining("1 allow-listed") });
     }
   });
 
-  it("an exception suppresses only that file's reviewed content in the build image: other targets, other paths and new values are still reported", () => {
-    const e = cfg().buildStageThirdParty.find((x) => x.rule === "database-url-with-password")!;
-    const content = readFileSync(path.join(ROOT, e.path.replace(/^app\//, "")), "utf8"); // the installed third-party file
-    const img = (name: string, files: Record<string, string>) => fakeImage(name, [files]);
-    // the reviewed file, in the build image: allowed
-    const build = runScript("scripts/scan-build-artifacts.mjs", ["--image", `build=${img("exc-build", { [e.path]: content })}`]);
-    expect(build).toMatchObject({ code: 0, out: expect.stringContaining("1 allow-listed") });
-    // the same file in a shipped image, or an unlabelled image: reported
-    for (const t of ["runner", "jobs", "migrate"]) {
-      const r = runScript("scripts/scan-build-artifacts.mjs", ["--image", `${t}=${img(`exc-${t}`, { [e.path]: content })}`]);
-      expect(r.code).toBe(1);
-      expect(r.out).toContain(`rule=${e.rule}`);
-    }
-    expect(runScript("scripts/scan-build-artifacts.mjs", ["--image", img("exc-unlabelled", { [e.path]: content })]).code).toBe(1);
-    // the same content at another path, even in the build image: reported
-    expect(runScript("scripts/scan-build-artifacts.mjs", ["--image", `build=${img("exc-moved", { "app/src/lib/readme.md": content })}`]).code).toBe(1);
-    // a realistic credential added to the excepted file: reported, never printed
-    const r = runScript("scripts/scan-build-artifacts.mjs", ["--image", `build=${img("exc-new", { [e.path]: `${content}\n${SYN.dbUrl}\n${SYN.stripeLive}\n` })}`]);
+  it("regressions: a realistic credential added to, or replacing the placeholder in, an excepted file is reported and never printed", () => {
+    const e = entry("jobs", "pg-pool");
+    const added = scan("jobs", [{ [e.path]: `${original(e)}\n${SYN.dbUrl}\n${SYN.stripeLive}\n`, ...pkgJson(e) }]);
+    expect(added.code).toBe(1);
+    expect(added.out).toContain("rule=database-url-with-password");
+    expect(added.out).toContain("rule=stripe-secret-key");
+    expect(leaks(added.out)).toEqual([]);
+    const real = j("postgres://", "billing_app:", "Wq8zT4nV2pLx", "@db.example.internal:5432/billing");
+    const replaced = original(e).replace(/postgres:\/\/DBuser:secret@DBHost:#####\/myDB/, real);
+    expect(replaced).not.toBe(original(e));
+    const r = scan("jobs", [{ [e.path]: replaced, ...pkgJson(e) }]);
     expect(r.code).toBe(1);
-    expect(r.out).toContain("rule=database-url-with-password");
-    expect(r.out).toContain("rule=stripe-secret-key");
+    expect(r.out).toContain(`rule=database-url-with-password file=layer layer0/layer.tar:${e.path}`);
+    expect(r.out).not.toContain("Wq8zT4nV2pLx");
+  });
+
+  it("regressions: the placeholder in an unapproved file, or the excepted file in an unapproved target, is reported", () => {
+    const e = entry("jobs", "pg-pool");
+    // same content elsewhere, even inside the same package, or under application code
+    for (const p of [`app/node_modules/${e.package}/README.copy.md`, "app/node_modules/other-pkg/README.md", "app/src/lib/readme.md"]) {
+      expect(scan("jobs", [{ [p]: original(e), ...pkgJson(e) }]).code, p).toBe(1);
+    }
+    // same file and version in another target: runner (web), migrate, an unlabelled image
+    for (const t of ["runner", "migrate", ""]) expect(scan(t, [{ [e.path]: original(e), ...pkgJson(e) }]).code, t || "unlabelled").toBe(1);
+    // a migrate-only exception does not apply to the jobs image
+    const m = entry("migrate", "prisma");
+    expect(scan("jobs", [{ [m.path]: original(m), ...pkgJson(m) }]).code).toBe(1);
+  });
+
+  it("regressions: a package upgrade, a missing or conflicting package.json, or any edit to the file invalidates the exception", () => {
+    const e = entry("jobs", "pg-connection-string");
+    const bumped = e.version.replace(/\d+$/, (d) => String(Number(d) + 1));
+    const up = scan("jobs", [{ [e.path]: original(e), ...pkgJson(e, bumped) }]); // identical file, newer package: not inherited
+    expect(up.code).toBe(1);
+    expect(up.out).toContain("package version differs from the reviewed exception");
+    expect(scan("jobs", [{ [e.path]: original(e) }]).code).toBe(1); // version unknown: fail closed
+    expect(scan("jobs", [{ [e.path]: original(e), ...pkgJson(e) }, pkgJson(e, bumped)]).code).toBe(1); // a later layer changes the version
+    expect(scan("jobs", [{ [e.path]: `${original(e)} `, ...pkgJson(e) }]).code).toBe(1); // one byte changed: file hash differs
+    expect(scan("jobs", [{ [e.path]: original(e).replace("someuser", "someuserx"), ...pkgJson(e) }]).code).toBe(1); // new fingerprint
+  });
+
+  it("regressions: credentials in application code inside an image are reported (images, bundles and directories are covered in S1/S2)", () => {
+    const r = scan("jobs", [{ "app/src/lib/config.ts": `export const url = "${SYN.dbUrl}";`, "app/scripts/x.mts": SYN.stripeRestricted }]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("rule=database-url-with-password file=layer layer0/layer.tar:app/src/lib/config.ts");
+    expect(r.out).toContain("rule=stripe-secret-key file=layer layer0/layer.tar:app/scripts/x.mts");
     expect(leaks(r.out)).toEqual([]);
   });
 

@@ -105,5 +105,5 @@ export function forbiddenPath(file) {
 
 /** Print sanitised findings: never a matched value. */
 export function report(findings, label) {
-  for (const f of findings) console.log(`FINDING ${label}: rule=${f.rule} file=${f.file}${f.line ? `:${f.line}` : ""}${f.count ? ` count=${f.count}` : ""} fp=${f.fingerprint}`);
+  for (const f of findings) console.log(`FINDING ${label}: rule=${f.rule} file=${f.file}${f.line ? `:${f.line}` : ""}${f.count ? ` count=${f.count}` : ""} fp=${f.fingerprint}${f.note ? ` (${f.note})` : ""}`);
 }
