@@ -56,9 +56,16 @@ jobs:
           ARGS=(git --config .gitleaks.toml --redact=100 --no-banner --no-color --exit-code 1 --report-path "$RUNNER_TEMP/gitleaks.json")
           if [ -n "$RANGE" ]; then ARGS+=(--log-opts="$RANGE"); fi
           echo "scanning: ${RANGE:-full history}"
-          "$RUNNER_TEMP/gitleaks" "${ARGS[@]}" .
+          rc=0; "$RUNNER_TEMP/gitleaks" "${ARGS[@]}" . || rc=$?
+          # Sanitised summary only (rule, file, line, commit); never the secret or the matched text.
+          [ -s "$RUNNER_TEMP/gitleaks.json" ] && jq -r '.[] | "FINDING gitleaks: rule=\(.RuleID) file=\(.File):\(.StartLine) commit=\(.Commit[0:12])"' "$RUNNER_TEMP/gitleaks.json"
+          exit $rc
       - name: Gitleaks (working tree)
-        run: '"$RUNNER_TEMP/gitleaks" dir --config .gitleaks.toml --redact=100 --no-banner --no-color --exit-code 1 .'
+        run: |
+          set -uo pipefail
+          rc=0; "$RUNNER_TEMP/gitleaks" dir --config .gitleaks.toml --redact=100 --no-banner --no-color --exit-code 1 --report-path "$RUNNER_TEMP/gitleaks-dir.json" . || rc=$?
+          [ -s "$RUNNER_TEMP/gitleaks-dir.json" ] && jq -r '.[] | "FINDING gitleaks: rule=\(.RuleID) file=\(.File):\(.StartLine)"' "$RUNNER_TEMP/gitleaks-dir.json"
+          exit $rc
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
@@ -83,6 +90,15 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # Standard video card MP4s are Git LFS objects; the Dockerfile refuses to build with pointer files. Same cache as ci.yml.
+      - name: Git LFS object list (cache key)
+        run: git lfs ls-files --long | cut -d' ' -f1 | sort > .lfs-assets-id
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-assets-id') }}
+      - name: Git LFS objects (from the cache; fetches only what is missing)
+        run: git lfs pull && rm .lfs-assets-id
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24

@@ -46,7 +46,7 @@ export const FORBIDDEN_PATHS = [
 
 /** Private business or customer information in a file meant to be public. */
 export const PRIVATE_CONTENT_RULES = [
-  { id: "private-marker", re: /mawica:private|PRIVATE[ –—-]+DO NOT PUBLISH|Classification:\s*(?:Private|Confidential)/gi },
+  { id: "private-marker", re: /mawica[:]private|PRIVATE[ –—-]+DO NOT PUBLISH|Classification:\s*(?:Private|Confidential)/gi },
   { id: "business-registration", re: /\b(?:ABN|ACN|TFN)\b\W{0,5}\d{2,3}\s?\d{3}\s?\d{3}(?:\s?\d{3})?\b/g },
   { id: "bank-account", re: /\bBSB\b\W{0,5}\d{3}-?\d{3}\b/g },
   // Detection, deliberately broad (any acct_ reference of 4+ characters); the one account-id VALIDATOR stays

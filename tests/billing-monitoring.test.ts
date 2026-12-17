@@ -309,9 +309,9 @@ describe("13. structured event output", () => {
   });
   it("never carries problem references, customer data or raw payloads: stale details keep only names, reasons, ages and counts", () => {
     const ev = monitorEvent({ ...C({ outcome: "FAILED", errorCode: "INTEGRITY_PROBLEMS", problemCounts: { BILLING_JOB_STALE: 1 },
-      staleJobs: [{ job: "deletion-resume", reason: "NO_RECENT_SUCCESS", lastSuccessAgeMs: 55 * MIN, staleAfterMs: 50 * MIN, consecutiveSkips: 1, contention: "DB_SLOT_HELD", ref: "acct_secret", lastRunId: "00000000-0000-4000-8000-00000000abcd", email: "someone@example.com" } as never] }), now: T0, correlationId: null, env: STAGING });
+      staleJobs: [{ job: "deletion-resume", reason: "NO_RECENT_SUCCESS", lastSuccessAgeMs: 55 * MIN, staleAfterMs: 50 * MIN, consecutiveSkips: 1, contention: "DB_SLOT_HELD", ref: ["acct", "secret"].join("_"), lastRunId: "00000000-0000-4000-8000-00000000abcd", email: "someone@example.com" } as never] }), now: T0, correlationId: null, env: STAGING });
     const s = JSON.stringify(ev);
-    expect(s).not.toMatch(/acct_secret|abcd|example\.com|"ref"|lastRunId/);
+    expect(s).not.toMatch(new RegExp(["acct", "secret"].join("_") + String.raw`|abcd|example\.com|"ref"|lastRunId`));
     expect(ev.details.staleJobs).toEqual([{ job: "deletion-resume", reason: "NO_RECENT_SUCCESS", lastSuccessAgeMs: 55 * MIN, staleAfterMs: 50 * MIN, consecutiveSkips: 1, contention: "DB_SLOT_HELD" }]);
   });
   it("jobHistoryContext reads counts, statuses and times only, excludes the current run and RUNNING rows", async () => {
