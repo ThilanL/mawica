@@ -25,4 +25,6 @@ regexes = [
   '''sk_live_abcdefghijkl''',
   # tests/fixtures/*.json (Azure exports): Microsoft's published built-in role definition id "Key Vault Secrets User".
   '''4633458b-17de-408a-b874-0445c86b69e6''',
+  # docs/launch/commercial/RC-INFRA-COMMANDS.md: the purchase-audience setting's public value "everyone" (a mode, not a credential).
+  '''PURCHASE_AUDIENCE=everyone''',
 ]
