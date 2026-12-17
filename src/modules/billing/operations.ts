@@ -1,5 +1,6 @@
 import "server-only";
 import { db } from "@/lib/db";
+import { errorCause, type ErrorCause } from "@/modules/billing/monitoring";
 import { recoverMissedPayments } from "@/modules/billing/checkout/recovery";
 import { reconcilePendingCheckoutOrders, type SweepSummary } from "@/modules/billing/checkout/sweep";
 import { sweepRefunds } from "@/modules/billing/finance";
@@ -21,7 +22,7 @@ import { reconcileSubscriptions } from "@/modules/billing/subscriptions/sweep";
  */
 export type ReconcileReport = {
   at: string;
-  steps: Record<string, SweepSummary | { advanced: number } | { failed: true }>;
+  steps: Record<string, SweepSummary | { advanced: number } | { failed: true; cause?: ErrorCause }>;
   problems: { check: string; ref: string }[];
   problemCounts: Record<string, number>;
 };
@@ -30,7 +31,8 @@ export async function runBillingReconciliation(opts: { now?: Date; accountId?: s
   const now = opts.now ?? new Date();
   const steps: ReconcileReport["steps"] = {};
   const step = async <T extends ReconcileReport["steps"][string]>(name: string, run: () => Promise<T>) => {
-    try { steps[name] = await run(); } catch { steps[name] = { failed: true }; }
+    // Phase 3A: a sanitised cause category (type and code only, never the message) so monitoring can tell Stripe from database failures.
+    try { steps[name] = await run(); } catch (e) { steps[name] = { failed: true, cause: errorCause(e) }; }
   };
   if (opts.stripe !== false) {
     await step("checkoutOrders", () => reconcilePendingCheckoutOrders({ now, accountId: opts.accountId }));
@@ -42,8 +44,8 @@ export async function runBillingReconciliation(opts: { now?: Date; accountId?: s
   let problems: { check: string; ref: string }[] = [];
   try {
     problems = await db.$transaction((tx) => reconcileAll(tx, now), { timeout: 60_000, maxWait: 15_000 });
-  } catch {
-    steps.integrity = { failed: true };
+  } catch (e) {
+    steps.integrity = { failed: true, cause: errorCause(e) };
   }
   const problemCounts: Record<string, number> = {};
   for (const p of problems) problemCounts[p.check] = (problemCounts[p.check] ?? 0) + 1;

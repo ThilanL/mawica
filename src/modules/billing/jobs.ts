@@ -2,6 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
+import { errorCause, type ErrorCause, type HistoryContext } from "@/modules/billing/monitoring";
 
 /**
  * C-6 / C-7 (staging readiness, owner-approved 3 December 2026): the runner for scheduled billing jobs.
@@ -48,8 +49,8 @@ export type JobStatus = "SUCCEEDED" | "FAILED" | "SKIPPED";
 /** Completed history older than this is pruned by the runner itself (FAILED and ABANDONED rows are kept for review). */
 export const JOB_HISTORY_KEEP_MS = 90 * 86_400_000;
 
-export type JobOutcome = { ok: boolean; summary: Record<string, unknown>; errorCode?: string };
-export type JobResult = { event: "billing_job"; job: BillingJob; trigger: JobTrigger; runId: string; status: JobStatus; startedAt: string; finishedAt: string; durationMs: number; abandoned: number; errorCode?: string; slotWaitMs?: number; summary?: Record<string, unknown> };
+export type JobOutcome = { ok: boolean; summary: Record<string, unknown>; errorCode?: string; errorCause?: ErrorCause };
+export type JobResult = { event: "billing_job"; job: BillingJob; trigger: JobTrigger; runId: string; status: JobStatus; startedAt: string; finishedAt: string; durationMs: number; abandoned: number; errorCode?: string; errorCause?: ErrorCause; slotWaitMs?: number; summary?: Record<string, unknown> };
 /** Passed to a job's work: the run's id, used as the correlation id of anything the work reports. */
 export type JobContext = { runId: string };
 
@@ -159,8 +160,9 @@ export async function runScheduledJob(job: BillingJob, trigger: JobTrigger, work
     timer.unref?.();
     try {
       outcome = await work(started, { runId });
-    } catch {
-      outcome = { ok: false, summary: {}, errorCode: "EXCEPTION" }; // the message may hold data: reduced to a code
+    } catch (e) {
+      // the message may hold data: reduced to a code, plus (Phase 3A) a cause category from the error's type and code only
+      outcome = { ok: false, summary: {}, errorCode: "EXCEPTION", errorCause: errorCause(e) };
     }
   } finally {
     if (timer) clearInterval(timer);
@@ -178,7 +180,7 @@ export async function runScheduledJob(job: BillingJob, trigger: JobTrigger, work
   } finally {
     await releaseJobLease(job, runId);
   }
-  return finish({ status, abandoned, ...(errorCode ? { errorCode } : {}), ...(waited > 0 ? { slotWaitMs: waited } : {}), summary: outcome.summary }, end);
+  return finish({ status, abandoned, ...(errorCode ? { errorCode } : {}), ...(!outcome.ok && outcome.errorCause ? { errorCause: outcome.errorCause } : {}), ...(waited > 0 ? { slotWaitMs: waited } : {}), summary: outcome.summary }, end);
 }
 
 type Tx = Prisma.TransactionClient;
@@ -264,4 +266,38 @@ export async function staleJobDiagnostics(tx: QueryClient, now: Date): Promise<S
 
 export async function staleJobProblems(tx: QueryClient, now: Date): Promise<{ check: "BILLING_JOB_STALE"; ref: string }[]> {
   return (await staleJobDiagnostics(tx, now)).map((d) => ({ check: "BILLING_JOB_STALE" as const, ref: d.ref }));
+}
+
+/**
+ * Phase 3A: what a run's own history says, for monitoring severity (src/modules/billing/monitoring.ts). Read-only: one indexed query
+ * over this job's recent rows, excluding the run being classified. Counts only; no summaries, ids or customer data are read.
+ *  - consecutiveFailures: FAILED or ABANDONED runs since the last SUCCEEDED, skipping over SKIPPED rows (a skip neither recovers nor
+ *    fails);
+ *  - consecutiveSkips: SKIPPED rows since the last attempt that was not skipped;
+ *  - previous status, error code and how long before `now` it started (retry detection);
+ *  - age of the last SUCCEEDED completion at `now` (null when none in the window read).
+ * Reads the newest HISTORY_WINDOW rows, enough for any streak that matters (persistence is reached at 3 failures).
+ */
+export const HISTORY_WINDOW = 50;
+export async function jobHistoryContext(tx: Pick<Tx, "$queryRaw">, job: BillingJob, excludeRunId: string | null, now: Date): Promise<HistoryContext> {
+  const rows = await tx.$queryRaw<{ status: string; errorCode: string | null; startedAt: Date; finishedAt: Date | null }[]>`
+    SELECT status::text AS status, "errorCode", "startedAt", "finishedAt" FROM "BillingJobRun"
+     WHERE job = ${job} AND status <> 'RUNNING' AND (${excludeRunId}::uuid IS NULL OR id <> ${excludeRunId}::uuid) AND "startedAt" <= ${now}
+     ORDER BY "startedAt" DESC LIMIT ${HISTORY_WINDOW}`;
+  let consecutiveFailures = 0, consecutiveSkips = 0, skipsCounting = true, lastSuccess: Date | null = null;
+  for (const r of rows) {
+    if (r.status === "SKIPPED") { if (skipsCounting) consecutiveSkips++; continue; }
+    skipsCounting = false;
+    if (r.status === "SUCCEEDED") { lastSuccess = r.finishedAt ?? r.startedAt; break; }
+    if (r.status === "FAILED" || r.status === "ABANDONED") consecutiveFailures++;
+  }
+  const prev = rows[0];
+  return {
+    consecutiveFailures,
+    consecutiveSkips,
+    previousStatus: prev?.status ?? null,
+    previousErrorCode: prev?.errorCode ?? null,
+    previousStartedAgoMs: prev ? Math.max(0, now.getTime() - prev.startedAt.getTime()) : null,
+    lastSuccessAgeMs: lastSuccess ? Math.max(0, now.getTime() - lastSuccess.getTime()) : null,
+  };
 }

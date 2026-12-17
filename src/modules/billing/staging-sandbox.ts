@@ -1,6 +1,7 @@
 import "server-only";
 import { resolveStripeApiConfig } from "@/modules/billing/config";
 import { PAYMENT_GATES, type PaymentGate } from "@/modules/billing/flags";
+import { errorCause, type ErrorCause } from "@/modules/billing/monitoring";
 
 /**
  * C-1 / C-2 (owner-approved 3 December 2026; MAWICA-BILLING-STAGING-DEPLOYMENT-PLAN.md §2): the explicitly authorised STAGING sandbox
@@ -81,7 +82,10 @@ export function stagingPurchaseConfig(env: Env = process.env): StagingPurchaseCo
 
 export const VERIFY_OK_TTL_MS = 6 * 60 * 60_000;
 export const VERIFY_RETRY_MS = 5 * 60_000;
-let verification: { ok: boolean; at: number; key: string } | null = null;
+let verification: { ok: boolean; at: number; key: string; cause: VerificationCause | null } | null = null;
+/** Phase 3A: why the last verification for the current key failed: "MISMATCH" (Stripe answered, the prices are not the authoritative
+ *  sandbox's) or a sanitised error category (Stripe could not be read). Reporting only: the verdict and its caching are unchanged. */
+export type VerificationCause = "MISMATCH" | ErrorCause;
 let inflight: Promise<boolean> | null = null;
 
 /** A fingerprint of the configured key (never the key): a new key needs a new verification. */
@@ -107,20 +111,28 @@ export async function verifyStagingAccount(env: Env = process.env, now: number =
   }
   inflight ??= (async () => {
     let ok = false;
+    let cause: VerificationCause | null = null;
     try {
       const { resolveCataloguePrice } = await import("@/modules/billing/prices"); // lazy: prices → gateway → purchase-gate → here
       ok = true;
       for (const [code, expected] of Object.entries(SANDBOX_PRICE_FINGERPRINTS) as [keyof typeof SANDBOX_PRICE_FINGERPRINTS, string][]) {
         if ((await resolveCataloguePrice(code, now)).priceId !== expected) ok = false;
       }
-    } catch {
+      if (!ok) cause = "MISMATCH";
+    } catch (e) {
       ok = false;
+      cause = errorCause(e);
     }
-    verification = { ok, at: now, key: keyTag(env) };
+    verification = { ok, at: now, key: keyTag(env), cause };
     console.info(JSON.stringify({ event: "staging_sandbox_verification", ok })); // no ids, keys or amounts
     return ok;
   })().finally(() => { inflight = null; });
   return inflight;
+}
+
+/** Phase 3A: the cause of the last failed verification of the current key, for monitoring; null when none failed or the key changed. */
+export function stagingVerificationCause(env: Env = process.env): VerificationCause | null {
+  return verification && !verification.ok && verification.key === keyTag(env) ? verification.cause : null;
 }
 
 /** Called by billing pages and routes before the synchronous gates: verifies once (cached) where staging operations apply. */
