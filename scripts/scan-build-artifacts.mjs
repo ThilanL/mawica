@@ -15,10 +15,19 @@ import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { forbiddenPath, report, scanSecrets } from "./lib/secret-rules.mjs";
 
-const ALLOW = existsSync(".github/artifact-scan-allowlist.json")
-  ? JSON.parse(readFileSync(".github/artifact-scan-allowlist.json", "utf8")).entries.map((e) => ({ rule: e.rule, path: new RegExp(e.path) }))
-  : [];
-const allowed = (rule, name) => ALLOW.some((a) => a.rule === rule && a.path.test(name));
+// Exceptions (.github/artifact-scan-allowlist.json):
+//  - osLibraries: OS files of the base image (one rule at one OS-library path pattern), every target;
+//  - buildStageThirdParty: one third-party file in the BUILD target only, matched by exact rule, exact in-image path, exact target and
+//    exact content fingerprint(s) (rule + path + matched value), so a different value in the same file, the same file in another image,
+//    or any other file is still reported.
+const ALLOW_FILE = ".github/artifact-scan-allowlist.json";
+const allowCfg = existsSync(ALLOW_FILE) ? JSON.parse(readFileSync(ALLOW_FILE, "utf8")) : {};
+const OS = (allowCfg.osLibraries ?? []).map((e) => ({ rule: e.rule, path: new RegExp(e.path) }));
+const THIRD = (allowCfg.buildStageThirdParty ?? []).map((e) => ({ rule: e.rule, target: e.target, path: e.path, fingerprints: new Set(e.fingerprints) }));
+let target = ""; // the image being scanned (--image <target>=<tar>); "" for directories and unlabelled images
+export const allowedFinding = (f, name, t = target) =>
+  OS.some((a) => a.rule === f.rule && a.path.test(name))
+  || THIRD.some((a) => a.rule === f.rule && t !== "" && a.target === t && a.path === name && a.fingerprints.has(f.fingerprint));
 let allowedCount = 0;
 const MAX_FILE = 64 * 1024 * 1024;
 const CHUNK = 32 * 1024 * 1024, OVERLAP = 64 * 1024;
@@ -28,17 +37,18 @@ const stats = { files: 0, layers: 0, chunked: 0, unscannable: [] };
 
 function scanContent(name, buf, where) {
   stats.files++;
+  // Fingerprints are computed from the in-image path (not the layer id), so they are stable across builds and can anchor an exception.
   const p = forbiddenPath(name);
-  if (p) findings.push({ ...p, file: `${where}${name}` });
+  if (p) { if (allowedFinding(p, name)) allowedCount++; else findings.push({ ...p, file: `${where}${name}` }); }
   // Large files (runtimes, native libraries) are scanned in overlapping chunks, so nothing is skipped and memory stays bounded.
   const seen = new Set();
   for (let at = 0; at < buf.length; at += CHUNK) {
     if (buf.length > MAX_FILE && at === 0) stats.chunked++;
     const slice = buf.subarray(at, Math.min(buf.length, at + CHUNK + OVERLAP));
-    for (const f of scanSecrets(slice.toString("latin1"), `${where}${name}`)) {
+    for (const f of scanSecrets(slice.toString("latin1"), name)) {
       if (seen.has(f.fingerprint)) continue;
       seen.add(f.fingerprint);
-      if (allowed(f.rule, name)) allowedCount++; else findings.push(at ? { ...f, line: 0, offset: at } : f);
+      if (allowedFinding(f, name)) allowedCount++; else findings.push({ ...(at ? { ...f, line: 0, offset: at } : f), file: `${where}${name}` });
     }
   }
 }
@@ -116,10 +126,19 @@ function scanImage(file) {
 
 const args = process.argv.slice(2);
 const dirs = [], images = [];
-for (let i = 0; i < args.length; i++) { if (args[i] === "--dir") dirs.push(args[++i]); else if (args[i] === "--image") images.push(args[++i]); }
-if (!dirs.length && !images.length) { console.error("usage: scan-build-artifacts.mjs --dir <path> ... --image <docker-save.tar> ..."); process.exit(2); }
+for (let i = 0; i < args.length; i++) {
+  if (args[i] === "--dir") dirs.push(args[++i]);
+  else if (args[i] === "--image") { const v = args[++i]; const m = /^([a-z][a-z0-9-]*)=(.+)$/.exec(v); images.push(m ? { target: m[1], file: m[2] } : { target: "", file: v }); }
+}
+if (!dirs.length && !images.length) { console.error("usage: scan-build-artifacts.mjs --dir <path> ... --image [<target>=]<docker-save.tar> ..."); process.exit(2); }
 for (const d of dirs) { try { statSync(d); walk(d, d); } catch { stats.unscannable.push(`${d}: missing`); } }
-for (const i of images) scanImage(i);
+for (const i of images) {
+  target = i.target;
+  const before = { files: stats.files, findings: findings.length, allowed: allowedCount };
+  scanImage(i.file);
+  console.log(`image ${i.target || "(unlabelled)"}: ${stats.files - before.files} files, ${findings.length - before.findings} finding(s), ${allowedCount - before.allowed} allow-listed`);
+}
+target = "";
 
 report(findings, "artifact");
 for (const u of stats.unscannable) console.log(`UNSCANNABLE: ${u}`);

@@ -119,5 +119,13 @@ jobs:
             docker build --target "$t" --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 -t "mawica-scan-$t" .
             docker save "mawica-scan-$t" -o "$RUNNER_TEMP/$t.tar"
           done
-          node scripts/scan-build-artifacts.mjs --image "$RUNNER_TEMP/build.tar" --image "$RUNNER_TEMP/runner.tar" --image "$RUNNER_TEMP/jobs.tar" --image "$RUNNER_TEMP/migrate.tar"
+          # Each tar must be the image built for its target (the config digest in the tar equals the tagged image's id), and is scanned
+          # under its target's label: build-stage exceptions apply to the build image only; runner, jobs and migrate get none.
+          for t in build runner jobs migrate; do
+            id="$(docker image inspect --format '{{.Id}}' "mawica-scan-$t")"; id="${id#sha256:}"
+            cfg="$(tar -xOf "$RUNNER_TEMP/$t.tar" manifest.json | jq -r '.[0].Config')"
+            case "$cfg" in *"$id"*) echo "$t: tar holds image ${id:0:12}" ;; *) echo "$t: tar does not hold the $t image"; exit 1 ;; esac
+          done
+          node scripts/scan-build-artifacts.mjs --image "build=$RUNNER_TEMP/build.tar" --image "runner=$RUNNER_TEMP/runner.tar" \
+            --image "jobs=$RUNNER_TEMP/jobs.tar" --image "migrate=$RUNNER_TEMP/migrate.tar"
           rm -f "$RUNNER_TEMP"/{build,runner,jobs,migrate}.tar

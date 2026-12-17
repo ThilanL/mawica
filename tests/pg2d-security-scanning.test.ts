@@ -112,10 +112,15 @@ describe("S2 container image layers (docker save)", () => {
     expect(runScript("scripts/scan-build-artifacts.mjs", ["--image", bad])).toMatchObject({ code: 1, out: expect.stringContaining("UNSCANNABLE") });
   });
 
-  it("the third-party allowlist is narrow: one rule at one OS-library path, never a Mawica path", () => {
-    const allow = JSON.parse(readFileSync(".github/artifact-scan-allowlist.json", "utf8")).entries as { rule: string; path: string; reason: string }[];
-    expect(allow.length).toBeLessThanOrEqual(3);
-    for (const a of allow) {
+  type Os = { rule: string; path: string; reason: string };
+  type Third = { target: string; rule: string; package: string; version: string; path: string; fingerprints: string[]; placeholder: string; reason: string };
+  const cfg = () => JSON.parse(readFileSync(".github/artifact-scan-allowlist.json", "utf8")) as { osLibraries: Os[]; buildStageThirdParty: Third[]; entries?: unknown };
+
+  it("OS-library exceptions stay narrow: at most three, one rule at one OS-library path, never a Mawica path", () => {
+    const { osLibraries, entries } = cfg();
+    expect(entries).toBeUndefined(); // the old unscoped list is gone
+    expect(osLibraries.length).toBeLessThanOrEqual(3);
+    for (const a of osLibraries) {
       expect(a.reason.length).toBeGreaterThan(20);
       expect(a.path.startsWith("^usr/lib/")).toBe(true);
       expect(new RegExp(a.path).test("app/.next/server/chunks/x.js")).toBe(false);
@@ -123,6 +128,57 @@ describe("S2 container image layers (docker save)", () => {
     }
     const img = fakeImage("img-allow", [{ "app/lib/libgnutls.so.30.1": SYN.pem }]);
     expect(runScript("scripts/scan-build-artifacts.mjs", ["--image", img]).code).toBe(1); // same content outside the OS path: a finding
+  });
+
+  it("third-party exceptions are exact: build target only, one file each (exact path, package, locked version, content fingerprint, reason)", () => {
+    const { buildStageThirdParty: third } = cfg();
+    const lock = JSON.parse(readFileSync("package-lock.json", "utf8")) as { packages: Record<string, { version?: string }> };
+    expect(third.length).toBeGreaterThan(0);
+    const seen = new Set<string>();
+    for (const e of third) {
+      expect(e.target).toBe("build"); // never runner, jobs or migrate
+      expect(["database-url-with-password", "private-report"]).toContain(e.rule);
+      expect(e.path).toMatch(/^app\/node_modules\/[^*?[\]{}()|\\^$]+$/); // an exact path: no pattern characters
+      expect(e.path.startsWith(`app/node_modules/${e.package}/`)).toBe(true); // inside the named package
+      expect(e.path).not.toMatch(/^app\/(src|scripts|prisma|public|\.next)\//);
+      expect(lock.packages[`node_modules/${e.package}`]?.version).toBe(e.version); // the version the lockfile installs
+      expect(e.fingerprints.length).toBeGreaterThan(0);
+      for (const f of e.fingerprints) expect(f).toMatch(/^[0-9a-f]{16}$/);
+      expect(e.placeholder.length).toBeGreaterThan(20);
+      expect(e.reason.length).toBeGreaterThan(20);
+      expect(seen.has(e.path)).toBe(false);
+      seen.add(e.path);
+    }
+  });
+
+  it("an exception suppresses only that file's reviewed content in the build image: other targets, other paths and new values are still reported", () => {
+    const e = cfg().buildStageThirdParty.find((x) => x.rule === "database-url-with-password")!;
+    const content = readFileSync(path.join(ROOT, e.path.replace(/^app\//, "")), "utf8"); // the installed third-party file
+    const img = (name: string, files: Record<string, string>) => fakeImage(name, [files]);
+    // the reviewed file, in the build image: allowed
+    const build = runScript("scripts/scan-build-artifacts.mjs", ["--image", `build=${img("exc-build", { [e.path]: content })}`]);
+    expect(build).toMatchObject({ code: 0, out: expect.stringContaining("1 allow-listed") });
+    // the same file in a shipped image, or an unlabelled image: reported
+    for (const t of ["runner", "jobs", "migrate"]) {
+      const r = runScript("scripts/scan-build-artifacts.mjs", ["--image", `${t}=${img(`exc-${t}`, { [e.path]: content })}`]);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`rule=${e.rule}`);
+    }
+    expect(runScript("scripts/scan-build-artifacts.mjs", ["--image", img("exc-unlabelled", { [e.path]: content })]).code).toBe(1);
+    // the same content at another path, even in the build image: reported
+    expect(runScript("scripts/scan-build-artifacts.mjs", ["--image", `build=${img("exc-moved", { "app/src/lib/readme.md": content })}`]).code).toBe(1);
+    // a realistic credential added to the excepted file: reported, never printed
+    const r = runScript("scripts/scan-build-artifacts.mjs", ["--image", `build=${img("exc-new", { [e.path]: `${content}\n${SYN.dbUrl}\n${SYN.stripeLive}\n` })}`]);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("rule=database-url-with-password");
+    expect(r.out).toContain("rule=stripe-secret-key");
+    expect(leaks(r.out)).toEqual([]);
+  });
+
+  it("fingerprints are stable across builds (independent of the layer id), so exceptions cannot drift onto other content", () => {
+    const a = runScript("scripts/scan-build-artifacts.mjs", ["--image", fakeImage("fp-a", [{ "app/x.js": SYN.dbUrl }])]).out.match(/fp=([0-9a-f]+)/)![1];
+    const b = runScript("scripts/scan-build-artifacts.mjs", ["--image", fakeImage("fp-b", [{ "app/y.js": "1" }, { "app/x.js": SYN.dbUrl }])]).out.match(/fp=([0-9a-f]+)/)![1];
+    expect(a).toBe(b);
   });
 });
 
