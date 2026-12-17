@@ -119,12 +119,18 @@ jobs:
             docker build --target "$t" --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 -t "mawica-scan-$t" .
             docker save "mawica-scan-$t" -o "$RUNNER_TEMP/$t.tar"
           done
-          # Each tar must be the image built for its target (the config digest in the tar equals the tagged image's id), and is scanned
-          # under its target's label: build-stage exceptions apply to the build image only; runner, jobs and migrate get none.
+          # Each tar must be the image built for its target: its only tag is mawica-scan-<target>, and the command in its config equals
+          # the tagged image's (the targets' commands differ). It is then scanned under its target's label: build-stage exceptions apply
+          # to the build image only; runner, jobs and migrate get none. (Image ids are not compared: with the containerd image store
+          # the id is the manifest digest, not the config digest the tar records.)
           for t in build runner jobs migrate; do
-            id="$(docker image inspect --format '{{.Id}}' "mawica-scan-$t")"; id="${id#sha256:}"
+            tags="$(tar -xOf "$RUNNER_TEMP/$t.tar" manifest.json | jq -c '[.[].RepoTags[]?]')"
+            [ "$tags" = "[\"mawica-scan-$t:latest\"]" ] || { echo "$t: tar holds $tags, not mawica-scan-$t"; exit 1; }
             cfg="$(tar -xOf "$RUNNER_TEMP/$t.tar" manifest.json | jq -r '.[0].Config')"
-            case "$cfg" in *"$id"*) echo "$t: tar holds image ${id:0:12}" ;; *) echo "$t: tar does not hold the $t image"; exit 1 ;; esac
+            want="$(docker image inspect --format '{{json .Config.Cmd}}' "mawica-scan-$t")"
+            got="$(tar -xOf "$RUNNER_TEMP/$t.tar" "$cfg" | jq -c '.config.Cmd')"
+            [ "$got" = "$want" ] || { echo "$t: tar config command differs from the tagged image"; exit 1; }
+            echo "$t: tar holds mawica-scan-$t (cmd $got)"
           done
           node scripts/scan-build-artifacts.mjs --image "build=$RUNNER_TEMP/build.tar" --image "runner=$RUNNER_TEMP/runner.tar" \
             --image "jobs=$RUNNER_TEMP/jobs.tar" --image "migrate=$RUNNER_TEMP/migrate.tar"
