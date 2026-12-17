@@ -112,10 +112,12 @@ jobs:
       - name: Container build context and production image layers
         run: |
           set -euo pipefail
-          # The build stage holds the whole build context (COPY . .) after .dockerignore; the runner stage is what ships.
-          docker build --target build --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 -t mawica-scan-context .
-          docker build --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 -t mawica-scan-web .
-          docker save mawica-scan-context -o "$RUNNER_TEMP/context.tar"
-          docker save mawica-scan-web -o "$RUNNER_TEMP/web.tar"
-          node scripts/scan-build-artifacts.mjs --image "$RUNNER_TEMP/context.tar" --image "$RUNNER_TEMP/web.tar"
-          rm -f "$RUNNER_TEMP/context.tar" "$RUNNER_TEMP/web.tar"
+          # The build stage holds the whole build context (COPY . .) after .dockerignore. Every image that ships is scanned by its
+          # explicit target: runner (web app), jobs (scheduled billing jobs) and migrate. Without --target, docker builds the LAST stage
+          # (jobs), so the web image must be named explicitly.
+          for t in build runner jobs migrate; do
+            docker build --target "$t" --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 -t "mawica-scan-$t" .
+            docker save "mawica-scan-$t" -o "$RUNNER_TEMP/$t.tar"
+          done
+          node scripts/scan-build-artifacts.mjs --image "$RUNNER_TEMP/build.tar" --image "$RUNNER_TEMP/runner.tar" --image "$RUNNER_TEMP/jobs.tar" --image "$RUNNER_TEMP/migrate.tar"
+          rm -f "$RUNNER_TEMP"/{build,runner,jobs,migrate}.tar
