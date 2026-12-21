@@ -15,6 +15,8 @@ import type { HoloArea } from "./paths";
 export type CommitResult = "created" | "exists";
 export type StoredObject = { key: string; size: number; lastModified: Date };
 export type ObjectHead = { size: number; metadata: Record<string, string> };
+/** Inclusive byte range [start, end] of an object (HTTP Range semantics). */
+export type ByteRange = { start: number; end: number };
 
 export interface HoloStore {
   readonly kind: "filesystem" | "azure-blob" | "test";
@@ -32,6 +34,13 @@ export interface HoloStore {
    * missing object (status 404). Memory stays bounded. Returns the size and metadata of what was read (HW4-B3 worker).
    */
   download(area: HoloArea, key: string, destPath: string, o: { maxBytes: number }): Promise<ObjectHead>;
+  /**
+   * Rendition delivery (HW4-B5): streams bytes [start, end] of a committed object in the PUBLISHED area only (quarantine and processing
+   * objects are never readable this way). The object's total size must equal expectedSize (the verified manifest's bytes): a truncated or
+   * replaced object is refused (HoloStorageError status 409); a missing one returns null. Memory stays bounded: the body is streamed, and
+   * aborting `signal` (the client went away) stops the read.
+   */
+  readRange(area: "published", key: string, range: ByteRange, o: { expectedSize: number; signal?: AbortSignal }): Promise<ReadableStream<Uint8Array> | null>;
   /** Deletes every object (and staged block) under the prefix; returns how many objects were deleted. Idempotent. */
   deletePrefix(area: HoloArea, prefix: string): Promise<number>;
 }

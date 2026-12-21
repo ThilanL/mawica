@@ -10,6 +10,7 @@ import { HOLO_CONSENT, isCurrentConsent } from "./consent";
 import { HoloError, HoloStorageError } from "./errors";
 import { holowishProcessingOpen } from "./flags";
 import { chunkCountFor, expectedChunkLength, HOLO_LIMITS, type HoloContentType, type HoloTier } from "./limits";
+import { verifyManifest, type RenditionName } from "./manifest";
 import { notifyJob, type HoloJobNotifier } from "./notify";
 import { quarantineKey, UUID_RE } from "./paths";
 import type { HoloStore } from "./store";
@@ -47,7 +48,30 @@ export type UploadView = {
   failureCode: string | null;
   durationMs: number | null;
   attached: boolean;
+  /**
+   * What is happening now, for the creator's progress display (HW4-B5). Derived from server state only, never a percentage:
+   * uploading -> queued (waiting for the worker) -> checking (verifying and normalising the video) -> creating (person matting and
+   * hologram renditions) -> finishing (recording the verified result) -> ready | failed | rejected.
+   */
+  stage: UploadStage;
+  /** READY, unattached media whose verified manifest checks out: same-origin preview URLs (owner-only, authorised per request). */
+  preview: UploadPreview | null;
 };
+export type UploadStage = "uploading" | "queued" | "checking" | "creating" | "finishing" | "ready" | "failed" | "rejected";
+export type UploadPreview = { poster: string; flat: string; holo: string; holoLight: string; width: number; height: number };
+
+function stageOf(status: string, jobStage: string | null | undefined): UploadStage {
+  switch (status) {
+    case "UPLOADING": return "uploading";
+    case "QUARANTINED": return "queued";
+    case "PROCESSING": return jobStage === "NORMALISED" ? "creating" : jobStage === "RENDERED" ? "finishing" : "checking";
+    case "READY": return "ready";
+    case "REJECTED": return "rejected";
+    default: return "failed";
+  }
+}
+
+export const renditionUrl = (mediaId: string, name: RenditionName) => `/api/holowish/media/${mediaId}/${name}`;
 
 const initiateSchema = z
   .object({
@@ -61,6 +85,7 @@ const initiateSchema = z
 const VIEW_SELECT = {
   id: true, holoStatus: true, holoTier: true, declaredContentType: true, declaredByteSize: true, chunkCount: true, expiresAt: true,
   consentVersion: true, failureCode: true, durationMs: true, cardId: true, initRequestHash: true,
+  publishedAttemptId: true, renditions: true, sha256: true, byteSize: true, holoJob: { select: { stage: true } },
 } as const;
 type ViewRow = Prisma.CardMediaGetPayload<{ select: typeof VIEW_SELECT }>;
 
@@ -79,6 +104,19 @@ function toView(r: ViewRow, receivedChunks: number[] = []): UploadView {
     failureCode: r.failureCode,
     durationMs: r.holoStatus === "READY" ? r.durationMs : null,
     attached: r.cardId !== null,
+    stage: stageOf(r.holoStatus!, r.holoJob?.stage),
+    preview: previewOf(r),
+  };
+}
+
+function previewOf(r: ViewRow): UploadPreview | null {
+  if (r.holoStatus !== "READY" || r.cardId !== null) return null;
+  const m = verifyManifest(r);
+  if (!m) return null;
+  const flat = m.renditions["flat.mp4"];
+  return {
+    poster: renditionUrl(r.id, "poster.webp"), flat: renditionUrl(r.id, "flat.mp4"), holo: renditionUrl(r.id, "holo.mp4"), holoLight: renditionUrl(r.id, "holo-light.mp4"),
+    width: flat.width, height: flat.height,
   };
 }
 

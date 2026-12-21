@@ -3,7 +3,8 @@ import type { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { hashFor } from "@/modules/security/client-hash";
 import { hit } from "@/modules/security/rate-limit";
-import { templateAllowsMedia } from "@/modules/templates/registry";
+import { attachHoloMedia } from "@/modules/holowish/attach";
+import { templateMediaKind } from "@/modules/templates/registry";
 import { MEDIA_LIMITS } from "./limits";
 import { processImage } from "./process";
 import { postgresMediaStore, type MediaStore } from "./store";
@@ -58,14 +59,16 @@ export async function deleteOwnPending(user: { id: string }, id: string): Promis
 }
 
 /**
- * Claims an upload for a card INSIDE the publish/schedule transaction. One atomic conditional update: the photo must be the caller's, still unattached,
- * and the template must allow media. If any check fails the whole transaction (including the credit spend) rolls back.
+ * Claims an upload for a card INSIDE the publish/schedule transaction. If any check fails the whole transaction (including the credit spend) rolls back.
+ * The media kind must match the template: photo templates take a photo (one atomic conditional update: the caller's, still unattached), HoloWish
+ * templates take a READY HoloWish video (holowish/attach.ts: row lock and full verification). Anything else is refused.
  */
 export async function attachMedia(tx: Tx, a: { mediaId: string; ownerId: string; cardId: string; templateKey: string; now?: Date }): Promise<void> {
-  if (!templateAllowsMedia(a.templateKey)) throw new MediaError("NOT_ALLOWED_FOR_TEMPLATE", "This card can't carry a photo.");
+  const kind = templateMediaKind(a.templateKey);
+  if (kind === "HOLO_VIDEO") return attachHoloMedia(tx, { ...a, now: a.now ?? new Date() });
+  if (kind !== "IMAGE") throw new MediaError("NOT_ALLOWED_FOR_TEMPLATE", "This card can't carry a photo.");
   if (!UUID_RE.test(a.mediaId)) throw new MediaError("NOT_AVAILABLE", "That photo is no longer available. Add it again.", 409);
-  // kind IMAGE: HoloWish media can never be claimed through this path (HoloWish publishing is a separate, gated integration, HW4-B5;
-  // the database additionally refuses to attach HoloWish media that is not READY).
+  // kind IMAGE: HoloWish media can never be claimed through the photo path (the database additionally refuses to attach HoloWish media that is not READY).
   const r = await tx.cardMedia.updateMany({ where: { id: a.mediaId, ownerId: a.ownerId, cardId: null, kind: "IMAGE" }, data: { cardId: a.cardId, attachedAt: a.now ?? new Date() } });
   if (r.count !== 1) throw new MediaError("NOT_AVAILABLE", "That photo is no longer available. Add it again.", 409);
 }
@@ -102,6 +105,11 @@ export async function purgeOrphanMedia(now = new Date(), ttlHours: number = MEDI
   });
   const cancelled = dead.length ? (await db.cardMedia.deleteMany({ where: { id: { in: dead.map((d) => d.id) } } })).count : 0;
   return { orphans: orphans.count, cancelled };
+}
+
+/** A HoloWish card cannot be published without its video; other templates never require media. Checked before any credit is reserved. */
+export function assertRequiredMedia(templateKey: string, mediaId: string | undefined): void {
+  if (templateMediaKind(templateKey) === "HOLO_VIDEO" && !mediaId) throw new MediaError("NOT_AVAILABLE", "Add your video before publishing.", 400);
 }
 
 /** Public shape for the card page / DTOs. */

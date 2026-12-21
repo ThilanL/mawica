@@ -19,6 +19,9 @@ import type { CommitResult, HoloStore, ObjectHead, StoredObject } from "./store"
  *  - Put Blob        PUT <blob>, x-ms-blob-type: BlockBlob, If-None-Match: *   201; existing blob: 412 (conditional) or 409 BlobAlreadyExists.
  *  - Get Blob Properties  HEAD <blob>   200 with Content-Length and x-ms-meta-*; missing: 404.
  *  - List Blobs      GET <container>?restype=container&comp=list&prefix=&marker=&maxresults=   200 XML; NextMarker empty = complete.
+ *  - Get Blob (range) GET <blob>, x-ms-range: bytes=<start>-<end>   206 with Content-Range "bytes <start>-<end>/<total>"; a range past the
+ *                    end: 416; missing: 404. Used by rendition delivery (HW4-B5, published container only); the web identity then needs
+ *                    Storage Blob Data Reader on holo-published (infra/holowish, not deployed).
  *  - Delete Blob     DELETE <blob>, x-ms-delete-snapshots: include   202; missing: 404 (treated as already deleted). With container soft
  *                    delete enabled the data stays recoverable for the retention period (1-365 days), then is removed permanently.
  *  - Roles (least privilege, per container): web identity = Storage Blob Data Contributor on holo-quarantine only (stage, commit, delete its
@@ -43,6 +46,8 @@ export type AzureHoloStoreOptions = {
   downloadTimeoutMs?: number;
   /** Per-request timeout (default 20 s). */
   timeoutMs?: number;
+  /** Whole-response timeout for one ranged rendition read (default 120 s). */
+  readTimeoutMs?: number;
 };
 
 const xmlUnescape = (s: string) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
@@ -218,6 +223,27 @@ export function azureBlobHoloStore(o: AzureHoloStoreOptions): HoloStore {
         throw new HoloStorageError("download");
       }
       return { size, metadata };
+    },
+    async readRange(area, key, range, opts): Promise<ReadableStream<Uint8Array> | null> {
+      if (area !== "published") throw new HoloStorageError("area");
+      if (!Number.isInteger(range.start) || !Number.isInteger(range.end) || range.start < 0 || range.end < range.start || range.end >= opts.expectedSize) throw new HoloStorageError("read", 416);
+      const auth = await accessToken();
+      const timeout = AbortSignal.timeout(o.readTimeoutMs ?? 120_000);
+      let r: Response;
+      try {
+        r = await f(blobUrl(area, key), {
+          method: "GET",
+          headers: { Authorization: `Bearer ${auth}`, "x-ms-version": HOLO_BLOB_API_VERSION, "x-ms-date": new Date(clock()).toUTCString(), "x-ms-range": `bytes=${range.start}-${range.end}` },
+          signal: opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout,
+          redirect: "error",
+        });
+      } catch { throw new HoloStorageError("read"); }
+      if (r.status === 404) { await drain(r); return null; }
+      if (r.status !== 206 || !r.body) { await drain(r); throw new HoloStorageError("read", r.status === 416 ? 416 : r.status); }
+      // The total size must be the verified one, and the range exactly the one asked for: anything else is a replaced object or a proxy fault.
+      const cr = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(r.headers.get("content-range") ?? "");
+      if (!cr || Number(cr[1]) !== range.start || Number(cr[2]) !== range.end || Number(cr[3]) !== opts.expectedSize) { await drain(r); throw new HoloStorageError("read", 409); }
+      return r.body;
     },
     list,
     async deletePrefix(area, prefix) {

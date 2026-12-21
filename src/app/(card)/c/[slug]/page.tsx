@@ -10,7 +10,9 @@ import { ReportCard } from "@/components/cards/ReportCard";
 import { getPublishedCard } from "@/modules/cards/service";
 import { restoreLockActive } from "@/modules/account/restore-lock";
 import { resolveEffectiveMusic } from "@/modules/music/catalogue";
-import { getTemplate, isAnyTemplateKey, isVideoTemplateKey } from "@/modules/templates/registry";
+import { getTemplate, isAnyTemplateKey, isHoloWishTemplateKey, isVideoTemplateKey } from "@/modules/templates/registry";
+import { HoloWishInterimCard } from "@/components/cards/HoloWishInterimCard";
+import { holowishPlaybackOpen } from "@/modules/holowish/flags";
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const { slug } = await params;
@@ -28,6 +30,21 @@ export default async function CardPage({ params }: { params: Promise<{ slug: str
   if (restoreLockActive()) notFound(); // OL-30 defence in depth: src/proxy.ts already answers 503 while the restore lock is on
   // Uncached lookup before any Suspense boundary: removed cards give a real 404, never a stale page.
   const card = await getPublishedCard(slug);
+  if (card && isHoloWishTemplateKey(card.templateKey)) {
+    // HoloWish (HW4-B5 interim view; the hologram player is HW4-B6). Needs its verified video and open playback, otherwise a real 404.
+    if (!holowishPlaybackOpen() || card.media?.kind !== "HOLO_VIDEO") notFound();
+    return (
+      <div className="flex min-h-dvh flex-col bg-midnight">
+        <main className="flex-1">
+          <HoloWishInterimCard card={{ templateKey: card.templateKey, recipientName: card.recipientName, senderName: card.senderName, message: card.message, mediaId: card.media.id, width: card.media.width, height: card.media.height }} />
+        </main>
+        <footer className="flex shrink-0 items-center justify-center gap-4 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+          <Link href="/create" className="text-sm text-ivory/70 underline underline-offset-4 hover:text-ivory">Make your own</Link>
+          <ReportCard slug={card.slug} />
+        </footer>
+      </div>
+    );
+  }
   if (!card || !isAnyTemplateKey(card.templateKey)) notFound();
   const music = resolveEffectiveMusic(card.musicTrackId, card.templateKey);
 

@@ -3,8 +3,8 @@ import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import type { CreateCardInput } from "@/modules/cards/schema";
 import { newSlug } from "@/modules/cards/slug";
-import { attachMedia } from "@/modules/media/service";
-import { isVideoTemplateKey, templateTier } from "@/modules/templates/registry";
+import { assertRequiredMedia, attachMedia } from "@/modules/media/service";
+import { templateHasOwnAudio, templateTier } from "@/modules/templates/registry";
 import { assertTemplatePublishable, availabilityContext } from "@/modules/templates/availability";
 import { MUSIC_NONE } from "@/modules/music/catalogue";
 import { expireGrants, reserveCredits, settleReservation, balances } from "./engine";
@@ -30,9 +30,10 @@ export async function publishOwnedCard(
   const now = opts.now ?? new Date();
   // Held, archived, out-of-season or (in public builds) rights-unverified video cards are refused here, whatever the client sent.
   assertTemplatePublishable(input.templateKey, availabilityContext(now));
+  assertRequiredMedia(input.templateKey, input.mediaId); // HoloWish cards need their verified video
   const tier = templateTier(input.templateKey);
-  // Video cards play their own soundtrack: the separate background music is always "none" for them (the wizard hides the picker).
-  const musicTrackId = isVideoTemplateKey(input.templateKey) ? MUSIC_NONE : input.musicTrackId;
+  // Video and HoloWish cards play their own sound: the separate background music is always "none" for them (the wizard hides the picker).
+  const musicTrackId = templateHasOwnAudio(input.templateKey) ? MUSIC_NONE : input.musicTrackId;
   // mediaId joins the fingerprint only when present (legacy keys). musicTrackId is always present on new publishes.
   const request = {
     templateKey: input.templateKey,

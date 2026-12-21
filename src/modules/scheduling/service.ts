@@ -5,7 +5,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { newSlug } from "@/modules/cards/slug";
-import { getTemplate, isAnyTemplateKey, isVideoTemplateKey, templateTier } from "@/modules/templates/registry";
+import { getTemplate, isAnyTemplateKey, isHoloWishTemplateKey, isVideoTemplateKey, templateTier } from "@/modules/templates/registry";
 import { availabilityContext, templateAvailability } from "@/modules/templates/availability";
 import { MUSIC_NONE } from "@/modules/music/catalogue";
 import { recordAudit } from "@/modules/auth/audit";
@@ -127,6 +127,8 @@ export async function createSchedule(
   const now = opts.now ?? new Date();
   // Same availability rule as publishing (held / archived / out-of-season / rights-unverified video cards are refused).
   if (!templateAvailability(input.templateKey, availabilityContext(now)).ok) throw new ScheduleValidationError("TEMPLATE_UNAVAILABLE", "This card isn't available.");
+  // HoloWish (HW4-B5) publishes immediately only: scheduled HoloWish delivery is not part of this phase, so it is refused in every environment.
+  if (isHoloWishTemplateKey(input.templateKey)) throw new ScheduleValidationError("TEMPLATE_UNAVAILABLE", "HoloWish cards can't be scheduled yet. Publish it now instead.");
   const tier = templateTier(input.templateKey);
   // Video cards carry their own soundtrack: no separate background music.
   const musicTrackId = isVideoTemplateKey(input.templateKey) ? MUSIC_NONE : input.musicTrackId;

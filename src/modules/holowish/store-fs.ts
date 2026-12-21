@@ -3,6 +3,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { link, mkdir, readdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { HoloStorageError } from "./errors";
 import { HOLO_AREAS, HOLO_KEY_RE, HOLO_PREFIX_RE, type HoloArea } from "./paths";
@@ -100,6 +101,16 @@ export function filesystemHoloStore(root: string): HoloStore {
       const meta = JSON.parse(await readFile(`${p}.meta.json`, "utf8")) as { metadata?: Record<string, string> };
       await pipeline(createReadStream(p), byteCap(o.maxBytes), createWriteStream(destPath, { mode: 0o600, flags: "wx" }));
       return { size: s.size, metadata: meta.metadata ?? {} };
+    }),
+    readRange: (area, key, range, o) => wrap("read", async (): Promise<ReadableStream<Uint8Array> | null> => {
+      if (area !== "published") throw new HoloStorageError("area");
+      const p = objectPath(area, key);
+      let s;
+      try { s = await stat(p); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return null; throw e; }
+      if (s.size !== o.expectedSize) throw new HoloStorageError("read", 409);
+      if (!Number.isInteger(range.start) || !Number.isInteger(range.end) || range.start < 0 || range.end < range.start || range.end >= s.size) throw new HoloStorageError("read", 416);
+      const stream = createReadStream(p, { start: range.start, end: range.end, highWaterMark: 64 * 1024, signal: o.signal });
+      return Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>;
     }),
     list: (area, prefix) => wrap("list", async (): Promise<StoredObject[]> => {
       if (prefix !== "" && !HOLO_PREFIX_RE.test(prefix)) throw new HoloStorageError("prefix");

@@ -5,6 +5,7 @@ import { CreateWizard } from "@/components/create/CreateWizard";
 import { getSessionUser } from "@/modules/auth/session";
 import { SandboxModeBanner } from "@/components/billing/SandboxModeBanner";
 import { offeredVideoKeys } from "@/modules/templates/availability";
+import { holowishPublishingOpen, holowishUploadsOpen } from "@/modules/holowish/flags";
 import { premiumBillingAvailable, premiumCheckoutOpen, prepareStagingSandbox, stagingSandboxModeFor, stagingUserAllowed } from "@/modules/billing/purchase-gate";
 
 export const metadata: Metadata = { title: "Create a card | mawica.", description: "Choose a card, add a name and a message, then share it by link, WhatsApp or QR code.", alternates: { canonical: "/create" } };
@@ -14,11 +15,13 @@ export const metadata: Metadata = { title: "Create a card | mawica.", descriptio
  * the browser (the page is prerendered and has no clock) and again on publish.
  */
 const videoKeys = () => offeredVideoKeys();
+/** HW4-B5: HoloWish is offered only where uploads AND publishing are open (explicitly enabled local test environments; never staging or production). */
+const holowish = () => holowishUploadsOpen() && holowishPublishingOpen();
 
 export default function CreatePage() {
   // E2B: false in committed code (gates off), so the wizard never offers a purchase. Outside staging the page stays prerendered.
   // P2C/P2E: purchasePaused (billing path configured, kill switch closed) is also false in committed code.
-  if (process.env.MAWICA_DEPLOY_ENV !== "staging") return <CreateWizard purchaseEnabled={premiumCheckoutOpen()} purchasePaused={premiumBillingAvailable() && !premiumCheckoutOpen()} videoKeys={videoKeys()} />;
+  if (process.env.MAWICA_DEPLOY_ENV !== "staging") return <CreateWizard purchaseEnabled={premiumCheckoutOpen()} purchasePaused={premiumBillingAvailable() && !premiumCheckoutOpen()} videoKeys={videoKeys()} holowish={holowish()} />;
   // C-2: staging (MAWICA_DEPLOY_ENV=staging at build AND run time) decides per request, for allowlisted test users only.
   return (
     <Suspense fallback={<CreateWizard purchaseEnabled={false} videoKeys={videoKeys()} />}>

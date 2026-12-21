@@ -47,7 +47,7 @@
    "type": "string",
    "defaultValue": "",
    "metadata": {
-    "description": "Principal id of the web app's identity: granted Storage Blob Data Contributor on holo-quarantine only (uploads). Empty: no grant."
+    "description": "Principal id of the web app's identity: granted Storage Blob Data Contributor on holo-quarantine (uploads) and Storage Blob Data Reader on holo-published (HW4-B5 authorised rendition delivery). No other container. Empty: no grant."
    }
   },
   "vnetName": {
@@ -556,6 +556,21 @@
    ],
    "properties": {
     "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+    "principalId": "[parameters('webPrincipalId')]",
+    "principalType": "ServicePrincipal"
+   },
+   "condition": "[not(empty(parameters('webPrincipalId')))]"
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-published')]",
+   "name": "[guid(concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-published'), parameters('webPrincipalId'), 'web-published-read')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('stName'), 'default', 'holo-published')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1')]",
     "principalId": "[parameters('webPrincipalId')]",
     "principalType": "ServicePrincipal"
    },

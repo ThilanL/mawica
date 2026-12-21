@@ -77,6 +77,7 @@ function faulty(fail: Partial<Record<keyof HoloStore, number>>): HoloStore {
   return {
     kind: "test",
     putBlock: async (...a) => { g("putBlock"); return store.putBlock(...a); },
+    readRange: async (...a) => { g("readRange"); return store.readRange(...a); },
     commitBlocks: async (...a) => { g("commitBlocks"); return store.commitBlocks(...a); },
     putObject: async (...a) => { g("putObject"); return store.putObject(...a); },
     head: async (...a) => { g("head"); return store.head(...a); },

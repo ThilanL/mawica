@@ -116,7 +116,53 @@ export const getTemplate = (key: AnyTemplateKey): CardTemplate | PremiumCardTemp
   isPremiumTemplateKey(key) ? premiumTemplates[key] : isVideoTemplateKey(key) ? videoTemplate(key) : templates[key];
 
 export type CardTierName = "STANDARD" | "PREMIUM";
+
+/**
+ * HoloWish personalised hologram cards (HW4-B5). Kept OUT of AnyTemplateKey, ALL_TEMPLATE_KEYS, PREMIUM_TEMPLATE_KEYS and
+ * MEDIA_TEMPLATE_KEYS on purpose: the scene/premium/video lists, the homepage gallery and the photo path stay exactly as shipped, and no
+ * scene component is looked up for them. A HoloWish card carries one READY HoloWish video (kind HOLO_VIDEO), never a photo, and no
+ * background music (the greeting has its own audio).
+ *
+ * Both tiers are retained for controlled local testing. The card tier decides the existing wallet charge, unchanged: "holowish-premium"
+ * is PREMIUM (1 total + 1 premium credit), "holowish" is STANDARD. The released product will be Premium-only and will exclude the free
+ * welcome Premium credit; that restriction is a separate, later phase and is NOT implemented here. mediaTier must equal the media's
+ * upload tier (holoTier), which selects the verified duration limit (limits.ts: STANDARD 15 s, PREMIUM 30 s).
+ * Whether a HoloWish key may be published at all is availability.ts's decision (HoloWish publishing gate, local test environments only).
+ */
+export const HOLOWISH_TEMPLATE_KEYS = ["holowish", "holowish-premium"] as const;
+export type HoloWishTemplateKey = (typeof HOLOWISH_TEMPLATE_KEYS)[number];
+export type HoloWishTemplate = Omit<CardTemplate, "key" | "occasion"> & { key: HoloWishTemplateKey; occasion: "Any occasion"; tier: CardTierName; mediaTier: CardTierName };
+
+export const holowishTemplates: Readonly<Record<HoloWishTemplateKey, HoloWishTemplate>> = Object.freeze({
+  holowish: {
+    key: "holowish", title: "HoloWish", occasion: "Any occasion", tier: "STANDARD", mediaTier: "STANDARD",
+    description: "Record a short wish on video and we'll turn you into a glowing hologram greeting. Up to 15 seconds.",
+    greeting: "A HoloWish for you", defaultMessage: "I recorded a little wish, just for you.",
+  },
+  "holowish-premium": {
+    key: "holowish-premium", title: "HoloWish Premium", occasion: "Any occasion", tier: "PREMIUM", mediaTier: "PREMIUM",
+    description: "Your own video wish as a glowing hologram greeting, with room for a longer message. Up to 30 seconds.",
+    greeting: "A HoloWish for you", defaultMessage: "I recorded a little wish, just for you.",
+  },
+});
+
+export const isHoloWishTemplateKey = (v: string): v is HoloWishTemplateKey => (HOLOWISH_TEMPLATE_KEYS as readonly string[]).includes(v);
+/** Every key a card may be stored with (renderable cards plus HoloWish). */
+export const CARD_TEMPLATE_KEYS = [...RENDERABLE_TEMPLATE_KEYS, ...HOLOWISH_TEMPLATE_KEYS] as const;
+export const isCardTemplateKey = (v: string): boolean => isAnyTemplateKey(v) || isHoloWishTemplateKey(v);
+/** Which media kind a template's card may carry: a photo (cinematic premium card), a HoloWish video, or none. */
+export function templateMediaKind(key: string): "IMAGE" | "HOLO_VIDEO" | null {
+  if (templateAllowsMedia(key)) return "IMAGE";
+  if (isHoloWishTemplateKey(key)) return "HOLO_VIDEO";
+  return null;
+}
+/** Cards whose own media carries the sound: no separate background music track is stored for them. */
+export const templateHasOwnAudio = (key: string): boolean => isVideoTemplateKey(key) || isHoloWishTemplateKey(key);
+/** Display title for any stored card key (wallet history, schedules). */
+export const cardTitle = (key: string): string => (isAnyTemplateKey(key) ? getTemplate(key).title : isHoloWishTemplateKey(key) ? holowishTemplates[key].title : "Card");
+
 export function templateTier(key: string): CardTierName {
+  if (isHoloWishTemplateKey(key)) return holowishTemplates[key].tier;
   if (!isAnyTemplateKey(key)) throw new Error(`Unknown template: ${key}`);
   return isPremiumTemplateKey(key) ? "PREMIUM" : "STANDARD";
 }
