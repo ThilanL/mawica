@@ -5,9 +5,9 @@ Local only: no push, PR, deployment, Azure resource or shared-database migration
 closed (re-verified in the production container, section 9). No payment, Stripe, pricing or wallet change: `git diff 3a13442` is empty
 for `src/modules/wallet`, `src/modules/billing`, `prisma` and all Stripe code.
 
-Status: implementation complete and validated locally. **One item is partly open:** the amd64 build of the production images and the
-`jobs` container run could not be completed, because Colima's 40 GB Docker data disk filled during the B6 image builds. Section 9
-lists exactly what ran, and the cleanup candidates await owner approval.
+Status: implementation complete and validated locally, including all three production images on arm64 against a disposable
+database. **Open:** the amd64 builds of the production images, which are not possible on this machine (section 9) and belong on the
+CI Linux x64 runner.
 
 ## 1. Implementation summary
 
@@ -301,16 +301,17 @@ database guard was changed.
 | `migrate` image | All 32 migrations applied |
 | `web` image (`--cpus 1 --memory 1g`) | `/api/health` → 200 `{"status":"ok"}`; `/` and `/create` → 200; `/create` contains no HoloWish; `POST /api/holowish/uploads` → 404; unknown media, invalid id and invalid rendition → 404; memory about 185 MiB |
 | Database stopped | Media GET with Range → **503** "Service unavailable", `no-store`, `Retry-After: 30`, no `content-range`, no bytes; `/api/health` → 503. **The B5 finding (500) is resolved** |
-| `jobs` image | **Not completed.** The run failed with `ENOSPC` creating `/tmp/tsx-1000` inside the container: Colima's Docker data disk (40 GB) is 100% full. This is an environment limit, not an image defect |
-| amd64 builds | **Not attempted**, for the same reason |
+| `jobs` image (after the approved image cleanup) | Module graph loads and connects; bad usage → usage message, exit 2; `finance-report --manual` → **refused by the existing billing safety gate** (`PRODUCTION_BUILD`, fail-closed as designed; not bypassed). The first attempt had failed with `ENOSPC` while the Docker disk was full |
+| amd64 builds | **Not attempted.** (1) Only 3.1 GB remains on Colima's Docker disk, less than one amd64 build needs, and running out again would fill it. (2) The unchanged production runner stage places `WORKDIR` directly after `FROM`; B5 showed that this machine's classic builder (no buildx) fails on exactly that in cross-platform builds, and unreviewed workarounds are excluded. Run on the CI Linux x64 runner (`container-validation.sh`) |
 
 Observation outside B6's scope, not changed: with the database stopped, the existing card page (`/c/<slug>`, all card types) answers
 404 instead of a temporary-unavailability response.
 
-### Docker storage (awaiting owner approval; nothing deleted)
+### Docker storage (owner-approved cleanup, 2026-12-22)
 
-The classic builder kept the intermediate stages of the three B6 builds as untagged images, created 2026-12-22 between 08:12 and 08:14
-(listed sizes include shared layers):
+The classic builder kept the intermediate stages of the three B6 builds as untagged images, created 2026-12-22 between 08:12 and 08:14.
+After the owner's approval, exactly these six were removed by ID, each first confirmed untagged and used by no container (listed sizes
+include shared layers). Colima's Docker disk went from 0 to 3.1 GB free (35 of 40 GB used):
 - `dc6ba6ab7411` (2.92 GB)
 - `44e70172915e` (4.89 GB)
 - `33e447e3deef` (2.92 GB)
@@ -318,7 +319,8 @@ The classic builder kept the intermediate stages of the three B6 builds as untag
 - `2b6bd1b35f19` (1.30 GB)
 - `df3fe44520e5` (4.89 GB)
 
-Stopped B6 test containers `mawica-b6-web` and `mawica-b6-pg`, and networks `mawica-b6-net` and `mawica-b6-edge`, were left in place.
+No other image, container, volume or the Colima disk was touched. Stopped B6 test containers `mawica-b6-web` and `mawica-b6-pg`, and
+networks `mawica-b6-net` and `mawica-b6-edge`, were left in place.
 Older untagged images of uncertain ownership are preserved. Host disk: 30 GB free after the approved Xcode cache cleanup (it was
 175 MB).
 
@@ -340,7 +342,7 @@ Older untagged images of uncertain ownership are preserved. Host disk: 30 GB fre
 
 1. **Not tested:** Safari, iOS, Firefox, Android and all physical devices (section 7). This is the main remaining risk for stacked
    H.264 at 720×2576 on older mobile decoders. The decode check falls back safely, but how often the fallback triggers is unknown.
-2. **Docker:** the `jobs` container run and the amd64 builds are pending Docker storage cleanup (section 9).
+2. **Docker:** the amd64 builds need the CI Linux x64 runner (section 9). Colima's Docker disk has only 3.1 GB free.
 3. **Matte quality** is that of the B4 pipeline; the edge previews need the owner's visual review.
 4. **Card page during a database outage** answers 404 (pre-existing, all card types).
 5. **`THREE.Clock` deprecation warning** from React Three Fiber in the browser console (library-internal, harmless).
@@ -359,4 +361,4 @@ An AR session can place the same dock and person and drive them from its own cam
 
 Recommended before or alongside HW5:
 - Safari/iOS and Android device passes of the B6 experience;
-- the Docker storage cleanup and the amd64 image builds.
+- the amd64 image builds on the CI Linux x64 runner.
