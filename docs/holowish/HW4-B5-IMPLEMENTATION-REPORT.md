@@ -44,7 +44,7 @@ HoloWish is now a card in Mawica's existing creator.
   - ESLint: 0 errors.
   - Prisma drift check: no difference.
   - Production build: succeeded.
-- **Docker:** both local builds (amd64 worker and web image) were attempted and are **blocked**. The Docker VM's data disk is full (40 GB, 100 % used), so the builds were not completed. Details are in section 12.
+- **Docker (follow-up, owner-approved storage cleanup, 2026-12-22):** the **linux/amd64 worker image built and its container self-test passed** (`ok: true`, every check, at 2 vCPU / 4 GiB, no network, read-only). The **linux/amd64 web image built** and the container started and failed closed. Two disclosed deviations: a local validation copy of the web Dockerfile was used, and the container ran without a reachable database. Section 12a has the details.
 
 ## 2. Reuse and the HW4-A prototype
 
@@ -327,12 +327,12 @@ HoloWish is now a card in Mawica's existing creator.
    - remove the card (the admin route or `removeCard`) and confirm `/api/holowish/media/<id>/flat.mp4` returns 404;
    - set `MAWICA_HOLOWISH_PLAYBACK=off` and confirm the same.
 8. To reproduce the comparison: run `scripts/holowish-branded-fallback-eval.sh`; outputs go to `tmp/b5/branded/`.
-9. Local Docker validation, once the Colima data disk has space (`colima ssh -- df -h /var/lib/docker`):
+9. Local Docker validation (as run in section 12a):
 
    ```bash
    docker build --platform linux/amd64 -f Dockerfile.holowish-worker -t mawica-holowish-worker:b5-amd64 .
-   docker run --rm --platform linux/amd64 --cpus 2 --memory 4g mawica-holowish-worker:b5-amd64 node_modules/.bin/tsx --conditions=react-server scripts/holowish-worker.mts selftest
-   docker build -f Dockerfile -t mawica-web:b5 .
+   docker run --rm --platform linux/amd64 --cpus 2 --memory 4g --memory-swap 4g --network none --read-only --tmpfs /tmp mawica-holowish-worker:b5-amd64 node_modules/.bin/tsx --conditions=react-server scripts/holowish-worker.mts selftest
+   docker build --platform linux/amd64 -f tmp/b5/Dockerfile.web-https-validation --target runner --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 -t mawica-web:b5-amd64 .
    ```
 
 The B4 owner comparison preview is still at `storage/holowish-preview/index.html` (local, git-ignored).
@@ -425,13 +425,98 @@ The B4 owner comparison preview is still at `storage/holowish-preview/index.html
 
 | Item | Status after B5 |
 |---|---|
-| **Linux amd64 worker build and self-test** | **Attempted, not completed. Blocked by local disk space.** amd64 emulation itself works in the Colima VM (`docker run --platform linux/amd64 alpine uname -m` → `x86_64`). `docker build --platform linux/amd64 -f Dockerfile.holowish-worker` stopped at `apt-get update` (exit 100) after 2 min 46 s: apt reported "invalid signature" for the Debian repositories. Cause: the Docker data disk in the VM is 100 % full (`/var/lib/docker` 40 GB, 0 available), so apt could not write and verify its lists; this is **not** an integrity failure. The https-sources and Signed-By checks in the Dockerfile ran and passed before that step. **No amd64 image and no self-test result exist.** Freeing space means deleting the owner's local Docker images or containers, some of which belong to production and other projects, so this was left for the owner's decision. Re-run commands are in section 9. |
+| **Linux amd64 worker build and self-test** | **Done locally under QEMU emulation; the self-test passed.** Built and self-tested after the owner-approved Docker storage cleanup (section 12a). This is still not a native amd64 or Azure run: the performance figures need the Azure staging benchmark. |
 | Azure staging performance benchmark | **Open.** Needs approved Azure resources (HW4-B8). B4's container figures (2 vCPU / 4 GiB) remain the planning basis. |
 | Genuine consented iPhone HDR footage | **Open.** Only synthetic HLG and PQ clips (B4) have been tested. Needs consented owner footage. |
 | Owner visual review of the comparison preview | **Open.** The preview is unchanged at `storage/holowish-preview/index.html`; the branded-background composites are in `tmp/b5/branded/` for the same review. |
 | Mobile decoding tests for the stacked H.264 rendition | **Open.** No physical-device tests yet. These belong with the B6 player (iOS Safari, Android Chrome, low-end Android); `holo-light.mp4` (Main 3.1) is the planned fallback. |
 | CI execution of real model and FFmpeg tests | **Open.** Locally the media suites (`holowish-render`, `holowish-worker`, and now `holowish-e2e`) executed. In CI they skip because the weights and licensed clips are not available there. This needs a verified weights cache, plus **redistributable** test fixtures (Pexels clips are licensed for local QA only). Proposal: synthetic or CC0 clips, with a CI step that **fails** rather than skips when the media suites skip. |
-| **Web Docker build** | **Not run.** Blocked by the same full Docker disk (it would fail at the first layer write). The web app's production build (`npm run build`) **did** succeed (section 11), and B4's web `Dockerfile` change (`ONNXRUNTIME_NODE_INSTALL=skip`) is unchanged in B5. No Azure resources were created. |
+| **Web Docker build** | **Done locally (linux/amd64, `--target runner`) with two disclosed deviations** (section 12a). The production `Dockerfile` cannot build on this network unchanged, because its apt step uses plain HTTP. Not run against a database. |
+
+## 12a. Container validation after the Docker storage cleanup (2026-12-22, owner-approved)
+
+### Storage cleanup
+
+**Usage of the Colima data disk (`/var/lib/docker`, 40 GB), measured with `df -h`:**
+
+| When | Used | Available | Use % | `docker system df` images |
+|---|---|---|---|---|
+| Before cleanup | 38 GB | **0** | 100 % | 33 top-level, 40.5 GB |
+| After removing verified leftovers | 30 GB | 8.0 GB | 79 % | 28, 31.4 GB |
+| Lowest point, during the web build | 37 GB | 1.1 GB | 98 % | — |
+| Final, after removing this task's own build leftovers | 29 GB | **8.7 GB** | 77 % | 29, 30.6 GB |
+
+**Method.**
+
+- Only `docker rmi <id>`, never with `-f`. No `docker system prune`, `image prune`, `container rm` or `volume rm`, and no tagged image was deleted.
+- Each untagged image was classified by its build history (final commands, build args, working directory), its architecture, and whether any container references it.
+- `docker rmi` removes one image of a legacy-builder chain at a time. Each removal exposes its untagged parent as newly dangling, so each approved chain was peeled repeatedly. The peeling always skipped the preserved set, and an image with another child can never become dangling.
+
+**Removed: 6 approved leftovers plus their exclusive untagged parents (34 images).**
+
+- `67cefa218d87` and `a748ffe5877c`: HW4-B4 arm64 worker build stages (mine).
+- `612f2eb8f091`: superseded HW4-B4 worker image. The tagged `mawica-holowish-worker:b4` is kept.
+- `a334c3d22d5c`, `bc117ca4a672` and `79974811ffae`: arm64 local builds of the web image from 16–17 Dec, with empty deploy-env args. They cannot be deployed to Azure, which is amd64.
+
+**Also removed after the builds: this task's own leftovers.** These are the four failed runner-stage attempts, the amd64 web build stage (`99eb227c9468`) and the amd64 worker build stage (`f8451b41ec8e`), 15 images in total. Removing them returned the disk to 8.7 GB free.
+
+**Preserved, with the reason:**
+
+| Image(s) | Why kept |
+|---|---|
+| `612ed742259d`, `45939a623a92`, `218faff1d4f2`, `cbc6f4f34813` | referenced by stopped containers |
+| `760f0a913ad6`, `09f2d77ca5e3`, `19ee704ae8e5`, `6f397bd270ac` | amd64 web builder stages from 3 and 8 Dec, the production web and migrate release dates; may relate to production |
+| `688d9e584154` | built with `MAWICA_DEPLOY_ENV=staging`; staging-associated |
+| `edcb59c8338c`, `e77a5719768e`, `ce3ca6507e5c` | admin application builds (another in-progress project) |
+| every tagged image (17), including the `acrmawicaprdkg2gr…` production images, `mawica-admin:local`, base images and `azure-sql-edge` | tagged |
+
+**After cleanup:**
+
+- All 14 original containers and all 4 volumes are intact, and every container's image is still present (checked).
+- The builds added one stopped container, `lucid_noether`: the legacy builder left it behind when the first web build failed at `apt-get`. Together with `condescending_franklin` (left by the failed 21 Dec worker build), it is a leftover of my own builds. Neither was removed, because removing containers was excluded; the owner may remove them.
+
+### amd64 worker image
+
+- **Build:** `docker build --platform linux/amd64 -f Dockerfile.holowish-worker -t mawica-holowish-worker:b5-amd64 .`
+  - Exit 0 in 1 min 55 s. The dependency stages came from the cache of the 21 Dec attempt.
+  - Image `1e2610ba0b43`, linux/amd64, 1.65 GB, user `node`.
+- **Integrity:** apt made 208 HTTPS fetches and 0 plain-HTTP fetches. The warnings were 5 expected "platform does not match host" emulation notices and the standard `rehash: skipping ca-certificates.crt` notice.
+- **Image contents:** `uname -m` → `x86_64`; `/models/modnet.onnx` read-only, 25,888,640 B; `ffmpeg`, `ffprobe` and `prlimit` present; ONNX Runtime `x64` binary present.
+- **Self-test at the production limits** (template: 2 vCPU / 4 GiB; same form as B4):
+
+  `docker run --rm --platform linux/amd64 --cpus 2 --memory 4g --memory-swap 4g --network none --read-only --tmpfs /tmp mawica-holowish-worker:b5-amd64 … selftest`
+
+  **`ok: true`** in 17.8 s. Every check was true:
+  - sandbox `prlimit`, generate, probe, policy, normalise (884 ms);
+  - refuses m3u8 and ffconcat;
+  - address-space limit, timeout kill;
+  - `hdr_tonemap`;
+  - `models_verified`, **`inference`** and **`no_person_rejected`**.
+
+  The 155 ms per frame inference time was measured under QEMU emulation of x86 and is **not** a performance figure.
+
+### amd64 web image
+
+- **The production `Dockerfile` cannot build unchanged on this network.** Its `tls-base` stage runs `apt-get update` over plain HTTP, and this network refuses plain-HTTP apt: `403 Forbidden: header 'Content-Type' value denied`, the same refusal B3 hit for the worker. B5 does not change the production `Dockerfile`.
+- **A local validation copy was built instead,** `tmp/b5/Dockerfile.web-https-validation` (git-ignored; its diff is in `tmp/b5/Dockerfile.web-https-validation.diff`). It differs in exactly two places:
+  1. **apt over HTTPS,** using the same `ca-bundle` and `apt-https` stages as `Dockerfile.holowish-worker`. Only the transport changes: same mirror, same keyring, same signature checks.
+  2. **Runner stage order.** `COPY --from=build … /app/` comes before `WORKDIR /app` and `ENV`. Docker's classic builder (no buildx on this machine) records the *host* architecture for a `WORKDIR`, `ENV` or `RUN` placed directly after a cross-platform `FROM`. The next `COPY` then fails ("does not provide the specified platform (linux/amd64)"). Pinning `FROM --platform` and an extra `RUN` stage were tried first and did not help.
+
+  The resulting config is the same: user `node`, workdir `/app`, `CMD ["node","server.js"]`, the same `ENV`. **One side effect:** `/app` is owned by `node` here, whereas the production image's `/app` is created root-owned by `WORKDIR`.
+- **Build:** `docker build --platform linux/amd64 -f tmp/b5/Dockerfile.web-https-validation --target runner --build-arg NEXT_PUBLIC_SITE_URL=http://localhost:3000 -t mawica-web:b5-amd64 .`
+  - Exit 0. `next build` ran as amd64 under emulation: "Compiled successfully", and the route list includes `/api/holowish/media/[id]/[rendition]`.
+  - Image `04daaf77e8ba`, amd64. `/app` is 486 MB, comparable to the 451–497 MB production web images. The listed 1.28 GB includes the shared base image, whose local copy now holds both its arm64 and amd64 layers.
+  - The image contains no onnxruntime and no `.onnx` files; `sharp` is present.
+- **Container run** (`--cpus 1 --memory 1g`), with `MAWICA_HOLOWISH_UPLOADS=on` and `MAWICA_HOLOWISH_PUBLISHING=on` deliberately set, **and no reachable database.** The local Postgres listens on 127.0.0.1 only and was not reconfigured.
+  - First response in about 1 s; about 266 MiB memory.
+  - `/api/health` → `503 {"status":"unavailable"}`: the database is down and this is reported honestly.
+  - `/` → 200; `/create` → 200 with **no "HoloWish"**. The production build fails closed despite both switches.
+  - `POST /api/holowish/uploads` → 404 (the uploads gate is closed in a production build).
+  - Rendition with an invalid name → 404.
+  - `/api/media` video POST → 403.
+  - **Finding (minor):** a valid rendition URL while the database is unreachable returns a generic **500**. The body is "Internal Server Error" and grants no access, but 503 would be more accurate. Proposed for B6: map database-unavailable errors in the delivery route to 503.
+  - The project's database guard refused a placeholder URL on port 1 ("Mawica uses its own cluster on port 5433"), which is correct fail-closed behaviour; the run used `127.0.0.1:5433`, which is unreachable inside the container.
+- **Not validated:** the web container against a real database (health `ok`, publish and delivery inside the container), the `jobs` and `migrate` targets, and an unmodified production `Dockerfile` build. The CI `container-validation.sh` covers these on a Linux x64 runner where HTTP apt works.
 
 ## 13. Security evidence (summary)
 
@@ -459,14 +544,15 @@ The B4 owner comparison preview is still at `storage/holowish-preview/index.html
 
 ## 14. Unresolved risks
 
-1. **No amd64 worker build or self-test yet.** The local attempt was blocked by a full Docker disk. The worker image has only ever been built and self-tested on arm64 (B4). An amd64 build and self-test (locally after freeing space, or natively in CI or staging with approval) is required before relying on the image in Azure.
+1. **amd64 validation was emulated, not native.** The worker self-test passed under QEMU, and the web image was built from a validation copy (HTTPS apt, runner-stage order) and run without a database. A native amd64 run, the Azure benchmark and a database-backed container check (CI `container-validation.sh`) are still needed. Separately, the production web `Dockerfile` cannot build on networks that refuse plain-HTTP apt. Adopting the worker's HTTPS-apt stages there is a candidate change that needs approval (it touches the production image).
 2. **No browser walkthrough of the creator** in this phase; it was validated by markup and route tests. Drag-and-drop, XHR progress and polling timing should be exercised by the owner or QA locally.
 3. **Consent wording** is a draft pending legal review. A new version invalidates unpublished uploads by design.
 4. **The welcome Premium credit** currently pays for `holowish-premium`. The Premium-only and welcome-exclusion rule is a separate later phase (as instructed).
 5. **Delivery cost and scale:** every byte passes through the web app. That is fine locally; at scale it uses web CPU and egress. A later phase may add a CDN with signed, short-lived, same-origin tokens; this needs a review because removal must stay immediate.
 6. **No per-request hash check:** integrity relies on immutable create-only objects plus size and key checks. A storage-level replacement with an identically sized blob would not be detected per request. Mitigation: the published container is write-only for the worker (template), and the web identity is Reader only.
 7. **Deadlock between publish and account deletion** is handled by Postgres aborting one transaction. Deletion relies on the existing retry sweep, which is acceptable but worth knowing for operations.
-8. **Carry-forwards from B4** remain open: CI media tests, iPhone HDR footage, Azure benchmark, mobile decoding.
+8. **Minor:** a rendition request while the database is unavailable returns 500, not 503 (section 12a).
+9. **Carry-forwards from B4** remain open: CI media tests, iPhone HDR footage, Azure benchmark, mobile decoding.
 
 ## 15. Readiness for HW4-B6 (stopped here for owner approval)
 
@@ -480,7 +566,7 @@ The B4 owner comparison preview is still at `storage/holowish-preview/index.html
 **Decisions requested from the owner before B6:**
 
 1. Branded or original background for the `flat.mp4` fallback (section 6 recommendation: branded, recorded in the manifest).
-2. Freeing local Docker space so the amd64 worker build and self-test and the web image build can run locally. Separately, approval for the Azure staging benchmark (needs Azure resources).
+2. Approval for the Azure staging benchmark and a native amd64 worker run. Optionally, adopting HTTPS apt in the production web `Dockerfile` (section 12a).
 3. Consented iPhone HDR test footage.
 4. Visual review of `storage/holowish-preview/index.html` and `tmp/b5/branded/`.
 5. Whether HoloWish scheduled delivery is in scope for a later phase.
