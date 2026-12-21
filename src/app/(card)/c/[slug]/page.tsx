@@ -49,7 +49,7 @@ export default async function CardPage({ params }: { params: Promise<{ slug: str
 
   return (
     <div className="relative h-dvh bg-midnight">
-      <CardPlayer card={{ templateKey: card.templateKey, recipientName: card.recipientName, senderName: card.senderName, message: card.message, media: card.media ? { kind: "image", src: `/api/media/${card.media.id}`, width: card.media.width, height: card.media.height } : null }} />
+      <CardPlayer card={{ templateKey: card.templateKey, recipientName: card.recipientName, senderName: card.senderName, message: card.message, media: card.media?.kind === "IMAGE" && card.media.width && card.media.height ? { kind: "image", src: `/api/media/${card.media.id}`, width: card.media.width, height: card.media.height } : null }} />
       <CardMusicPlayer key={music.track?.id ?? "silent"} track={music.track} />
       {isArKey(card.templateKey) && (
         // Beside Replay. AR on Android (WebXR) and iPhone (Quick Look), a QR hand-off on computers, help in in-app browsers; nothing on other phones. AR code loads only on tap.

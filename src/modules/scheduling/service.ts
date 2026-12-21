@@ -66,7 +66,7 @@ export type ScheduleDto = {
   creditOutcome: "returned" | "under_review" | null;
 };
 
-type Row = Prisma.ScheduledDeliveryGetPayload<{ include: { card: { include: { media: { select: { id: true; width: true; height: true } } } }; recipient: { select: { id: true; name: true } }; reservation: { select: { status: true } } } }>;
+type Row = Prisma.ScheduledDeliveryGetPayload<{ include: { card: { include: { media: { select: { id: true; kind: true; width: true; height: true } } } }; recipient: { select: { id: true; name: true } }; reservation: { select: { status: true } } } }>;
 const toDto = (r: Row, gate?: DeliveryGate): ScheduleDto => {
   const premium = r.card.tier === "PREMIUM";
   const derivedPause = r.status === "SCHEDULED" && gate && gate.gate !== "ELIGIBLE";
@@ -77,7 +77,7 @@ const toDto = (r: Row, gate?: DeliveryGate): ScheduleDto => {
     hold: { originalDeliverAtUtc: r.originalDeliverAtUtc?.toISOString() ?? null, pausedAt: r.pausedAt?.toISOString() ?? null, resumedAt: r.resumedAt?.toISOString() ?? null, confirmedAt: r.confirmedAt?.toISOString() ?? null },
     channel: r.channel, deliverAtUtc: r.deliverAtUtc.toISOString(), timeZone: r.timeZone, localDate: r.localDate, localTime: r.localTime,
     utcOffsetMinutes: r.utcOffsetMinutes, version: r.version, createdAt: r.createdAt.toISOString(),
-    card: { templateKey: r.card.templateKey, title: isAnyTemplateKey(r.card.templateKey) ? getTemplate(r.card.templateKey).title : "Card", premium, recipientName: r.card.recipientName, senderName: r.card.senderName, message: r.card.message, media: r.card.media ? { src: `/api/media/${r.card.media.id}`, width: r.card.media.width, height: r.card.media.height } : null },
+    card: { templateKey: r.card.templateKey, title: isAnyTemplateKey(r.card.templateKey) ? getTemplate(r.card.templateKey).title : "Card", premium, recipientName: r.card.recipientName, senderName: r.card.senderName, message: r.card.message, media: r.card.media?.kind === "IMAGE" && r.card.media.width && r.card.media.height ? { src: `/api/media/${r.card.media.id}`, width: r.card.media.width, height: r.card.media.height } : null },
     recipient: r.recipient ? { id: r.recipient.id, name: r.recipient.name } : null,
     creditsReserved: waiting ? (premium ? 2 : 1) : 0,
     link: r.status === "PUBLISHED" ? `${env.NEXT_PUBLIC_SITE_URL}/c/${r.card.slug}` : null,
@@ -87,7 +87,7 @@ const toDto = (r: Row, gate?: DeliveryGate): ScheduleDto => {
     creditOutcome: r.status !== "FAILED" ? null : r.reservation.status === "RELEASED" ? "returned" : "under_review",
   };
 };
-const include = { card: { include: { media: { select: { id: true, width: true, height: true } } } }, recipient: { select: { id: true, name: true } }, reservation: { select: { status: true } } } as const;
+const include = { card: { include: { media: { select: { id: true, kind: true, width: true, height: true } } } }, recipient: { select: { id: true, name: true } }, reservation: { select: { status: true } } } as const;
 
 const windowDetails = (w: Window, months: number) => ({ earliest: w.earliest.toISOString(), latest: w.latest.toISOString(), monthsAhead: months });
 

@@ -39,7 +39,7 @@ export async function getPublishedCard(slug: string) {
       senderName: true,
       message: true,
       musicTrackId: true,
-      media: { select: { id: true, width: true, height: true } },
+      media: { select: { id: true, kind: true, width: true, height: true } },
     },
   });
 }
