@@ -33,8 +33,22 @@ describe("Dockerfile: shipped images are built from clean bases and receive only
       expect(CLEAN_BASES.has(s.from), `${n} FROM ${s.from}`).toBe(true);
       for (const l of s.lines) expect(l, `${n}: ${l}`).not.toMatch(/\bnpm (ci|install|i)\b|apt-get|COPY --from=(deps|build)\b.*node_modules|COPY\s+(\.\s|node_modules)/);
     }
-    expect(stage("tls-base").from).toBe("public.ecr.aws/docker/library/node:24-bookworm-slim"); // base-image mirror unchanged
+    // HW4-B6 (owner-approved): apt reaches the SAME official Debian mirrors over HTTPS. tls-base now builds on apt-https, which is the
+    // unchanged official slim image plus only (a) Debian's CA bundle from the official full image of the same Node release and (b) the
+    // sources switched to https://deb.debian.org with the archive keyring check kept. Guarded as strictly as the old direct base.
+    expect(stage("tls-base").from).toBe("apt-https");
     expect(stage("tls-base").lines.join("\n")).not.toMatch(/npm|COPY/); // only the OS TLS packages
+    const https = stage("apt-https");
+    expect(https.from).toBe("public.ecr.aws/docker/library/node:24-bookworm-slim"); // base-image mirror unchanged
+    expect(stage("ca-bundle").from).toBe("public.ecr.aws/docker/library/node:24-bookworm"); // same official release, full variant
+    expect(stage("ca-bundle").lines).toEqual([]); // a source of files only: nothing runs in it
+    expect(https.lines.filter((l) => l.startsWith("COPY"))).toEqual(["COPY --from=ca-bundle /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt"]);
+    const run = https.lines.filter((l) => l.startsWith("RUN")).join(" ");
+    expect(run).toContain("s#http://deb.debian.org/#https://deb.debian.org/#g"); // same host, transport only
+    expect(run).toContain("! grep -q '^URIs: http://'"); // fails the build if any plain-HTTP source remains
+    expect(run).toContain("grep -q '^Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg'"); // signature verification kept
+    expect(https.lines.join("\n")).not.toMatch(/trusted=yes|AllowInsecure|allow-unauthenticated|Check-Valid-Until|\[trusted/i);
+    expect(https.lines.join("\n")).not.toMatch(/npm|apt-get/); // switches the transport only; installs nothing
   });
 
   it("jobs and migrate copy node_modules only from their closure stage; the closure stages run the closure tool", () => {

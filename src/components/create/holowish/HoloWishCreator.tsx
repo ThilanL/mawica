@@ -166,7 +166,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
       {step === "preview" && phase.k === "ready" && (
         <section aria-labelledby="holo-prev" className="text-center">
           <h1 id="holo-prev" className="mt-3 font-display text-4xl sm:text-5xl">Preview your HoloWish</h1>
-          <p className="mt-3 text-ink-soft">This is your verified video, exactly as it will be delivered to {fields.recipientName}. The hologram presentation arrives in the next update.</p>
+          <p className="mt-3 text-ink-soft">Your verified video on the Mawica backdrop. {fields.recipientName} will see you as a hologram-style projection above the illuminated Mawica HoloDock, with this version as the simple view.</p>
           <div className="mx-auto mt-8 overflow-hidden rounded-[2rem] bg-black shadow-lift ring-8 ring-midnight" style={{ aspectRatio: `${phase.preview.width} / ${phase.preview.height}`, maxHeight: "70dvh", maxWidth: "min(100%, 24rem)" }}>
             <video className="h-full w-full object-contain" controls playsInline preload="metadata" poster={phase.preview.poster} src={phase.preview.flat} />
           </div>

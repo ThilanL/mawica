@@ -143,7 +143,7 @@ describe.skipIf(!media)("HoloWish render: matting and renditions", () => {
     expect(rd.format).toBe("mawica.holo.v1");
     expect(rd.holo).toMatchObject({ width: 1280, height: 720 * 2 + 16, layout: "stacked-colour-alpha", hasAudio: true, fps: 30, plane: { width: 1280, height: 720, guardPx: 16, premultiplied: true } });
     expect(rd.holoLight).toMatchObject({ width: 768, height: 432 * 2 + 16, layout: "stacked-colour-alpha", hasAudio: true });
-    expect(rd.flat).toMatchObject({ width: 1280, height: 720, layout: "flat", hasAudio: true });
+    expect(rd.flat).toMatchObject({ width: 1280, height: 720, layout: "flat", hasAudio: true, background: "branded", backdrop: "mawica-midnight-v1" });
     expect(rd.poster).toMatchObject({ width: 1280, height: 720, contentType: "image/webp" });
     expect([m.width, m.height, m.contentType, m.sha256, m.byteSize]).toEqual([1280, 720, "video/mp4", rd.holo.sha256, rd.holo.bytes]);
     expect(rd.matte).toMatchObject({ model: "modnet", modelSha256: HOLO_MODELS.modnet.sha256 });

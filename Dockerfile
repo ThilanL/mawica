@@ -9,7 +9,22 @@
 # Base with OpenSSL and the system CA store: Prisma's migration engine needs OpenSSL and verifies the database certificate against the
 # system CA store (the slim image ships neither). The web runtime and the scheduled jobs do not need them: node-postgres and the Stripe
 # SDK verify with Node's bundled CA list (checked against the Azure server: trusted, TLS 1.3).
-FROM public.ecr.aws/docker/library/node:24-bookworm-slim AS tls-base
+#
+# apt over HTTPS to the SAME official Debian mirrors (HW4-B6; the reviewed pattern of Dockerfile.holowish-worker, HW4-B4). Some networks
+# refuse plain-HTTP apt traffic ("403 header 'Content-Type' value denied"). Only the transport changes: apt still verifies every
+# InRelease signature against the image's Debian archive keyring and every package against the signed indices; no mirror, key or
+# verification setting is added or relaxed (the RUN below fails the build if any http:// source remains or the keyring line is missing).
+# The slim image has no CA bundle for the HTTPS connection, so the official full image of the same Node release supplies Debian's
+# ca-certificates bundle; installing ca-certificates in tls-base then replaces it with the package's own copy.
+FROM public.ecr.aws/docker/library/node:24-bookworm AS ca-bundle
+
+FROM public.ecr.aws/docker/library/node:24-bookworm-slim AS apt-https
+COPY --from=ca-bundle /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's#http://deb.debian.org/#https://deb.debian.org/#g' /etc/apt/sources.list.d/debian.sources \
+ && ! grep -q '^URIs: http://' /etc/apt/sources.list.d/debian.sources \
+ && grep -q '^Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' /etc/apt/sources.list.d/debian.sources
+
+FROM apt-https AS tls-base
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 
 # Full dependency install from package-lock.json (development dependencies included). Used by the build stage and as the SOURCE of the

@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { db } from "@/lib/db";
 import type { Prisma } from "@/generated/prisma/client";
@@ -31,7 +32,8 @@ import { postgresMediaStore } from "@/modules/media/store";
 import { createSchedule, ScheduleValidationError } from "@/modules/scheduling/service";
 import { templateAvailability, availabilityContext, TemplateUnavailableError } from "@/modules/templates/availability";
 import { cardTitle, isAnyTemplateKey, MEDIA_TEMPLATE_KEYS, PREMIUM_TEMPLATE_KEYS, templateMediaKind, templateTier } from "@/modules/templates/registry";
-import { HoloWishInterimCard } from "@/components/cards/HoloWishInterimCard";
+import { HoloWishExperience } from "@/components/cards/holowish/HoloWishExperience";
+import { holoPlaybackInfo } from "@/modules/holowish/playback";
 
 const session = vi.hoisted(() => ({ user: null as null | { id: string; email: string; emailVerified: boolean } }));
 vi.mock("@/modules/auth/session", () => ({ getRequestUser: async () => session.user, getSessionUser: async () => session.user }));
@@ -94,7 +96,7 @@ async function readyMedia(u: U, tier: "STANDARD" | "PREMIUM" = "STANDARD", o: { 
   const video = (n: RenditionName, layout: "stacked-colour-alpha" | "flat", w: number, h: number) => ({ key: k(n), bytes: files[n].length, sha256: sha(files[n]), width: w, height: h, fps: 30, durationMs: o.durationMs ?? 5000, frames: 150, hasAudio: true, codec: "h264", layout });
   const renditions = {
     format: "mawica.holo.v1",
-    holo: video("holo.mp4", "stacked-colour-alpha", 720, 2576), holoLight: video("holo-light.mp4", "stacked-colour-alpha", 432, 1552), flat: video("flat.mp4", "flat", 720, 1280),
+    holo: video("holo.mp4", "stacked-colour-alpha", 720, 2576), holoLight: video("holo-light.mp4", "stacked-colour-alpha", 432, 1552), flat: { ...video("flat.mp4", "flat", 720, 1280), background: "branded", backdrop: "mawica-midnight-v1" },
     poster: { key: k("poster.webp"), bytes: files["poster.webp"].length, sha256: sha(files["poster.webp"]), width: 720, height: 1280, contentType: "image/webp" },
     matte: { model: "modnet", modelSha256: "0".repeat(64), input: { width: 224, height: 384 }, stride: 1, flicker: 0.01, medianCoverage: 0.3, multiPersonFraction: 0 },
   };
@@ -201,13 +203,15 @@ describe("rendition manifest verification (pure)", () => {
   const slot = (n: RenditionName, extra: Record<string, unknown> = {}) => ({ key: publishedKey(id, att, n), sha256: "a".repeat(64), bytes: 1000, width: 720, height: 1280, ...extra });
   const good = () => ({
     id, publishedAttemptId: att, sha256: "a".repeat(64), byteSize: 1000,
-    renditions: { format: "mawica.holo.v1", holo: slot("holo.mp4", { codec: "h264", layout: "stacked-colour-alpha" }), holoLight: slot("holo-light.mp4", { codec: "h264", layout: "stacked-colour-alpha" }), flat: slot("flat.mp4", { codec: "h264", layout: "flat" }), poster: slot("poster.webp", { contentType: "image/webp" }) } as Record<string, unknown>,
+    renditions: { format: "mawica.holo.v1", holo: slot("holo.mp4", { codec: "h264", layout: "stacked-colour-alpha" }), holoLight: slot("holo-light.mp4", { codec: "h264", layout: "stacked-colour-alpha" }), flat: slot("flat.mp4", { codec: "h264", layout: "flat", background: "branded" }), poster: slot("poster.webp", { contentType: "image/webp" }) } as Record<string, unknown>,
   });
   const mut = (f: (g: ReturnType<typeof good>) => void) => { const g = good(); f(g); return verifyManifest(g); };
   it("accepts exactly the verified shape and rejects anything else", () => {
     expect(verifyManifest(good())?.renditions["flat.mp4"].key).toBe(`${id}/${att}/flat.mp4`);
     expect(mut((g) => { (g.renditions.flat as { key: string }).key = publishedKey(randomUUID(), att, "flat.mp4"); })).toBeNull(); // another media item
     expect(mut((g) => { (g.renditions.flat as { key: string }).key = publishedKey(id, randomUUID(), "flat.mp4"); })).toBeNull(); // another attempt
+    expect(mut((g) => { delete (g.renditions.flat as { background?: string }).background; })).toBeNull(); // HW4-B6: original-background fallback
+    expect(mut((g) => { (g.renditions.flat as { background: string }).background = "original"; })).toBeNull();
     expect(mut((g) => { (g.renditions.flat as { key: string }).key = `${id}/${att}/../source`; })).toBeNull();
     expect(mut((g) => { (g.renditions.poster as { key: string }).key = publishedKey(id, att, "flat.mp4"); })).toBeNull(); // slot swap
     expect(mut((g) => { g.renditions.format = "mawica.holo.v0"; })).toBeNull();
@@ -547,6 +551,27 @@ describe("authorised rendition delivery", () => {
     expect((await bytes(again)).equals(m.files["holo.mp4"].subarray(1000))).toBe(true);
   });
 
+  it("HW4-B6: when the database cannot decide access, every request gets a generic 503 and no media (owner, stranger, published)", async () => {
+    const u = await mkUser();
+    const m = await readyMedia(u);
+    const spy = vi.spyOn(db.cardMedia, "findUnique").mockRejectedValue(new Error("Can't reach database server at 127.0.0.1:5433"));
+    try {
+      for (const viewer of [u, null]) for (const name of ["holo.mp4", "flat.mp4", "poster.webp"] as const) {
+        const r = await getMedia(viewer, m.id, name, { range: "bytes=0-99" });
+        expect(r.status).toBe(503);
+        expect(r.headers.get("cache-control")).toBe("no-store");
+        expect(r.headers.get("content-type") ?? "").not.toMatch(/video|image/);
+        expect(r.headers.get("content-range")).toBeNull();
+        const body = await r.text();
+        expect(body).toBe("Service unavailable"); // no cause, no host, no stack
+      }
+      // HEAD too, and an unknown id gets the same answer (nothing to distinguish).
+      expect((await getMedia(null, m.id, "holo.mp4", {}, { head: true })).status).toBe(503);
+      expect((await getMedia(null, randomUUID(), "holo.mp4")).status).toBe(503);
+    } finally { spy.mockRestore(); }
+    expect((await getMedia(u, m.id, "poster.webp")).status).toBe(200); // recovers as soon as the database answers
+  });
+
   it("after publication anyone with the link may watch; removed, scheduled, playback-off and deleted cards serve nothing", async () => {
     const u = await mkUser(), stranger = await mkUser();
     const m = await readyMedia(u);
@@ -560,12 +585,21 @@ describe("authorised rendition delivery", () => {
     delete process.env.MAWICA_HOLOWISH_PUBLISHING;
     expect((await getMedia(null, m.id, "flat.mp4")).status).toBe(200);
     process.env.MAWICA_HOLOWISH_PUBLISHING = "on";
-    // The card page data and the interim view reference only the same-origin delivery route.
+    // HW4-B6: the card page data and the recipient experience reference only the same-origin delivery route, and expose no keys.
     const pc = await getPublishedCard(out.slug);
     expect(pc?.media).toMatchObject({ id: m.id, kind: "HOLO_VIDEO" });
-    const html = renderToStaticMarkup(HoloWishInterimCard({ card: { templateKey: "holowish", recipientName: "Ava", senderName: "Sam", message: "Hi", mediaId: m.id, width: 720, height: 1280 } }));
-    expect(html).toContain(`/api/holowish/media/${m.id}/flat.mp4`);
-    expect(html).toContain(`/api/holowish/media/${m.id}/poster.webp`);
+    const info = await holoPlaybackInfo(m.id);
+    expect(info).toMatchObject({ mediaId: m.id, holo: { width: 720, height: 1280 }, light: { width: 432, height: 768 }, flat: { width: 720, height: 1280 }, hasAudio: true });
+    expect(JSON.stringify(info)).not.toMatch(/sha|key|attempt|\.mp4|[0-9a-f]{64}/i);
+    const html = renderToStaticMarkup(createElement(HoloWishExperience, { card: { mediaId: m.id, recipientName: "Ava", senderName: "Sam", message: "Hi there", greeting: "A HoloWish for you", premium: false, playback: { holo: info!.holo, light: info!.light, flat: info!.flat, durationMs: info!.durationMs, hasAudio: true } } }));
+    expect(html).toContain(`/api/holowish/media/${m.id}/poster.webp`);     // poster first
+    expect(html).toContain(`/api/holowish/media/${m.id}/flat.mp4`);        // no-JavaScript fallback (noscript)
+    expect(html).not.toContain("holo.mp4");                                 // nothing hologram downloads before "Open your wish"
+    expect(html).toContain("Open your wish");
+    expect(html).toContain("Ava");
+    expect(html).toContain("hologram-style video message from Sam");      // never presented as volumetric video
+    expect(html).toContain("Hi there");                                     // the message is always in the document
+    expect(html).toMatch(/preload="none"/);
     expect(html).not.toMatch(/blob\.core|holo-published|autoplay/);
     // Moderation removal: gone for everyone, the owner included.
     expect(await removeCard(out.slug, "test")).toBe(true);

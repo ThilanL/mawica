@@ -136,12 +136,12 @@ export type HoloWishTemplate = Omit<CardTemplate, "key" | "occasion"> & { key: H
 export const holowishTemplates: Readonly<Record<HoloWishTemplateKey, HoloWishTemplate>> = Object.freeze({
   holowish: {
     key: "holowish", title: "HoloWish", occasion: "Any occasion", tier: "STANDARD", mediaTier: "STANDARD",
-    description: "Record a short wish on video and we'll turn you into a glowing hologram greeting. Up to 15 seconds.",
+    description: "Record a short wish on video and we'll turn it into a glowing hologram-style greeting. Up to 15 seconds.",
     greeting: "A HoloWish for you", defaultMessage: "I recorded a little wish, just for you.",
   },
   "holowish-premium": {
     key: "holowish-premium", title: "HoloWish Premium", occasion: "Any occasion", tier: "PREMIUM", mediaTier: "PREMIUM",
-    description: "Your own video wish as a glowing hologram greeting, with room for a longer message. Up to 30 seconds.",
+    description: "Your own video wish as a glowing hologram-style greeting, with room for a longer message. Up to 30 seconds.",
     greeting: "A HoloWish for you", defaultMessage: "I recorded a little wish, just for you.",
   },
 });

@@ -4,6 +4,9 @@
  * application-side re-check used by publishing and by rendition delivery: nothing is published or served unless the stored manifest parses
  * exactly, every key is the expected <mediaId>/<publishedAttemptId>/<rendition> key, and the recorded media facts agree with it.
  *
+ * HW4-B6: flat.mp4 must be recorded as `background: "branded"` (the person over the Mawica backdrop), so the conventional fallback can never
+ * expose the original background; media rendered before HW4-B6 therefore no longer verifies (local test data only).
+ *
  * Pure (no I/O), so the route, the publishing transaction and the tests share one implementation. A manifest that fails here is treated as
  * "not available", never repaired.
  */
@@ -71,6 +74,8 @@ export function verifyManifest(m: ManifestSource): VerifiedManifest | null {
     } else {
       if (slot.codec !== "h264") return null;
       if (slot.layout !== (name === "flat.mp4" ? "flat" : "stacked-colour-alpha")) return null;
+      // HW4-B6: the fallback must be the branded composite. An original-background flat.mp4 (HW4-B4/B5 renders) is never published or served.
+      if (name === "flat.mp4" && slot.background !== "branded") return null;
     }
     out[name] = { name, key: slot.key, bytes: slot.bytes, sha256: slot.sha256, width: slot.width, height: slot.height, contentType };
   }

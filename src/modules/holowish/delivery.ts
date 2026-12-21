@@ -79,6 +79,8 @@ const BASE_HEADERS = {
 } as const;
 
 const notFound = () => new Response("Not found", { status: 404, headers: { "Cache-Control": "no-store" } });
+/** Generic 503: storage or authorisation unavailable. Same body for every cause, no detail. */
+const unavailable = () => new Response("Service unavailable", { status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "30" } });
 
 /**
  * Builds the HTTP response for an authorised rendition: 200 (whole), 206 (one range), 416 (unsatisfiable), 304 is never used (no-store).
@@ -101,7 +103,7 @@ export async function renditionResponse(
   headers["Content-Length"] = String(length);
   if (status === 206) headers["Content-Range"] = `bytes ${range.start}-${range.end}/${r.bytes}`;
   if (o.head) return new Response(null, { status, headers });
-  if (!store) return new Response("Service unavailable", { status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "30" } });
+  if (!store) return unavailable();
   let body: ReadableStream<Uint8Array> | null;
   try {
     body = await store.readRange("published", r.key, range, { expectedSize: r.bytes, signal: request.signal });
@@ -111,10 +113,10 @@ export async function renditionResponse(
       return notFound();
     }
     console.error("holowish rendition read failed");
-    return new Response("Service unavailable", { status: 503, headers: { "Cache-Control": "no-store", "Retry-After": "30" } });
+    return unavailable();
   }
   if (!body) return notFound();
   return new Response(body, { status, headers });
 }
 
-export { notFound as renditionNotFound };
+export { notFound as renditionNotFound, unavailable as renditionUnavailable };

@@ -10,8 +10,9 @@ import { ReportCard } from "@/components/cards/ReportCard";
 import { getPublishedCard } from "@/modules/cards/service";
 import { restoreLockActive } from "@/modules/account/restore-lock";
 import { resolveEffectiveMusic } from "@/modules/music/catalogue";
-import { getTemplate, isAnyTemplateKey, isHoloWishTemplateKey, isVideoTemplateKey } from "@/modules/templates/registry";
-import { HoloWishInterimCard } from "@/components/cards/HoloWishInterimCard";
+import { getTemplate, holowishTemplates, isAnyTemplateKey, isHoloWishTemplateKey, isVideoTemplateKey } from "@/modules/templates/registry";
+import { HoloWishExperience } from "@/components/cards/holowish/HoloWishExperience";
+import { holoPlaybackInfo } from "@/modules/holowish/playback";
 import { holowishPlaybackOpen } from "@/modules/holowish/flags";
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
@@ -31,18 +32,18 @@ export default async function CardPage({ params }: { params: Promise<{ slug: str
   // Uncached lookup before any Suspense boundary: removed cards give a real 404, never a stale page.
   const card = await getPublishedCard(slug);
   if (card && isHoloWishTemplateKey(card.templateKey)) {
-    // HoloWish (HW4-B5 interim view; the hologram player is HW4-B6). Needs its verified video and open playback, otherwise a real 404.
+    // HoloWish (HW4-B6): the HoloDock recipient experience. Needs its verified video and open playback, otherwise a real 404.
     if (!holowishPlaybackOpen() || card.media?.kind !== "HOLO_VIDEO") notFound();
+    const playback = await holoPlaybackInfo(card.media.id);
+    if (!playback) notFound();
+    const t = holowishTemplates[card.templateKey];
     return (
-      <div className="flex min-h-dvh flex-col bg-midnight">
-        <main className="flex-1">
-          <HoloWishInterimCard card={{ templateKey: card.templateKey, recipientName: card.recipientName, senderName: card.senderName, message: card.message, mediaId: card.media.id, width: card.media.width, height: card.media.height }} />
-        </main>
-        <footer className="flex shrink-0 items-center justify-center gap-4 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-          <Link href="/create" className="text-sm text-ivory/70 underline underline-offset-4 hover:text-ivory">Make your own</Link>
-          <ReportCard slug={card.slug} />
-        </footer>
-      </div>
+      <main className="bg-midnight">
+        <HoloWishExperience
+          card={{ mediaId: playback.mediaId, recipientName: card.recipientName, senderName: card.senderName, message: card.message, greeting: t.greeting, premium: t.tier === "PREMIUM", playback: { holo: playback.holo, light: playback.light, flat: playback.flat, durationMs: playback.durationMs, hasAudio: playback.hasAudio } }}
+          footer={<><Link href="/create" className="text-ivory/70 underline underline-offset-4 hover:text-ivory">Make your own</Link><ReportCard slug={card.slug} /></>}
+        />
+      </main>
     );
   }
   if (!card || !isAnyTemplateKey(card.templateKey)) notFound();

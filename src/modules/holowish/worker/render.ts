@@ -49,6 +49,14 @@ export const RENDER_POLICY = Object.freeze({
   foreground: { minCoverage: 0.02, minUsableFraction: 0.6 },
   /** Alpha-plane check: measured mean luma of the alpha plane vs 16 + 219 * mean(alpha) from the matte, in 8-bit luma steps. */
   alphaTolerance: 8,
+  /**
+   * flat.mp4 backdrop (HW4-B6, owner decision after the HW4-B5 evaluation): the segmented person over a Mawica midnight backdrop instead of
+   * the original background, so the conventional fallback never shows where the video was recorded. Colours are the brand's midnight and
+   * lavender (globals.css) with a faint gold floor light. Rendered ONCE per clip (a still, looped), with fixed grain against banding.
+   * matteGamma > 1 slightly thins the matte only where it is faint (alpha^1.15: 0.98 stays 0.98, 0.1 becomes 0.07), which is where the
+   * original background bleeds in at hair and edges; it never changes fully opaque or fully transparent pixels.
+   */
+  backdrop: { id: "mawica-midnight-v1", top: [20, 12, 32], bottom: [42, 27, 61], glow: [156, 126, 219], glowStrength: 0.3, floor: [244, 195, 113], floorStrength: 0.16, grain: 3, matteGamma: 1.15 },
 });
 
 export const MATTE_LIMITS: ToolLimits = Object.freeze({
@@ -68,6 +76,8 @@ export type Plane = { width: number; height: number };
 export type RenditionVideo = {
   key: string; bytes: number; sha256: string; width: number; height: number; fps: number; durationMs: number; frames: number; hasAudio: boolean;
   codec: "h264"; layout: "stacked-colour-alpha" | "flat"; plane?: Plane & { guardPx: number; premultiplied: true; alphaRange: "limited" };
+  /** flat.mp4 only (HW4-B6): the person is composited over the branded backdrop; the original background is never in this file. */
+  background?: "branded"; backdrop?: string;
 };
 export type RenditionImage = { key: string; bytes: number; sha256: string; width: number; height: number; contentType: "image/webp" };
 export type Renditions = {
@@ -136,6 +146,21 @@ export async function runMatte(cfg: ToolConfig, o: {
 
 const TAGS = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv";
 
+/**
+ * The branded backdrop as a filtergraph source: one frame evaluated with geq (vertical midnight gradient, a soft lavender glow behind the
+ * person, a faint gold floor light), fixed grain, then looped for the whole clip. Planar RGB, full range.
+ */
+export function backdropSource(w: number, h: number): string {
+  const B = RENDER_POLICY.backdrop;
+  const glow = `${B.glowStrength}*pow(max(0\,1-hypot((X-W/2)/(0.62*W)\,(Y-0.5*H)/(0.55*H)))\,2)`;
+  const floor = `${B.floorStrength}*pow(max(0\,1-hypot((X-W/2)/(0.7*W)\,(Y-H)/(0.2*H)))\,2)`;
+  const ch = (i: number) => {
+    const base = `(${B.top[i]}+(${B.bottom[i] - B.top[i]})*Y/H)`;
+    return `clip(${base}+(${B.glow[i]}-${base})*${glow}+(${B.floor[i]}-${base})*${floor}\,0\,255)`;
+  };
+  return `color=c=black:s=${w}x${h}:r=30,format=gbrp,geq=r='${ch(0)}':g='${ch(1)}':b='${ch(2)}',noise=alls=${B.grain},trim=end_frame=1,loop=loop=-1:size=1:start=0`;
+}
+
 /** The single FFmpeg invocation that writes holo.mp4, holo-light.mp4 and flat.mp4. Inputs: the intermediate (0) and the FFV1 alpha (1). */
 export function renderArgs(src: string, alpha: string, dir: string, plane: Plane, light: Plane, hasAudio: boolean, frames: number): string[] {
   const g = RENDER_POLICY.guardPx, P = RENDER_POLICY;
@@ -144,7 +169,7 @@ export function renderArgs(src: string, alpha: string, dir: string, plane: Plane
   const alphaPlane = "scale=in_range=full:out_range=tv,format=yuv420p";
   const fc = [
     "[0:v]split=3[v0][v1][v2]",
-    "[1:v]format=gray,split=2[ah][al0]",
+    "[1:v]format=gray,split=3[ah][al0][af0]",
     "[ah]split=2[ahm][ahp]",
     `[v0]${colourIn(plane.width, plane.height)}[vh]`,
     `[vh][ahm]${premul(plane.width, plane.height)}[ch]`,
@@ -155,7 +180,12 @@ export function renderArgs(src: string, alpha: string, dir: string, plane: Plane
     `[vl][alm]${premul(light.width, light.height)}[cl]`,
     `[alp]${alphaPlane}[pl]`,
     `[cl][pl]vstack=inputs=2:shortest=1,${TAGS}[light]`,
-    `[v2]scale=${plane.width}:${plane.height}:flags=lanczos,format=yuv420p,${TAGS}[flat]`,
+    // flat.mp4: straight-alpha composite of the original colour over the branded backdrop (single generation, nothing premultiplied twice).
+    `[v2]scale=${plane.width}:${plane.height}:flags=lanczos:in_color_matrix=bt709:in_range=tv,format=gbrp[fc]`,
+    `[af0]lut=c0='pow(val/255,${P.backdrop.matteGamma})*255'[af]`,
+    `[fc][af]alphamerge[fg]`,
+    `${backdropSource(plane.width, plane.height)}[bg]`,
+    `[bg][fg]overlay=format=gbrp:shortest=1:eof_action=endall,scale=in_range=pc:out_range=tv:out_color_matrix=bt709,format=yuv420p,${TAGS}[flat]`,
   ].join(";");
   const common = ["-frames:v", String(frames), "-pix_fmt", "yuv420p", "-preset", P.preset, "-g", "60", "-keyint_min", "60", "-sc_threshold", "0", "-threads", "2",
     "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+faststart", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact",
@@ -317,7 +347,7 @@ export async function renderHolo(cfg: ToolConfig, o: {
       videos: {
         holo: await vid(files.holo, holoV, plane.width, plane.height * 2 + P.guardPx, "stacked-colour-alpha", plane),
         holoLight: await vid(files.holoLight, lightV, light.width, light.height * 2 + P.guardPx, "stacked-colour-alpha", light),
-        flat: await vid(files.flat, flatV, plane.width, plane.height, "flat"),
+        flat: { ...(await vid(files.flat, flatV, plane.width, plane.height, "flat")), background: "branded" as const, backdrop: P.backdrop.id },
       },
       poster: { bytes: posterBytes, sha256: await sha256File(files.poster), width: plane.width, height: plane.height, contentType: "image/webp" },
     },
