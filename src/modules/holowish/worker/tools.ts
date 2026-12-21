@@ -18,7 +18,9 @@ import { holowishEnvironment, type HoloEnv } from "../flags";
  * Network egress of the worker container is additionally restricted at the platform level (infra/holowish, HW4-B8).
  */
 export type SandboxMode = "prlimit" | "none";
-export type ToolConfig = { ffmpeg: string; ffprobe: string; sandbox: SandboxMode; prlimit: string };
+/** node: the absolute Node.js binary that runs the matting child (HW4-B4), under the same sandbox as FFmpeg. */
+export type ToolConfig = { ffmpeg: string; ffprobe: string; sandbox: SandboxMode; prlimit: string; node?: string };
+export type ToolName = "ffmpeg" | "ffprobe" | "node";
 export type ToolLimits = {
   timeoutMs: number;
   cpuSeconds: number;
@@ -43,7 +45,7 @@ export class ToolError extends Error {
   }
 }
 
-const ABS = /^\/[A-Za-z0-9._/-]+$/;
+const ABS = /^\/[A-Za-z0-9._@+/-]+$/;
 
 /** Resolves the tool configuration. Outside the local environment the kernel sandbox is mandatory and the binaries must be absolute paths. */
 export function configuredTools(env: HoloEnv = process.env as HoloEnv): ToolConfig {
@@ -56,14 +58,16 @@ export function configuredTools(env: HoloEnv = process.env as HoloEnv): ToolConf
     ffmpeg: env.MAWICA_HOLOWISH_FFMPEG ?? (linux ? "/usr/bin/ffmpeg" : "/opt/homebrew/bin/ffmpeg"),
     ffprobe: env.MAWICA_HOLOWISH_FFPROBE ?? (linux ? "/usr/bin/ffprobe" : "/opt/homebrew/bin/ffprobe"),
     prlimit: env.MAWICA_HOLOWISH_PRLIMIT ?? "/usr/bin/prlimit",
+    node: env.MAWICA_HOLOWISH_NODE ?? process.execPath,
     sandbox,
   };
-  for (const p of [cfg.ffmpeg, cfg.ffprobe, cfg.prlimit]) if (!ABS.test(p)) throw new Error("media tool paths must be absolute");
+  for (const p of [cfg.ffmpeg, cfg.ffprobe, cfg.prlimit, cfg.node!]) if (!ABS.test(p)) throw new Error("media tool paths must be absolute");
   return cfg;
 }
 
-export function runTool(cfg: ToolConfig, tool: "ffmpeg" | "ffprobe", args: readonly string[], limits: ToolLimits, opts: { cwd: string; signal?: AbortSignal }): Promise<ToolResult> {
-  const bin = tool === "ffmpeg" ? cfg.ffmpeg : cfg.ffprobe;
+export function runTool(cfg: ToolConfig, tool: ToolName, args: readonly string[], limits: ToolLimits, opts: { cwd: string; signal?: AbortSignal }): Promise<ToolResult> {
+  const bin = tool === "ffmpeg" ? cfg.ffmpeg : tool === "ffprobe" ? cfg.ffprobe : cfg.node ?? process.execPath;
+  if (!ABS.test(bin)) return Promise.reject(new ToolError("SPAWN"));
   const [cmd, argv] = cfg.sandbox === "prlimit"
     ? [cfg.prlimit, [
         `--as=${limits.addressSpaceBytes}`, `--cpu=${limits.cpuSeconds}`, `--fsize=${limits.maxFileBytes}`,

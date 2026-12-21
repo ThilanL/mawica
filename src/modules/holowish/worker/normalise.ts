@@ -3,6 +3,9 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import type { HoloTier } from "../limits";
 import { HOLO_MEDIA_POLICY, NORMALISE_LIMITS, type RejectionCode } from "./policy";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { colourFilters, dynamicRangeOf, toneMapCube, type DynamicRange } from "./hdr";
 import { inputArgs, probeFile, ProbeRejected, targetSize, type ProbeFacts } from "./probe";
 import { runTool, ToolError, type ToolConfig, type ToolLimits } from "./tools";
 
@@ -17,8 +20,10 @@ export type NormalisedFacts = {
   durationMs: number;
   fps: number;
   hasAudio: boolean;
-  source: { container: string; videoCodec: string; audioCodec: string | null; width: number; height: number; rotation: number; durationMs: number; trimmed: boolean };
+  source: { container: string; videoCodec: string; audioCodec: string | null; width: number; height: number; rotation: number; durationMs: number; trimmed: boolean; dynamicRange?: DynamicRange };
   toolMs: { probe: number; normalise: number; verify: number };
+  /** The job's attemptCount when normalisation finished: the render stage counts its own attempts from here (HW4-B4). */
+  normalisedAtAttempt?: number;
 };
 
 export class NormaliseRejected extends Error {
@@ -32,7 +37,7 @@ export class NormaliseRejected extends Error {
  * out. -xerror makes any decoding error fatal (corrupt bitstreams are rejected, not concealed); -max_pixels refuses oversized frames that a
  * malicious stream announces only mid-stream; -t enforces the tier duration whatever the container claims.
  */
-export function normaliseArgs(src: string, out: string, f: ProbeFacts, tier: HoloTier) {
+export function normaliseArgs(src: string, out: string, f: ProbeFacts, tier: HoloTier, lutPath: string | null = null) {
   const P = HOLO_MEDIA_POLICY;
   const size = targetSize(f.video!.displayWidth, f.video!.displayHeight);
   const maxSeconds = (P.maxDurationMs[tier] / 1000).toFixed(3);
@@ -43,7 +48,8 @@ export function normaliseArgs(src: string, out: string, f: ProbeFacts, tier: Hol
     "-map", `0:${f.video!.index}`, ...(f.audio ? ["-map", `0:${f.audio.index}`] : []),
     "-t", maxSeconds,
     "-map_metadata", "-1", "-map_chapters", "-1", "-sn", "-dn",
-    "-vf", `scale=${size.width}:${size.height}:flags=bicubic,setsar=1,fps=${P.output.fps},format=yuv420p`,
+    "-vf", `${colourFilters(dynamicRangeOf(f.video), size.width, size.height, lutPath)},setsar=1,fps=${P.output.fps},format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv`,
+    "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
     "-c:v", "libx264", "-preset", P.output.preset, "-crf", String(P.output.crf), "-profile:v", "high", "-g", String(P.output.fps * 2),
     "-threads", "2", "-filter_threads", "1",
     ...(f.audio ? ["-c:a", "aac", "-b:a", P.output.audioBitrate, "-ac", "2", "-ar", "48000"] : ["-an"]),
@@ -71,7 +77,10 @@ export async function normalise(
   f: ProbeFacts,
   ctx: { tier: HoloTier; cwd: string; signal?: AbortSignal; limits?: ToolLimits },
 ): Promise<Omit<NormalisedFacts, "key" | "attemptId" | "toolMs" | "source"> & { normaliseMs: number; verifyMs: number }> {
-  const { args, size } = normaliseArgs(src, out, f, ctx.tier);
+  const range = dynamicRangeOf(f.video);
+  let lutPath: string | null = null;
+  if (range !== "sdr") { lutPath = path.join(ctx.cwd, `${range}-to-sdr.cube`); await writeFile(lutPath, toneMapCube(range), { mode: 0o600 }); }
+  const { args, size } = normaliseArgs(src, out, f, ctx.tier, lutPath);
   let normaliseMs: number;
   try {
     normaliseMs = (await runTool(cfg, "ffmpeg", args, ctx.limits ?? NORMALISE_LIMITS, { cwd: ctx.cwd, signal: ctx.signal })).wallMs;
@@ -85,7 +94,8 @@ export async function normalise(
   const maxMs = HOLO_MEDIA_POLICY.maxDurationMs[ctx.tier];
   const ok = o.container === "mov" && o.video?.codec === "h264" && o.video.pixFmt === "yuv420p" && o.video.width === size.width
     && o.video.height === size.height && !o.rotated && (f.audio ? o.audio?.codec === "aac" : o.audio === null)
-    && o.durationMs > 0 && o.durationMs <= maxMs + 100 && o.streamCount === (f.audio ? 2 : 1);
+    && o.durationMs > 0 && o.durationMs <= maxMs + 100 && o.streamCount === (f.audio ? 2 : 1)
+    && dynamicRangeOf(o.video) === "sdr" && o.video.colorPrimaries === "bt709" && o.video.colorTransfer === "bt709";
   if (!ok) throw new Error("NORMALISE_VERIFY");
   const byteSize = (await stat(out)).size;
   return {

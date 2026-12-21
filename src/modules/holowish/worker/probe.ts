@@ -7,7 +7,7 @@ export type ProbeFacts = {
   container: "mov" | "matroska";
   durationMs: number;
   streamCount: number;
-  video: { index: number; codec: string; width: number; height: number; displayWidth: number; displayHeight: number; rotation: number; fps: number | null; pixFmt: string | null } | null;
+  video: { index: number; codec: string; width: number; height: number; displayWidth: number; displayHeight: number; rotation: number; fps: number | null; pixFmt: string | null; colorTransfer: string | null; colorPrimaries: string | null; colorSpace: string | null } | null;
   audio: { index: number; codec: string; channels: number; sampleRate: number } | null;
   /** True when a display-rotation side data or rotate tag is present on the chosen video stream. */
   rotated: boolean;
@@ -17,7 +17,7 @@ export type ProbeFacts = {
 
 type RawStream = {
   index: number; codec_type?: string; codec_name?: string; width?: number; height?: number; pix_fmt?: string; avg_frame_rate?: string;
-  r_frame_rate?: string; channels?: number; sample_rate?: string; disposition?: { attached_pic?: number };
+  r_frame_rate?: string; color_transfer?: string; color_primaries?: string; color_space?: string; channels?: number; sample_rate?: string; disposition?: { attached_pic?: number };
   tags?: Record<string, string>; side_data_list?: { side_data_type?: string; rotation?: number }[];
 };
 type RawProbe = { format?: { format_name?: string; duration?: string; nb_streams?: number; tags?: Record<string, string> }; streams?: RawStream[] };
@@ -72,7 +72,7 @@ export async function probeFile(cfg: ToolConfig, file: string, opts: { cwd: stri
     durationMs: Number.isFinite(seconds) && seconds > 0 ? Math.round(seconds * 1000) : 0,
     streamCount: raw.format?.nb_streams ?? streams.length,
     video: v && v.width && v.height && v.codec_name
-      ? { index: v.index, codec: v.codec_name, width: v.width, height: v.height, displayWidth: swap ? v.height : v.width, displayHeight: swap ? v.width : v.height, rotation, fps: rate(v.avg_frame_rate) ?? rate(v.r_frame_rate), pixFmt: v.pix_fmt ?? null }
+      ? { index: v.index, codec: v.codec_name, width: v.width, height: v.height, displayWidth: swap ? v.height : v.width, displayHeight: swap ? v.width : v.height, rotation, fps: rate(v.avg_frame_rate) ?? rate(v.r_frame_rate), pixFmt: v.pix_fmt ?? null, colorTransfer: v.color_transfer ?? null, colorPrimaries: v.color_primaries ?? null, colorSpace: v.color_space ?? null }
       : null,
     audio: a && a.codec_name ? { index: a.index, codec: a.codec_name, channels: a.channels ?? 0, sampleRate: Number(a.sample_rate ?? 0) } : null,
     rotated: rotation !== 0 || sideRotation !== undefined || tagRotation !== undefined,

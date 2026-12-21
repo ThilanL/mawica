@@ -76,7 +76,7 @@ describe("tool configuration fails closed", () => {
 describe("policy and normalisation arguments", () => {
   const facts = (o: Partial<ProbeFacts> & { v?: Partial<NonNullable<ProbeFacts["video"]>> } = {}): ProbeFacts => ({
     container: "mov", durationMs: 5000, streamCount: 2, rotated: false, tagKeys: [],
-    video: { index: 0, codec: "h264", width: 1080, height: 1920, displayWidth: 1080, displayHeight: 1920, rotation: 0, fps: 30, pixFmt: "yuv420p", ...o.v },
+    video: { index: 0, codec: "h264", width: 1080, height: 1920, displayWidth: 1080, displayHeight: 1920, rotation: 0, fps: 30, pixFmt: "yuv420p", colorTransfer: "bt709", colorPrimaries: "bt709", colorSpace: "bt709", ...o.v },
     audio: { index: 1, codec: "aac", channels: 2, sampleRate: 48000 }, ...o,
   });
   it("sizes outputs without upscaling, within 1920x1080, even dimensions, aspect kept", () => {
@@ -189,6 +189,9 @@ describe("prepared infrastructure (infra/holowish/worker.json, NOT deployed)", (
     }
     const w = jobs.find((j: { name: string }) => j.name.includes("holo-worker"));
     expect(w.properties.template.containers[0].env).toContainEqual({ name: "MAWICA_HOLOWISH_PROCESSING", value: "[parameters('processing')]" });
+    // HW4-B4: the render stage reads the verified weights baked into the image; it runs on the same 2 vCPU / 4 GiB job.
+    expect(w.properties.template.containers[0].env).toContainEqual({ name: "MAWICA_HOLOWISH_MODELS", value: "/models" });
+    expect(w.properties.template.containers[0].resources).toEqual({ cpu: 2.0, memory: "4Gi" });
   });
 });
 
@@ -200,6 +203,21 @@ describe("worker image definition (Dockerfile.holowish-worker, not pushed)", () 
     expect(df).toContain("MAWICA_HOLOWISH_SANDBOX=prlimit");
     expect(df).toMatch(/\nUSER node\n/);
     expect(readFileSync("Dockerfile", "utf8")).not.toMatch(/ffmpeg/i); // the web image never ships FFmpeg
+  });
+  it("HW4-B4: apt keeps signature verification (HTTPS transport only), models are checksum-pinned, and ONNX never ships in the web image", () => {
+    expect(df).not.toMatch(/allow-insecure|allow-unauthenticated|trusted=yes|Verify-Peer|AllowInsecureRepositories|--no-check|allow-downgrade/i);
+    expect(df).toContain("grep -q '^Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg'"); // the archive keyring stays in force
+    expect(df).toContain("s#http://deb.debian.org/#https://deb.debian.org/#g");
+    expect(df).toContain("scripts/holowish-fetch-models.mts /models modnet");
+    expect(df).toContain("ONNXRUNTIME_NODE_INSTALL=skip");
+    expect(df).toContain("MAWICA_HOLOWISH_MODELS=/models");
+    // The web image never ships the inference runtime or weights; its install only disables onnxruntime-node's optional CUDA download.
+    const web = readFileSync("Dockerfile", "utf8");
+    expect(web.replace(/ONNXRUNTIME_NODE_INSTALL=skip|onnxruntime-node \(HoloWish worker only[^\n]*/g, "")).not.toMatch(/onnx|holowish-models|matte/i);
+    expect(web).toContain("ENV ONNXRUNTIME_NODE_INSTALL=skip");
+    for (const wf of [".github/workflows/ci.yml", ".github/workflows/security.yml"]) {
+      expect(readFileSync(wf, "utf8")).toMatch(/run: npm ci\n\s+env:\n\s+ONNXRUNTIME_NODE_INSTALL: skip/);
+    }
   });
 });
 

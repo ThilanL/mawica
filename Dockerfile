@@ -20,6 +20,9 @@ ENV NEXT_TELEMETRY_DISABLED=1
 COPY package.json package-lock.json prisma.config.ts ./
 COPY prisma ./prisma
 COPY src/lib/db-guard.ts ./src/lib/db-guard.ts
+# onnxruntime-node (HoloWish worker only, never traced into the web output) would otherwise download optional CUDA libraries from NuGet
+# during install on linux/x64: unpinned and unused, so it is skipped. Its CPU runtime ships inside the lockfile-verified npm package.
+ENV ONNXRUNTIME_NODE_INSTALL=skip
 RUN npm ci --no-audit --no-fund
 
 FROM deps AS build

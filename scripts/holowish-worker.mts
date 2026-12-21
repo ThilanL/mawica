@@ -1,4 +1,4 @@
-// HoloWish isolated processing worker (HW4-B3). A separate process and container image; never part of the Next.js web app.
+// HoloWish isolated processing worker (HW4-B3, render stage HW4-B4: set MAWICA_HOLOWISH_MODELS to the absolute pinned-model directory). A separate process and container image; never part of the Next.js web app.
 //   npx tsx --conditions=react-server scripts/holowish-worker.mts once     claim and process at most one job, then exit
 //   npx tsx --conditions=react-server scripts/holowish-worker.mts drain    process until nothing is due, then exit (Container Apps Job)
 //   npx tsx --conditions=react-server scripts/holowish-worker.mts loop     keep polling; SIGINT/SIGTERM stop claiming, the in-flight job finishes
@@ -15,7 +15,7 @@ if (!["once", "drain", "loop", "selftest"].includes(mode)) { console.error("usag
 if (mode === "selftest") {
   const { configuredTools } = await import("../src/modules/holowish/worker/tools");
   const { mediaSelfTest } = await import("../src/modules/holowish/worker/selftest");
-  const r = await mediaSelfTest(configuredTools());
+  const r = await mediaSelfTest(configuredTools(), { modelsDir: process.env.MAWICA_HOLOWISH_MODELS });
   console.log(JSON.stringify({ selftest: r }));
   process.exit(r.ok ? 0 : 1);
 }
@@ -38,7 +38,7 @@ for (const s of ["SIGINT", "SIGTERM"] as const) process.on(s, () => stop.abort()
 const log = (o: Record<string, unknown>) => console.log(JSON.stringify({ worker: workerId, ...o }));
 try {
   const sum = await runWorker(
-    { store, tools, workerId, tmpRoot: process.env.MAWICA_HOLOWISH_TMP, log },
+    { store, tools, workerId, tmpRoot: process.env.MAWICA_HOLOWISH_TMP, modelsDir: process.env.MAWICA_HOLOWISH_MODELS, log },
     { mode: mode === "loop" ? "loop" : "drain", maxJobs: mode === "once" ? 1 : opt("max-jobs"), idleMs: opt("idle-ms"), signal: stop.signal },
   );
   log({ summary: sum });

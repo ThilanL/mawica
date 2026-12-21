@@ -37,6 +37,12 @@ export type ClaimedJob = {
   tier: HoloTier;
   declaredContentType: string;
   declaredByteSize: number;
+  /** QUEUED: normalisation (HW4-B3). NORMALISED: matting and renditions (HW4-B4). */
+  stage: "QUEUED" | "NORMALISED";
+  /** The verified intermediate facts recorded at stage NORMALISED (null at QUEUED). */
+  intermediate: Record<string, unknown> | null;
+  /** Attempts used in the CURRENT stage, this one included: every stage gets its own maxAttempts budget. */
+  stageAttempts: number;
 };
 
 /** Thrown when a fenced write finds the lease gone. Nothing was written. */
@@ -55,17 +61,25 @@ async function fenced<T>(fence: bigint, fn: (tx: Prisma.TransactionClient) => Pr
 }
 
 type Candidate = { mediaId: string };
-type Locked = { mediaId: string; status: string; generation: string; tier: HoloTier; contentType: string; size: number; fence: bigint; attemptCount: number };
+type Locked = { mediaId: string; status: string; generation: string; tier: HoloTier; contentType: string; size: number; fence: bigint; attemptCount: number; stage: "QUEUED" | "NORMALISED"; intermediate: Record<string, unknown> | null };
+
+/** Attempts already spent before the current stage began (recorded in the intermediate when normalisation finished). */
+const stageBase = (j: { stage: string; intermediate: Record<string, unknown> | null }) =>
+  j.stage === "NORMALISED" && typeof j.intermediate?.normalisedAtAttempt === "number" ? (j.intermediate.normalisedAtAttempt as number) : 0;
 
 export type ClaimResult = { kind: "claimed"; job: ClaimedJob } | { kind: "exhausted"; mediaId: string } | null;
 
-/** Claims the next due job, or fails one that exhausted its attempts. null when nothing is due. */
-export async function claimNext(workerId: string, policy: WorkerPolicy = WORKER_POLICY, opts: { mediaId?: string } = {}): Promise<ClaimResult> {
+/**
+ * Claims the next due job, or fails one that exhausted its attempts. null when nothing is due. With render: true (the worker has verified
+ * model weights configured) jobs at stage NORMALISED are claimable too, for matting and renditions; otherwise they wait.
+ */
+export async function claimNext(workerId: string, policy: WorkerPolicy = WORKER_POLICY, opts: { mediaId?: string; render?: boolean } = {}): Promise<ClaimResult> {
+  const render = opts.render === true;
   if (!WORKER_ID_RE.test(workerId)) throw new Error("invalid worker id");
   const candidates = await db.$queryRaw<Candidate[]>`
     SELECT j."mediaId"::text AS "mediaId"
       FROM "HoloProcessingJob" j JOIN "CardMedia" m ON m.id = j."mediaId"
-     WHERE j.stage = 'QUEUED' AND j."nextAttemptAt" <= now()
+     WHERE (j.stage = 'QUEUED' OR (${render} AND j.stage = 'NORMALISED' AND m."holoStatus" = 'PROCESSING')) AND j."nextAttemptAt" <= now()
        AND (j."leaseExpiresAt" IS NULL OR j."leaseExpiresAt" <= clock_timestamp())
        AND m."holoStatus" IN ('QUARANTINED', 'PROCESSING')
        AND (${opts.mediaId ?? null}::uuid IS NULL OR j."mediaId" = ${opts.mediaId ?? null}::uuid)
@@ -77,13 +91,15 @@ export async function claimNext(workerId: string, policy: WorkerPolicy = WORKER_
       if (!m) return "skip";
       const [j] = await tx.$queryRaw<Locked[]>`
         SELECT j."mediaId"::text AS "mediaId", m."holoStatus"::text AS status, j.generation::text AS generation, m."holoTier"::text AS tier,
-               m."declaredContentType" AS "contentType", m."declaredByteSize" AS size, j.fence, j."attemptCount" AS "attemptCount"
+               m."declaredContentType" AS "contentType", m."declaredByteSize" AS size, j.fence, j."attemptCount" AS "attemptCount",
+               j.stage, j.intermediate
           FROM "HoloProcessingJob" j JOIN "CardMedia" m ON m.id = j."mediaId"
-         WHERE j."mediaId" = ${c.mediaId}::uuid AND j.stage = 'QUEUED' AND j."nextAttemptAt" <= now()
+         WHERE j."mediaId" = ${c.mediaId}::uuid AND (j.stage = 'QUEUED' OR (${render} AND j.stage = 'NORMALISED' AND m."holoStatus" = 'PROCESSING'))
+           AND j."nextAttemptAt" <= now()
            AND (j."leaseExpiresAt" IS NULL OR j."leaseExpiresAt" <= clock_timestamp())
          FOR UPDATE OF j SKIP LOCKED`;
       if (!j) return "skip";
-      const exhausted = j.attemptCount >= policy.maxAttempts;
+      const exhausted = j.attemptCount - stageBase(j) >= policy.maxAttempts;
       const [claimed] = await tx.$queryRaw<{ attemptId: string; fence: bigint; attemptCount: number }[]>`
         UPDATE "HoloProcessingJob"
            SET fence = fence + 1, "attemptId" = gen_random_uuid(), "attemptCount" = "attemptCount" + ${exhausted ? 0 : 1},
@@ -96,12 +112,15 @@ export async function claimNext(workerId: string, policy: WorkerPolicy = WORKER_
         await failInTx(tx, c.mediaId, claimed.fence, workerId, "PROCESSING_FAILED");
         return { kind: "exhausted", mediaId: c.mediaId };
       }
-      if (j.status === "QUARANTINED") {
+      if (j.stage === "QUEUED" && j.status === "QUARANTINED") {
         await tx.$executeRaw`UPDATE "CardMedia" SET "holoStatus" = 'PROCESSING', "statusChangedAt" = now() WHERE id = ${c.mediaId}::uuid`;
       }
       return {
         kind: "claimed",
-        job: { mediaId: c.mediaId, generation: j.generation, attemptId: claimed.attemptId, fence: claimed.fence, attemptCount: claimed.attemptCount, workerId, tier: j.tier, declaredContentType: j.contentType, declaredByteSize: j.size },
+        job: {
+          mediaId: c.mediaId, generation: j.generation, attemptId: claimed.attemptId, fence: claimed.fence, attemptCount: claimed.attemptCount, workerId, tier: j.tier,
+          declaredContentType: j.contentType, declaredByteSize: j.size, stage: j.stage, intermediate: j.intermediate, stageAttempts: claimed.attemptCount - stageBase(j),
+        },
       };
     });
     if (r !== "skip") return r;
@@ -134,6 +153,36 @@ export async function finaliseNormalised(job: ClaimedJob, intermediate: Prisma.I
   });
 }
 
+/** Verified media facts and renditions recorded when the media becomes READY (HW4-B4). */
+export type ReadyFacts = { width: number; height: number; byteSize: number; sha256: string; durationMs: number; renditions: Prisma.InputJsonObject };
+
+/**
+ * The only path to READY. One fenced transaction: job NORMALISED -> RENDERED, media PROCESSING -> READY with the verified facts and the
+ * renditions of THIS attempt (publishedAttemptId = the claimed attempt), then the lease is released. The triggers refuse it unless the fence
+ * is current and the lease unexpired (a stale worker cannot finalise), the job is RENDERED, the facts satisfy the READY CHECK and every
+ * rendition key belongs to this media and attempt (migration 20261223090000).
+ */
+export async function finaliseRendered(job: ClaimedJob, f: ReadyFacts): Promise<void> {
+  if (job.stage !== "NORMALISED") throw new Error("not a render attempt");
+  await fenced(job.fence, async (tx) => {
+    await lockProcessingMedia(tx, job.mediaId);
+    const n = await tx.$executeRaw`
+      UPDATE "HoloProcessingJob" SET stage = 'RENDERED', "stageCompletedAt" = now(), "lastErrorCode" = NULL, "updatedAt" = now()
+       WHERE "mediaId" = ${job.mediaId}::uuid AND stage = 'NORMALISED' AND fence = ${job.fence} AND "leaseOwner" = ${job.workerId}
+         AND "leaseExpiresAt" > clock_timestamp()`;
+    if (n !== 1) throw new LeaseLost();
+    await tx.$executeRaw`
+      UPDATE "CardMedia" SET "holoStatus" = 'READY', "contentType" = 'video/mp4', width = ${f.width}, height = ${f.height}, "byteSize" = ${f.byteSize},
+             sha256 = ${f.sha256}, "durationMs" = ${f.durationMs}, "publishedAttemptId" = ${job.attemptId}::uuid,
+             renditions = ${JSON.stringify(f.renditions)}::jsonb, "statusChangedAt" = now()
+       WHERE id = ${job.mediaId}::uuid`;
+    const r = await tx.$executeRaw`
+      UPDATE "HoloProcessingJob" SET "leaseOwner" = NULL, "leaseExpiresAt" = NULL, "updatedAt" = now()
+       WHERE "mediaId" = ${job.mediaId}::uuid AND fence = ${job.fence} AND "leaseOwner" = ${job.workerId} AND "leaseExpiresAt" > clock_timestamp()`;
+    if (r !== 1) throw new LeaseLost();
+  });
+}
+
 /** Terminal: the media itself is unacceptable. Blobs are queued for deletion (data minimisation); the owner sees the code. */
 export async function rejectMedia(job: ClaimedJob, code: string): Promise<void> {
   if (!CODE_RE.test(code)) throw new Error("invalid code");
@@ -146,17 +195,21 @@ export async function rejectMedia(job: ClaimedJob, code: string): Promise<void> 
   });
 }
 
-/** A transient failure: back to QUARANTINED with backoff, or FAILED when this was the last attempt. Returns which. */
+/**
+ * A transient failure: retry with backoff, or FAILED when this was the stage's last attempt. Returns which. A normalisation retry returns the
+ * media to QUARANTINED (its source is still the only verified input); a render retry keeps it PROCESSING (the verified intermediate exists).
+ */
 export async function retryOrFail(job: ClaimedJob, code: string, policy: WorkerPolicy = WORKER_POLICY): Promise<"retry" | "failed"> {
   if (!CODE_RE.test(code)) throw new Error("invalid code");
+  const used = job.stageAttempts ?? job.attemptCount;
   return fenced(job.fence, async (tx) => {
     await lockProcessingMedia(tx, job.mediaId);
-    if (job.attemptCount >= policy.maxAttempts) {
+    if (used >= policy.maxAttempts) {
       await failInTx(tx, job.mediaId, job.fence, job.workerId, code);
       return "failed";
     }
-    const delay = policy.backoffMs[Math.min(job.attemptCount - 1, policy.backoffMs.length - 1)] ?? 60_000;
-    await tx.$executeRaw`UPDATE "CardMedia" SET "holoStatus" = 'QUARANTINED', "statusChangedAt" = now() WHERE id = ${job.mediaId}::uuid`;
+    const delay = policy.backoffMs[Math.min(used - 1, policy.backoffMs.length - 1)] ?? 60_000;
+    if (job.stage !== "NORMALISED") await tx.$executeRaw`UPDATE "CardMedia" SET "holoStatus" = 'QUARANTINED', "statusChangedAt" = now() WHERE id = ${job.mediaId}::uuid`;
     await release(tx, job, { lastErrorCode: code, nextAttemptAt: delay });
     return "retry";
   });

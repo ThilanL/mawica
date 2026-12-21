@@ -590,22 +590,29 @@ describe("database invariants (migration 20261221090000_holowish_media)", () => 
         await asWorker((tx) => tx.$executeRaw`UPDATE "HoloProcessingJob" SET stage = 'NORMALISED', intermediate = '{"attemptId":"x"}'::jsonb, "stageCompletedAt" = now() WHERE "mediaId" = ${m.id}::uuid`);
         await asWorker((tx) => tx.$executeRaw`UPDATE "HoloProcessingJob" SET stage = 'RENDERED' WHERE "mediaId" = ${m.id}::uuid`);
       }
-      return { id: m.id, update: (data: Prisma.CardMediaUpdateInput) => asWorker((tx) => tx.cardMedia.update({ where: { id: m.id }, data })) };
+      return { id: m.id, attemptId: c.job.attemptId, update: (data: Prisma.CardMediaUpdateInput) => asWorker((tx) => tx.cardMedia.update({ where: { id: m.id }, data })) };
     };
-    const verified = (durationMs: number) => ({ holoStatus: "READY" as const, contentType: "video/mp4", width: 540, height: 1920, byteSize: 9_000_000, sha256: "d".repeat(64), durationMs, publishedAttemptId: randomUUID(), renditions: { holo: {}, holoLight: {}, flat: {}, poster: {} } });
+    // Since HW4-B4 (migration 20261223090000) READY must also record the rendering attempt and renditions of this media and attempt.
+    const keyed = (m: { id: string; attemptId: string }, name: string, bytes: number) => ({ key: `${m.id}/${m.attemptId}/${name}`, sha256: "d".repeat(64), bytes });
+    const verified = (m: { id: string; attemptId: string }, durationMs: number) => ({
+      holoStatus: "READY" as const, contentType: "video/mp4", width: 540, height: 1920, byteSize: 9_000_000, sha256: "d".repeat(64), durationMs, publishedAttemptId: m.attemptId,
+      renditions: { format: "mawica.holo.v1", holo: keyed(m, "holo.mp4", 9_000_000), holoLight: keyed(m, "holo-light.mp4", 1_000), flat: keyed(m, "flat.mp4", 1_000), poster: keyed(m, "poster.webp", 1_000) },
+    });
     const s = await mk("STANDARD");
-    expect(await raw(db.cardMedia.update({ where: { id: s.id }, data: verified(15_000) }))).toBe("REFUSED"); // no fence
-    expect(await raw(s.update({ ...verified(15_001) }))).toBe("REFUSED");
-    expect(await raw(s.update({ ...verified(10_000), renditions: { holo: {} } }))).toBe("REFUSED");
-    expect(await raw(s.update({ ...verified(10_000), contentType: "video/webm" }))).toBe("REFUSED");
-    expect(await raw(s.update(verified(15_000)))).toBe("OK");
+    expect(await raw(db.cardMedia.update({ where: { id: s.id }, data: verified(s, 15_000) }))).toBe("REFUSED"); // no fence
+    expect(await raw(s.update({ ...verified(s, 15_001) }))).toBe("REFUSED");
+    expect(await raw(s.update({ ...verified(s, 10_000), renditions: { holo: {} } }))).toBe("REFUSED");
+    expect(await raw(s.update({ ...verified(s, 10_000), contentType: "video/webm" }))).toBe("REFUSED");
+    expect(await raw(s.update({ ...verified(s, 10_000), renditions: { holo: {}, holoLight: {}, flat: {}, poster: {} } }))).toBe("REFUSED"); // the B2-era shape
+    expect(await raw(s.update({ ...verified(s, 10_000), publishedAttemptId: randomUUID() }))).toBe("REFUSED"); // not the rendering attempt
+    expect(await raw(s.update(verified(s, 15_000)))).toBe("OK");
     expect(await raw(s.update({ durationMs: 1 }))).toBe("REFUSED");
     expect(await raw(s.update({ holoStatus: "FAILED", failureCode: "X_Y" }))).toBe("REFUSED");
     const p = await mk("PREMIUM");
-    expect(await raw(p.update(verified(30_000)))).toBe("OK");
+    expect(await raw(p.update(verified(p, 30_000)))).toBe("OK");
     expect(await raw(p.update({ holoStatus: "FAILED" }))).toBe("REFUSED");
     const n = await mk("STANDARD", "PROCESSING");
-    expect(await raw(n.update(verified(10_000)))).toBe("REFUSED"); // fenced, but the RENDERED stage was never reached
+    expect(await raw(n.update(verified(n, 10_000)))).toBe("REFUSED"); // fenced, but the RENDERED stage was never reached
     const f = await mk("STANDARD", "PROCESSING");
     expect(await raw(f.update({ holoStatus: "FAILED" }))).toBe("REFUSED"); // needs a failure code
     expect(await raw(f.update({ holoStatus: "FAILED", failureCode: "UNSUPPORTED_CODEC" }))).toBe("OK");

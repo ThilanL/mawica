@@ -1,3 +1,5 @@
+import { foregroundVerdict, planeStats, runMatte } from "./render";
+import { HOLO_MODELS, verifiedModelPath, type ModelId } from "./models";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,7 +15,7 @@ import { runTool, ToolError, type ToolConfig } from "./tools";
  */
 export type SelfTestResult = { ok: boolean; checks: Record<string, boolean | number | string> };
 
-export async function mediaSelfTest(cfg: ToolConfig): Promise<SelfTestResult> {
+export async function mediaSelfTest(cfg: ToolConfig, o: { modelsDir?: string } = {}): Promise<SelfTestResult> {
   const dir = await mkdtemp(path.join(tmpdir(), "holo-selftest-"));
   const checks: SelfTestResult["checks"] = { sandbox: cfg.sandbox };
   const lim = { timeoutMs: 60_000, cpuSeconds: 60, addressSpaceBytes: 3 * 1024 ** 3, maxFileBytes: 64 * 1024 ** 2, maxOpenFiles: 128, maxStdoutBytes: 1024 ** 2, maxStderrBytes: 16384 };
@@ -47,11 +49,31 @@ export async function mediaSelfTest(cfg: ToolConfig): Promise<SelfTestResult> {
     const timedOut = await runTool(cfg, "ffmpeg", ["-nostdin", "-v", "error", "-re", "-f", "lavfi", "-i", "testsrc2", "-t", "30", "-f", "null", "-"],
       { ...lim, timeoutMs: 500 }, { cwd: dir }).then(() => false, (e) => e instanceof ToolError && e.kind === "TIMEOUT");
     checks.timeout_kill = timedOut;
+
+    // HDR (HW4-B4): a 10-bit HLG BT.2020 HEVC clip is tone-mapped to SDR BT.709; HLG 75 % (reference white) must land near Y 220.
+    const hlg = path.join(dir, "hlg.mp4");
+    await runTool(cfg, "ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=0xBFBFBF:s=720x1280:r=30", "-t", "1", "-vf", "format=yuv420p10le",
+      "-c:v", "libx265", "-x265-params", "log-level=error:colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc", "-color_primaries", "bt2020",
+      "-color_trc", "arib-std-b67", "-colorspace", "bt2020nc", "-y", `file:${hlg}`], lim, { cwd: dir });
+    const hf = await probeFile(cfg, hlg, { cwd: dir });
+    await normalise(cfg, hlg, path.join(dir, "hlg-out.mp4"), hf, { tier: "STANDARD", cwd: dir });
+    const st = await planeStats(cfg, path.join(dir, "hlg-out.mp4"), { w: 64, h: 64, x: 0, y: 0 }, dir);
+    checks.hdr_tonemap = Math.abs(st.y - 220) <= 4;
+
+    // Inference (HW4-B4): pinned weights verify, the sandboxed matting child runs, and a clip without a person is not usable foreground.
+    if (o.modelsDir) {
+      for (const id of Object.keys(HOLO_MODELS) as ModelId[]) if (HOLO_MODELS[id].role === "production") await verifiedModelPath(o.modelsDir, id);
+      checks.models_verified = true;
+      const m = await runMatte(cfg, { src: path.join(dir, "out.mp4"), out: path.join(dir, "alpha.mkv"), facts: { width: 720, height: 1280, fps: 30 }, modelsDir: o.modelsDir, cwd: dir });
+      checks.inference = m.stats.frames === 60;
+      checks.no_person_rejected = !foregroundVerdict(m.stats).ok;
+      checks.inferMsPerFrame = Math.round(m.stats.inferMs / Math.max(1, m.stats.inferences));
+    }
   } catch (e) {
     checks.error = e instanceof ToolError ? `tool:${e.kind}` : (e as Error).name;
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-  const ok = Object.entries(checks).every(([k, v]) => k === "sandbox" || k === "normaliseMs" || v === true);
+  const ok = Object.entries(checks).every(([k, v]) => k === "sandbox" || k === "normaliseMs" || k === "inferMsPerFrame" || v === true);
   return { ok, checks };
 }

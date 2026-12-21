@@ -1,0 +1,14 @@
+export type Norm = "modnet" | "unit" | "imagenet" | "pphumanseg";
+export type Post = "clip" | "sigmoid" | "softmax2" | "prob2";
+export function axisWeights(src: number, dst: number): { lo: number; w: Float32Array }[];
+export function makeResampler(sw: number, sh: number, dw: number, dh: number): { run(src: ArrayLike<number>, ch: number, tmp?: Float32Array): Float32Array };
+export function toModelInput(rgb: ArrayLike<number>, w: number, h: number, norm: Norm, out?: Float32Array): Float32Array;
+export function toAlpha(data: ArrayLike<number>, w: number, h: number, post: Post): Float32Array;
+export function luma(rgb: ArrayLike<number>, n: number, out?: Float32Array): Float32Array;
+export function makeTemporalSmoother(n: number, o?: { kMin?: number; gainAlpha?: number; gainMotion?: number }): (raw: Float32Array, y: Float32Array) => Float32Array;
+export function boxMean(src: ArrayLike<number>, w: number, h: number, r: number): Float32Array;
+export function makeGuidedUpsampler(lw: number, lh: number, ow: number, oh: number, o?: { radius?: number; eps?: number }): (pLow: Float32Array, iLow: Float32Array, iOut: Float32Array | Uint8Array) => Uint8Array;
+export function makeBilinear(lw: number, lh: number, ow: number, oh: number): (src: ArrayLike<number>, out?: Float32Array) => Float32Array;
+export function countBlobs(alpha: ArrayLike<number>, w: number, h: number, minFrac?: number): number;
+export function frameStats(alpha: ArrayLike<number>, n: number): { coverage: number; meanAlpha: number; softFraction: number };
+export function staticFlicker(prevA: ArrayLike<number>, a: ArrayLike<number>, prevY: ArrayLike<number>, y: ArrayLike<number>, n: number, still?: number): number;

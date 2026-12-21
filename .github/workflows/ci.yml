@@ -71,7 +71,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - name: Install dependencies (onnxruntime-node's optional CUDA download skipped; its CPU runtime is in the npm package)
+        run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - name: Create the shadow database (CI service container only)
         run: PGPASSWORD=ci_only_password psql -h 127.0.0.1 -p 5433 -U mawica_app -d mawica_test -c 'CREATE DATABASE mawica_shadow'
       - name: Apply migrations to the CI database
