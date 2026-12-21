@@ -540,6 +540,11 @@ body {
 .hw-time { flex: none; width: 2.6rem; font-size: 0.75rem; font-variant-numeric: tabular-nums; color: rgb(255 248 244 / 0.72); }
 @media (max-width: 420px) { .hw-time { display: none; } .hw-btn-text { padding: 0 0.6rem; } .hw-controls { gap: 0.1rem; padding: 0.3rem 0.4rem; } }
 .hw-view { position: absolute; top: max(0.9rem, env(safe-area-inset-top)); right: 1rem; z-index: 20; min-height: 44px; padding: 0 0.5rem; font-size: 0.78rem; color: rgb(255 248 244 / 0.7); text-decoration: underline; text-underline-offset: 4px; }
+/* HW5: View in AR (above the player controls) and the controls inside AR (DOM overlay over the camera). */
+.hw-view.hw-ar-btn { top: auto; right: auto; left: 50%; bottom: calc(4.9rem + env(safe-area-inset-bottom)); transform: translateX(-50%); padding: 0 1.15rem; border-radius: 9999px; font-size: 0.82rem; font-weight: 600; color: #fff8f4; text-decoration: none; background: rgb(26 14 38 / 0.62); box-shadow: inset 0 0 0 1px rgb(244 195 113 / 0.5); backdrop-filter: blur(6px); }
+.hw-view.hw-ar-btn:disabled { opacity: 0.5; }
+.hw-view.hw-ar-btn[hidden] { display: none; }
+.hw-ar-controls { position: absolute; left: 50%; bottom: calc(1rem + env(safe-area-inset-bottom)); transform: translateX(-50%); display: flex; align-items: center; gap: 0.25rem; padding: 0.35rem 0.6rem; border-radius: 9999px; background: rgb(26 14 38 / 0.72); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.2); }
 .hw-status { position: absolute; left: 50%; top: 50%; z-index: 20; transform: translate(-50%, -50%); text-align: center; font-size: 0.9rem; color: rgb(255 248 244 / 0.85); max-width: 80vw; }
 
 .hw-message { position: absolute; left: 0; right: 0; bottom: 0; z-index: 30; max-height: 74dvh; overflow-y: auto; padding: 1.9rem 1.5rem calc(1.5rem + env(safe-area-inset-bottom)); text-align: center; border-radius: 1.75rem 1.75rem 0 0; background: linear-gradient(to top, rgb(14 8 24 / 0.97), rgb(30 19 50 / 0.93)); box-shadow: 0 -1px 0 rgb(244 195 113 / 0.25), 0 -30px 60px rgb(0 0 0 / 0.35); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); transform: translateY(105%); transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1); }

@@ -591,7 +591,7 @@ describe("authorised rendition delivery", () => {
     const info = await holoPlaybackInfo(m.id);
     expect(info).toMatchObject({ mediaId: m.id, holo: { width: 720, height: 1280 }, light: { width: 432, height: 768 }, flat: { width: 720, height: 1280 }, hasAudio: true });
     expect(JSON.stringify(info)).not.toMatch(/sha|key|attempt|\.mp4|[0-9a-f]{64}/i);
-    const html = renderToStaticMarkup(createElement(HoloWishExperience, { card: { mediaId: m.id, recipientName: "Ava", senderName: "Sam", message: "Hi there", greeting: "A HoloWish for you", premium: false, playback: { holo: info!.holo, light: info!.light, flat: info!.flat, durationMs: info!.durationMs, hasAudio: true } } }));
+    const html = renderToStaticMarkup(createElement(HoloWishExperience, { card: { mediaId: m.id, slug: "ava-test", recipientName: "Ava", senderName: "Sam", message: "Hi there", greeting: "A HoloWish for you", premium: false, playback: { holo: info!.holo, light: info!.light, flat: info!.flat, durationMs: info!.durationMs, hasAudio: true } } }));
     expect(html).toContain(`/api/holowish/media/${m.id}/poster.webp`);     // poster first
     expect(html).toContain(`/api/holowish/media/${m.id}/flat.mp4`);        // no-JavaScript fallback (noscript)
     expect(html).not.toContain("holo.mp4");                                 // nothing hologram downloads before "Open your wish"

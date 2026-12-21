@@ -7,6 +7,7 @@ import { Wordmark } from "@/components/brand/Wordmark";
 import { usePrefersReducedMotion } from "@/lib/useMediaQuery";
 import { probeWebGL } from "../premium3d/support";
 import { claimPlayback, releasePlayback } from "../video/mediaCoordinator";
+import { HoloArButton } from "./HoloArButton";
 import { STALLS_BEFORE_SWITCH, STALL_SWITCH_MS, browserConnection } from "../video/rendition";
 import { checkStackedFrame, formatClock, holoRenderer, initialHoloRendition, renditionFile, stackedPlane, type FallbackReason, type HoloRendition, type PlaneSize } from "./format";
 import type { HoloCanvasEvents } from "../premium3d/holowish/HoloDockCanvas";
@@ -16,7 +17,7 @@ const HoloDockCanvas = dynamic(() => import("../premium3d/holowish/HoloDockCanva
 const IS_PROD = process.env.NODE_ENV === "production";
 
 export type HoloWishCardData = {
-  mediaId: string; recipientName: string; senderName: string; message: string; greeting: string; premium: boolean;
+  mediaId: string; slug: string; recipientName: string; senderName: string; message: string; greeting: string; premium: boolean;
   playback: { holo: PlaneSize; light: PlaneSize; flat: PlaneSize; durationMs: number; hasAudio: boolean };
 };
 type Source = HoloRendition | "flat";
@@ -35,7 +36,7 @@ type Source = HoloRendition | "flat";
  * Every byte comes from the same-origin authorised rendition route (HW4-B5); no storage URL ever reaches the page.
  */
 export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; footer?: React.ReactNode }) {
-  const { mediaId, recipientName, senderName, message, greeting, playback } = card;
+  const { mediaId, slug, recipientName, senderName, message, greeting, playback } = card;
   const src = useCallback((name: string) => `/api/holowish/media/${mediaId}/${name}`, [mediaId]);
   const prefersReduced = usePrefersReducedMotion();
   const [webgl, setWebgl] = useState<boolean | null>(null);
@@ -53,7 +54,8 @@ export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; f
   const [visible, setVisible] = useState(true);
   const [needsTap, setNeedsTap] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [dev, setDev] = useState<{ renderer?: string; rendition?: string; motion?: string; stats: boolean }>({ stats: false });
+  const [arActive, setArActive] = useState(false); // the card's own HoloDock rests while the recipient is in AR
+  const [dev, setDev] = useState<{ renderer?: string; rendition?: string; motion?: string; xr?: string; stats: boolean }>({ stats: false });
   const reduced = prefersReduced || dev.motion === "reduced"; // ?motion=reduced: development-only stand-in for the OS setting
   const video = useRef<HTMLVideoElement | null>(null);
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null); // the canvas needs the element as a render input
@@ -67,7 +69,7 @@ export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; f
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    const d = { renderer: !IS_PROD ? q.get("renderer") ?? undefined : undefined, rendition: !IS_PROD ? q.get("rendition") ?? undefined : undefined, motion: !IS_PROD ? q.get("motion") ?? undefined : undefined, stats: !IS_PROD || q.has("holostats") };
+    const d = { renderer: !IS_PROD ? q.get("renderer") ?? undefined : undefined, rendition: !IS_PROD ? q.get("rendition") ?? undefined : undefined, motion: !IS_PROD ? q.get("motion") ?? undefined : undefined, xr: !IS_PROD ? q.get("xr") ?? undefined : undefined, stats: !IS_PROD || q.has("holostats") };
     setDev(d); // eslint-disable-line react-hooks/set-state-in-effect -- one-time read of the URL on the client
     setWebgl(d.renderer === "fallback" ? false : probeWebGL());
   }, []);
@@ -195,6 +197,13 @@ export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; f
     if (video.current?.dataset.source) switchSource(initialHoloRendition(browserConnection()));
   };
 
+  /** AR plays the same video element; entering it from the simple view returns to the HoloDock view (the hologram file) afterwards. */
+  const onArActive = (active: boolean) => {
+    setArActive(active);
+    if (active) { setMessageOpen(false); if (fallback === "chosen") holoView(); }
+  };
+  const playForAr = () => { const v = video.current; if (!v) return; claimPlayback(v); setNeedsTap(false); holdForPerson.current = false; v.play().catch(() => setNeedsTap(true)); };
+
   const showCanvas = phase !== "cover" && (renderer === "webgl" || renderer === "webgl-static") && !!videoEl;
   const portrait = playback.flat.height >= playback.flat.width;
   const stateLabel = renderer === "pending" ? "pending" : renderer;
@@ -235,7 +244,7 @@ export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; f
 
       {showCanvas && videoEl && (
         <div className="hw-stage" aria-hidden>
-          <HoloDockCanvas video={videoEl} openedAt={openedAt} mode={renderer === "webgl" ? "play" : "static"} enabled={visible} mobile={mobile} events={events} publishStats={dev.stats} />
+          <HoloDockCanvas video={videoEl} openedAt={openedAt} mode={renderer === "webgl" ? "play" : "static"} enabled={visible && !arActive} mobile={mobile} events={events} publishStats={dev.stats} />
         </div>
       )}
 
@@ -280,6 +289,7 @@ export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; f
               ? (fallback === "chosen" || fallback === "low-performance") && <button type="button" className="hw-view" onClick={holoView}>HoloDock view</button>
               : <button type="button" className="hw-view" onClick={simpleView}>Simple view</button>
           )}
+          {webgl && !failed && <HoloArButton slug={slug} video={videoEl} fallback={fallback} reduced={reduced} forcedRoute={dev.xr === "emulate" ? "webxr" : undefined} onActive={onArActive} playVideo={playForAr} toggleMute={toggleMute} hideButton={messageOpen} />}
         </>
       )}
 

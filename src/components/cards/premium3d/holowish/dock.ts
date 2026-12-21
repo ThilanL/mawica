@@ -15,7 +15,24 @@ const LEDS = 48;
 export type DockState = { dock: number; leds: number; ledSweep: number; beam: number; person: number; time: number; fx: number };
 export type HoloDock = { group: THREE.Group; beam: THREE.Mesh; update(s: DockState): void; dispose(): void };
 
-const BRAND = { midnight: "#2a1b3d", plum: "#1c1230", lavender: "#9c7edb", rose: "#d969a3", gold: "#f4c371", ivory: "#fff8f4" };
+export const BRAND = { midnight: "#2a1b3d", plum: "#1c1230", lavender: "#9c7edb", rose: "#d969a3", gold: "#f4c371", ivory: "#fff8f4" };
+
+/**
+ * Finishes of the same dock. "midnight" (HW4-B6, the card page): lacquered plum on the dark stage. "pearl" (HW5, AR): pearl-white lacquer with
+ * the same gold metal, so the dock sits naturally in a real, lit room and the official dark-plum letters read clearly on it.
+ */
+export type DockFinish = "midnight" | "pearl";
+export const DOCK_FINISH: Record<DockFinish, { plinth: string; metalness: number; roughness: number; glass: string }> = {
+  midnight: { plinth: BRAND.plum, metalness: 0.35, roughness: 0.32, glass: "#120a1e" },
+  pearl: { plinth: "#f3eee9", metalness: 0.12, roughness: 0.26, glass: "#1a1226" },
+};
+
+/** Shared geometry (also used by the Quick Look model, dock-model.ts): lathe profile, gold bands [radius, y, tube], logo band. */
+export const DOCK_PROFILE: readonly (readonly [number, number])[] = [[0, 0], [1.02, 0], [1.06, 0.02], [1.07, 0.06], [1.04, 0.2], [1.0, 0.26], [0.97, 0.285], [0.95, DOCK_TOP], [0, DOCK_TOP]];
+export const DOCK_BANDS: readonly (readonly [number, number, number])[] = [[1.045, 0.205, 0.012], [0.965, 0.29, 0.009], [1.065, 0.05, 0.008]];
+/** The band follows the plinth's slope (r 1.067 at y 0.07 to 1.045 at y 0.18) just outside it; the arc keeps the asset's 2000:560 aspect. */
+export const DOCK_LOGO = { rTop: 1.049, rBottom: 1.07, h: 0.11, y: 0.125, arc: (0.11 * (2000 / 560)) / 1.058 };
+export const DOCK_LEDS = { count: LEDS, radius: 0.8 };
 
 function radialTexture(stops: [number, string][], size = 256) {
   const c = document.createElement("canvas"); c.width = c.height = size;
@@ -49,26 +66,28 @@ void main() {
   gl_FragColor = vec4(col * i, i);
 }`;
 
-export function createHoloDock(opts: { mobile: boolean; logoUrl?: string; particles?: number }): HoloDock {
+/** `pointScale`: the world scale the dock is shown at (point sprites ignore their parent's scale; AR shows the dock in metres). */
+export function createHoloDock(opts: { mobile: boolean; logoUrl?: string; particles?: number; finish?: DockFinish; pointScale?: number }): HoloDock {
+  const finish = DOCK_FINISH[opts.finish ?? "midnight"];
   const disposables: { dispose(): void }[] = [];
   const keep = <T extends { dispose(): void }>(x: T) => { disposables.push(x); return x; };
   const group = new THREE.Group(); group.name = "mawica-holodock";
 
   // Plinth: lathe profile (radius, height) with soft chamfers.
-  const profile = [[0, 0], [1.02, 0], [1.06, 0.02], [1.07, 0.06], [1.04, 0.2], [1.0, 0.26], [0.97, 0.285], [0.95, DOCK_TOP], [0, DOCK_TOP]].map(([r, y]) => new THREE.Vector2(r, y));
-  const plinthMat = keep(new THREE.MeshPhysicalMaterial({ color: BRAND.plum, metalness: 0.35, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.08, envMapIntensity: 1.0 }));
+  const profile = DOCK_PROFILE.map(([r, y]) => new THREE.Vector2(r, y));
+  const plinthMat = keep(new THREE.MeshPhysicalMaterial({ color: finish.plinth, metalness: finish.metalness, roughness: finish.roughness, clearcoat: 1, clearcoatRoughness: 0.08, envMapIntensity: 1.0 }));
   const plinth = new THREE.Mesh(keep(new THREE.LatheGeometry(profile, opts.mobile ? 72 : 128)), plinthMat);
   group.add(plinth);
 
   // Gold bands.
   const goldMat = keep(new THREE.MeshPhysicalMaterial({ color: BRAND.gold, metalness: 1, roughness: 0.22, envMapIntensity: 1.25 }));
-  for (const [r, y, tube] of [[1.045, 0.205, 0.012], [0.965, 0.29, 0.009], [1.065, 0.05, 0.008]] as const) {
+  for (const [r, y, tube] of DOCK_BANDS) {
     const band = new THREE.Mesh(keep(new THREE.TorusGeometry(r, tube, 12, opts.mobile ? 96 : 160)), goldMat);
     band.rotation.x = Math.PI / 2; band.position.y = y; group.add(band);
   }
 
   // Smoked glass top.
-  const glass = new THREE.Mesh(keep(new THREE.CircleGeometry(0.95, 96)), keep(new THREE.MeshPhysicalMaterial({ color: "#120a1e", metalness: 0.2, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.03, envMapIntensity: 1.4 })));
+  const glass = new THREE.Mesh(keep(new THREE.CircleGeometry(0.95, 96)), keep(new THREE.MeshPhysicalMaterial({ color: finish.glass, metalness: 0.2, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.03, envMapIntensity: 1.4 })));
   glass.rotation.x = -Math.PI / 2; glass.position.y = DOCK_TOP + 0.001; group.add(glass);
 
   // LED ring: instanced, each LED's colour carries its brightness (additive, so off = black = invisible).
@@ -78,7 +97,7 @@ export function createHoloDock(opts: { mobile: boolean; logoUrl?: string; partic
   const m4 = new THREE.Matrix4();
   for (let i = 0; i < LEDS; i++) {
     const a = (i / LEDS) * Math.PI * 2;
-    m4.makeTranslation(Math.sin(a) * 0.8, DOCK_TOP + 0.012, Math.cos(a) * 0.8);
+    m4.makeTranslation(Math.sin(a) * DOCK_LEDS.radius, DOCK_TOP + 0.012, Math.cos(a) * DOCK_LEDS.radius);
     leds.setMatrixAt(i, m4); leds.setColorAt(i, new THREE.Color(0, 0, 0));
   }
   group.add(leds);
@@ -98,11 +117,10 @@ export function createHoloDock(opts: { mobile: boolean; logoUrl?: string; partic
   if (opts.logoUrl) {
     const tex = keep(new THREE.TextureLoader().load(opts.logoUrl));
     tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
-    // The band follows the plinth's slope (r 1.067 at y 0.07 to 1.045 at y 0.18) just outside it; the arc keeps the asset's 2000:560 aspect.
-    const h = 0.11, arc = (h * (2000 / 560)) / 1.058;
-    const geo = keep(new THREE.CylinderGeometry(1.049, 1.07, h, 48, 1, true, -arc / 2, arc));
+    const { rTop, rBottom, h, arc } = DOCK_LOGO;
+    const geo = keep(new THREE.CylinderGeometry(rTop, rBottom, h, 48, 1, true, -arc / 2, arc));
     logoMat = keep(new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }));
-    const logo = new THREE.Mesh(geo, logoMat); logo.position.y = 0.125; group.add(logo);
+    const logo = new THREE.Mesh(geo, logoMat); logo.position.y = DOCK_LOGO.y; group.add(logo);
   }
 
   // Floor: contact shadow and a soft pool of light.
@@ -130,7 +148,7 @@ export function createHoloDock(opts: { mobile: boolean; logoUrl?: string; partic
   const pos = new Float32Array(count * 3);
   const pGeo = keep(new THREE.BufferGeometry()); pGeo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   const dotTex = keep(radialTexture([[0, "rgba(255,246,230,1)"], [0.35, "rgba(244,195,113,0.6)"], [1, "rgba(244,195,113,0)"]], 64));
-  const pMat = keep(new THREE.PointsMaterial({ map: dotTex, size: opts.mobile ? 0.05 : 0.04, sizeAttenuation: true, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+  const pMat = keep(new THREE.PointsMaterial({ map: dotTex, size: (opts.mobile ? 0.05 : 0.04) * (opts.pointScale ?? 1), sizeAttenuation: true, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
   const points = new THREE.Points(pGeo, pMat); points.position.y = DOCK_TOP; points.renderOrder = 2; group.add(points);
 
   const ledColor = new THREE.Color();

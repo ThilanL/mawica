@@ -40,7 +40,7 @@ export default async function CardPage({ params }: { params: Promise<{ slug: str
     return (
       <main className="bg-midnight">
         <HoloWishExperience
-          card={{ mediaId: playback.mediaId, recipientName: card.recipientName, senderName: card.senderName, message: card.message, greeting: t.greeting, premium: t.tier === "PREMIUM", playback: { holo: playback.holo, light: playback.light, flat: playback.flat, durationMs: playback.durationMs, hasAudio: playback.hasAudio } }}
+          card={{ mediaId: playback.mediaId, slug: card.slug, recipientName: card.recipientName, senderName: card.senderName, message: card.message, greeting: t.greeting, premium: t.tier === "PREMIUM", playback: { holo: playback.holo, light: playback.light, flat: playback.flat, durationMs: playback.durationMs, hasAudio: playback.hasAudio } }}
           footer={<><Link href="/create" className="text-ivory/70 underline underline-offset-4 hover:text-ivory">Make your own</Link><ReportCard slug={card.slug} /></>}
         />
       </main>
