@@ -1,5 +1,6 @@
 import "server-only";
 import { Prisma } from "@/generated/prisma/client";
+import { premiumEntitlementPolicy } from "@/modules/templates/registry";
 import { accountRef, ensurePeriodGrants, InsufficientCreditsError, reserveCredits, settleReservation, type Tx } from "@/modules/wallet/engine";
 
 /**
@@ -25,7 +26,10 @@ export async function revalidateReservation(
   await tx.$executeRaw`SAVEPOINT entitlement_swap`;
   try {
     const key = `swap_${d.deliveryId.replace(/-/g, "")}`;
-    const r = await reserveCredits(tx, account, { key, request: { replaces: d.reservationId }, premium: d.premium, now });
+    // HW7: the replacement credit follows the card's own premium policy (read from the stored card, never from a request): a HoloWish
+    // card is never re-backed by the welcome gift or unpaid plan credit. Other cards are unchanged (ANY_PREMIUM).
+    const [card] = await tx.$queryRaw<{ templateKey: string }[]>`SELECT "templateKey" FROM "Card" WHERE id = ${d.cardId}::uuid`;
+    const r = await reserveCredits(tx, account, { key, request: { replaces: d.reservationId }, premium: d.premium, now, premiumPolicy: card ? premiumEntitlementPolicy(card.templateKey) : "PAID_PREMIUM" }); // no card: fail closed
     const [n] = await tx.$queryRaw<{ unlimited: boolean; status: string }[]>`SELECT unlimited, status::text AS status FROM "CreditReservation" WHERE id = ${r.reservationId}::uuid`;
     if (r.replay || n.unlimited || n.status !== "HELD") throw new InsufficientCreditsError(d.premium ? "PREMIUM" : "TOTAL");
     await tx.$executeRaw`SELECT set_config('mawica.entitlement_swap', ${d.reservationId}, true)`;

@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
+import { entitleWithPass } from "./helpers/holowish-fixtures";
 import { HOLO_CONSENT } from "@/modules/holowish/consent";
 import { filesystemHoloStore } from "@/modules/holowish/store-fs";
 import { verifyManifest } from "@/modules/holowish/manifest";
@@ -78,11 +79,12 @@ describe.skipIf(!media)("HoloWish end to end (real FFmpeg and model)", () => {
     const u = { id, email: `${id}@holo-e2e.example.test`, emailVerified: true };
     await db.user.create({ data: { id, name: "", email: u.email, emailVerified: true } });
     users.push(id);
+    await entitleWithPass(u); // HW7: HoloWish needs a paid entitlement before any upload is processed (one sandbox AUD 2.99 pass)
     session.user = u;
     const file = readFileSync(fixture);
 
     // 1. Upload through the routes.
-    const init = await initiateRoute(req("/api/holowish/uploads", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": randomUUID().replace(/-/g, "") }, body: JSON.stringify({ tier: "STANDARD", contentType: "video/mp4", byteSize: file.length, consent: { version: HOLO_CONSENT.version, accepted: true } }) }));
+    const init = await initiateRoute(req("/api/holowish/uploads", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": randomUUID().replace(/-/g, "") }, body: JSON.stringify({ tier: "PREMIUM", contentType: "video/mp4", byteSize: file.length, consent: { version: HOLO_CONSENT.version, accepted: true } }) }));
     expect(init.status).toBe(201);
     const view = await init.json();
     expect(view.stage).toBe("uploading");
@@ -120,10 +122,12 @@ describe.skipIf(!media)("HoloWish end to end (real FFmpeg and model)", () => {
     // 5. Publish through the existing card route and wallet.
     session.user = u;
     const before = await walletSummary(u);
-    const pub = await cardsPost(req("/api/cards", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": randomUUID().replace(/-/g, "") }, body: JSON.stringify({ templateKey: "holowish", recipientName: "Ava", senderName: "Sam", message: "Happy birthday!", musicTrackId: "none", mediaId: view.id, website: "" }) }));
+    const pub = await cardsPost(req("/api/cards", { method: "POST", headers: { "content-type": "application/json", "idempotency-key": randomUUID().replace(/-/g, "") }, body: JSON.stringify({ templateKey: "holowish-premium", recipientName: "Ava", senderName: "Sam", message: "Happy birthday!", musicTrackId: "none", mediaId: view.id, website: "" }) }));
     expect(pub.status).toBe(201);
     const { slug } = await pub.json();
-    expect((await walletSummary(u)).sends.remaining).toBe(before.sends.remaining - 1);
+    const after = await walletSummary(u);
+    expect(after.premium.passes).toBe(before.premium.passes - 1); // HW7: the purchased pass pays (existing pass rule: the pass alone)
+    expect(after.premium.welcomeCredit).toBe(before.premium.welcomeCredit); // the welcome credit is never used for HoloWish
     expect((await getPublishedCard(slug))?.media).toMatchObject({ id: view.id, kind: "HOLO_VIDEO" });
 
     // 6. Retrieve as the recipient (no session): ranged and whole, verified against the manifest.

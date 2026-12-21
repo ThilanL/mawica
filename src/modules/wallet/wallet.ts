@@ -85,7 +85,9 @@ export type WalletSummary = {
    * `remaining` is the allowance only (period + welcome). `passes` counts bought premium passes that can still be spent;
    * `passesForAnyCard` is the part not currently set aside (earmarked) for one specific card. Display only: the engine decides spending.
    */
-  premium: { perPeriodLimit: number; remaining: number; welcomeCredit: number; periodCredit: number; passes: number; passesForAnyCard: number };
+  premium: { perPeriodLimit: number; remaining: number; welcomeCredit: number; periodCredit: number; passes: number; passesForAnyCard: number; paidMembershipCredit: number };
+  /** HW7 display hint only (the server re-decides at upload and at publication): an entitlement HoloWish accepts appears to be available. */
+  holowishEligible: boolean;
   schedulingMonthsAhead: number | null;
   /** Unlimited membership (explicit entitlement, no balance). When true, `sends` and `premium.perPeriodLimit` are not limits. */
   unlimited: boolean;
@@ -109,7 +111,8 @@ export async function walletSummary(user: { id: string; email: string; emailVeri
       plan: { key: entitlements.planKey, name: entitlements.name, purchasable: entitlements.purchasable },
       period: { start: period.start.toISOString(), end: period.end.toISOString(), nextReset: period.end.toISOString() },
       sends: { limit: entitlements.sendsTotal, used: Math.max(0, entitlements.sendsTotal - remaining), remaining },
-      premium: { perPeriodLimit: entitlements.sendsPremium, remaining: b.premium, welcomeCredit: b.premiumFromWelcome, periodCredit: b.premiumFromPeriod, passes: b.passes, passesForAnyCard: Math.min(b.passes, general?.n ?? 0) },
+      premium: { perPeriodLimit: entitlements.sendsPremium, remaining: b.premium, welcomeCredit: b.premiumFromWelcome, periodCredit: b.premiumFromPeriod, passes: b.passes, passesForAnyCard: Math.min(b.passes, general?.n ?? 0), paidMembershipCredit: b.premiumFromPaidMembership },
+      holowishEligible: entitlements.unlimited === true || b.passes > 0 || (b.premiumFromPaidMembership > 0 && remaining > 0),
       schedulingMonthsAhead: entitlements.scheduleMonthsAhead,
       unlimited: entitlements.unlimited === true,
     };

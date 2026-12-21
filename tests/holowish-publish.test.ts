@@ -10,6 +10,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { db } from "@/lib/db";
+import { HOLOWISH_ENTITLEMENT_MESSAGE } from "@/modules/holowish/copy";
+import { entitleWithPass, seededUpload } from "./helpers/holowish-fixtures";
 import type { Prisma } from "@/generated/prisma/client";
 import { filesystemHoloStore } from "@/modules/holowish/store-fs";
 import { azureBlobHoloStore } from "@/modules/holowish/store-azure";
@@ -19,7 +21,7 @@ import { publishedKey, RENDITION_NAMES } from "@/modules/holowish/paths";
 import { verifyManifest, type RenditionName } from "@/modules/holowish/manifest";
 import { parseRange } from "@/modules/holowish/delivery";
 import { HOLOWISH_GATES, holowishPublishingOpen } from "@/modules/holowish/flags";
-import { cancelUpload, completeUpload, initiateUpload, putChunk, uploadStatus } from "@/modules/holowish/upload";
+import { cancelUpload, completeUpload, putChunk, uploadStatus } from "@/modules/holowish/upload";
 import { claimNext, finaliseRendered, WORKER_POLICY } from "@/modules/holowish/worker/jobs";
 import { publishOwnedCard } from "@/modules/wallet/publish";
 import { walletSummary } from "@/modules/wallet/wallet";
@@ -31,7 +33,7 @@ import { removePersonalData } from "@/modules/account/deletion";
 import { postgresMediaStore } from "@/modules/media/store";
 import { createSchedule, ScheduleValidationError } from "@/modules/scheduling/service";
 import { templateAvailability, availabilityContext, TemplateUnavailableError } from "@/modules/templates/availability";
-import { cardTitle, isAnyTemplateKey, MEDIA_TEMPLATE_KEYS, PREMIUM_TEMPLATE_KEYS, templateMediaKind, templateTier } from "@/modules/templates/registry";
+import { cardTitle, HOLOWISH_OFFERED_KEYS, isAnyTemplateKey, MEDIA_TEMPLATE_KEYS, premiumEntitlementPolicy, PREMIUM_TEMPLATE_KEYS, templateMediaKind, templateTier } from "@/modules/templates/registry";
 import { HoloWishExperience } from "@/components/cards/holowish/HoloWishExperience";
 import { holoPlaybackInfo } from "@/modules/holowish/playback";
 
@@ -65,11 +67,13 @@ const ip = () => `198.51.100.${(++ipN % 240) + 1}`;
 const key = () => randomUUID().replace(/-/g, "");
 type U = { id: string; email: string; emailVerified: boolean };
 
-async function mkUser(o: { verified?: boolean } = {}): Promise<U> {
+/** HW7: HoloWish needs a paid entitlement, so test users hold one verified sandbox Premium pass unless `entitled: false`. */
+async function mkUser(o: { verified?: boolean; entitled?: boolean } = {}): Promise<U> {
   const id = randomUUID();
   const u = { id, email: `${id}@holo-b5.example.test`, emailVerified: o.verified ?? true };
   await db.user.create({ data: { id, name: "", email: u.email, emailVerified: u.emailVerified } });
   users.push(id);
+  if (o.entitled !== false) await entitleWithPass(u);
   return u;
 }
 function mp4(size: number): Buffer {
@@ -82,9 +86,11 @@ const fencedSql = (fence: bigint, q: (tx: Prisma.TransactionClient) => Promise<u
   db.$transaction(async (tx) => { await tx.$queryRaw`SELECT set_config('mawica.holo_fence', ${fence.toString()}, true)`; return q(tx); });
 
 /** Uploads, then drives the media to READY through the real fenced worker transactions, with synthetic (but hashed) rendition files. */
-async function readyMedia(u: U, tier: "STANDARD" | "PREMIUM" = "STANDARD", o: { durationMs?: number } = {}) {
+// HW7: Premium by default (Standard HoloWish is retired; STANDARD here is legacy media). The upload row is seeded, so the account's
+// wallet is untouched and publish-time rules are tested on their own; the real upload path is covered in holowish-upload.test.ts.
+async function readyMedia(u: U, tier: "STANDARD" | "PREMIUM" = "PREMIUM", o: { durationMs?: number } = {}) {
   const src = mp4(3000);
-  const m = await initiateUpload(u, { tier, contentType: "video/mp4", byteSize: src.length, consent: { version: consentState.version, accepted: true } }, { idempotencyKey: key(), ip: ip() });
+  const m = await seededUpload(u, { tier, byteSize: src.length });
   await putChunk(u, m.id, "0", async () => src, store);
   await completeUpload(u, m.id, store);
   const c = await claimNext(`b5-${m.id.slice(0, 8)}`, WORKER_POLICY, { mediaId: m.id });
@@ -164,21 +170,21 @@ describe("HoloWish publishing gate (local test environments only)", () => {
 
   it("availability refuses HoloWish templates while the gate is closed, and publishing refuses before any credit or media is touched", async () => {
     delete process.env.MAWICA_HOLOWISH_PUBLISHING;
-    expect(templateAvailability("holowish", availabilityContext())).toEqual({ ok: false, reason: "GATED" });
+    expect(templateAvailability("holowish", availabilityContext())).toEqual({ ok: false, reason: "RETIRED" }); // HW7: retired in every environment
     expect(templateAvailability("holowish-premium", availabilityContext())).toEqual({ ok: false, reason: "GATED" });
     const u = await mkUser();
     process.env.MAWICA_HOLOWISH_PUBLISHING = "on";
     const m = await readyMedia(u);
     delete process.env.MAWICA_HOLOWISH_PUBLISHING;
     const before = await balance(u);
-    const res = await postCard(u, card("holowish", m.id));
+    const res = await postCard(u, card("holowish-premium", m.id));
     expect(res.status).toBe(400);
     expect((await res.json()).code).toBe("TEMPLATE_UNAVAILABLE");
     expect(await balance(u)).toEqual(before);
     expect((await mediaRow(m.id))?.cardId).toBeNull();
     process.env.MAWICA_DEPLOY_ENV = "staging";
     process.env.MAWICA_HOLOWISH_PUBLISHING = "on";
-    expect(templateAvailability("holowish", availabilityContext())).toEqual({ ok: false, reason: "GATED" });
+    expect(templateAvailability("holowish-premium", availabilityContext())).toEqual({ ok: false, reason: "GATED" });
   });
 
   it("registry: HoloWish stays out of the existing scene, premium and photo lists; tier and media kind come from the server", () => {
@@ -187,7 +193,10 @@ describe("HoloWish publishing gate (local test environments only)", () => {
     expect(isAnyTemplateKey("holowish")).toBe(false);
     expect([templateTier("holowish"), templateTier("holowish-premium")]).toEqual(["STANDARD", "PREMIUM"]);
     expect([templateMediaKind("holowish"), templateMediaKind("holowish-premium"), templateMediaKind("lumis-wish-cinema"), templateMediaKind("snow-globe")]).toEqual(["HOLO_VIDEO", "HOLO_VIDEO", "IMAGE", null]);
-    expect(cardTitle("holowish-premium")).toBe("HoloWish Premium");
+    expect(cardTitle("holowish-premium")).toBe("HoloWish"); // HW7: the one HoloWish offered, shown as Premium
+    expect(cardTitle("holowish")).toBe("HoloWish (Standard)"); // retired; kept for cards that already exist
+    expect([...HOLOWISH_OFFERED_KEYS]).toEqual(["holowish-premium"]);
+    expect([premiumEntitlementPolicy("holowish-premium"), premiumEntitlementPolicy("holowish"), premiumEntitlementPolicy("lumis-wish"), premiumEntitlementPolicy("lumis-wish-cinema")]).toEqual(["PAID_PREMIUM", "PAID_PREMIUM", "ANY_PREMIUM", "ANY_PREMIUM"]);
   });
 
   it("scheduling refuses HoloWish cards in every environment (immediate publishing only in this phase)", async () => {
@@ -246,58 +255,64 @@ describe("HTTP Range parsing (pure)", () => {
 describe("publishing a HoloWish card through the existing wallet transaction", () => {
   it("publishes READY media via POST /api/cards: one card, media attached atomically, existing credit settled; replays are idempotent", async () => {
     const u = await mkUser();
+    await entitleWithPass(u); // a second pass, so the final double-attach check below is about the media, not the balance
     const m = await readyMedia(u);
     const before = await balance(u);
     const k = key();
-    const res = await postCard(u, card("holowish", m.id), k);
+    const res = await postCard(u, card("holowish-premium", m.id), k);
     expect(res.status).toBe(201);
     const out = await res.json();
     expect(out.url).toBe(`${ORIGIN}/c/${out.slug}`);
     const row = await db.card.findUniqueOrThrow({ where: { slug: out.slug }, include: { media: true } });
-    expect(row).toMatchObject({ templateKey: "holowish", tier: "STANDARD", status: "PUBLISHED", musicTrackId: "none", ownerId: u.id });
+    expect(row).toMatchObject({ templateKey: "holowish-premium", tier: "PREMIUM", status: "PUBLISHED", musicTrackId: "none", ownerId: u.id });
     expect(row.media).toMatchObject({ id: m.id, kind: "HOLO_VIDEO", holoStatus: "READY" });
     expect(row.media?.attachedAt).not.toBeNull();
-    expect(await balance(u)).toEqual({ ...before, total: before.total - 1 });
+    expect(await balance(u)).toEqual({ ...before, passes: before.passes - 1 });
     // Same key and request: the same card, nothing spent again. Same key, different request: refused.
-    const again = await postCard(u, card("holowish", m.id), k);
+    const again = await postCard(u, card("holowish-premium", m.id), k);
     expect(again.status).toBe(200);
     expect((await again.json()).slug).toBe(out.slug);
-    expect((await postCard(u, { ...card("holowish", m.id), message: "changed" }, k)).status).toBe(422);
-    expect(await balance(u)).toEqual({ ...before, total: before.total - 1 });
+    expect((await postCard(u, { ...card("holowish-premium", m.id), message: "changed" }, k)).status).toBe(422);
+    expect(await balance(u)).toEqual({ ...before, passes: before.passes - 1 });
     expect(await db.card.count({ where: { ownerId: u.id } })).toBe(1);
     // The upload view no longer offers a preview once attached, and attached media cannot be cancelled.
     expect((await uploadStatus(u, m.id))).toMatchObject({ attached: true, stage: "ready", preview: null });
     expect(await cancelUpload(u, m.id, { ip: ip() }).then(() => "OK", (e: { code?: string }) => e.code)).toBe("ATTACHED");
     // A published card cannot take a second card's media slot: the same media cannot be attached twice.
-    expect(await code(publish(u, "holowish", m.id))).toBe("NOT_AVAILABLE");
+    expect(await code(publish(u, "holowish-premium", m.id))).toBe("NOT_AVAILABLE");
   });
 
-  it("uses the existing Premium rules unchanged: holowish-premium spends 1 card + 1 premium credit (the welcome credit too, for now)", async () => {
-    const u = await mkUser({ verified: true });
+  it("HW7: the free welcome Premium credit never pays for HoloWish: 402 with the required message, welcome credit and media untouched", async () => {
+    const u = await mkUser({ verified: true, entitled: false });
     const m = await readyMedia(u, "PREMIUM", { durationMs: 25_000 });
     const before = await balance(u);
-    expect(before.premium).toBeGreaterThanOrEqual(1); // the free plan's welcome Premium credit (its exclusion for HoloWish is a later phase)
-    const out = await publish(u, "holowish-premium", m.id);
-    expect(out.replay).toBe(false);
-    expect(await balance(u)).toEqual({ ...before, total: before.total - 1, premium: before.premium - 1 });
-    expect((await db.card.findUniqueOrThrow({ where: { slug: out.slug } })).tier).toBe("PREMIUM");
-  });
-
-  it("insufficient premium credit: 402, no card, nothing attached, nothing spent", async () => {
-    const u = await mkUser({ verified: false });
-    const m = await readyMedia(u, "PREMIUM");
-    const before = await balance(u);
-    if (before.premium > 0) throw new Error(`fixture assumption: an unverified free account has no premium credit (has ${before.premium})`);
+    expect(before.premium).toBe(1); // the free plan's welcome Premium credit
     const res = await postCard(u, card("holowish-premium", m.id));
     expect(res.status).toBe(402);
-    expect((await res.json()).code).toBe("INSUFFICIENT_PREMIUM_CREDITS");
+    expect(await res.json()).toEqual({ error: HOLOWISH_ENTITLEMENT_MESSAGE, code: "HOLOWISH_PREMIUM_REQUIRED" });
+    expect(await balance(u)).toEqual(before);
+    expect((await mediaRow(m.id))?.cardId).toBeNull();
+    expect(await db.card.count({ where: { ownerId: u.id } })).toBe(0);
+    // The same account can still use the welcome credit for an ordinary Premium card.
+    await publish(u, "lumis-wish", undefined);
+    expect(await balance(u)).toEqual({ ...before, total: before.total - 1, premium: 0 });
+  });
+
+  it("no Premium entitlement at all: 402, no card, nothing attached, nothing spent", async () => {
+    const u = await mkUser({ verified: false, entitled: false });
+    const m = await readyMedia(u, "PREMIUM");
+    const before = await balance(u);
+    if (before.premium > 0 || before.passes > 0) throw new Error(`fixture assumption: an unverified free account has no premium credit (has ${before.premium})`);
+    const res = await postCard(u, card("holowish-premium", m.id));
+    expect(res.status).toBe(402);
+    expect((await res.json()).code).toBe("HOLOWISH_PREMIUM_REQUIRED");
     expect(await balance(u)).toEqual(before);
     expect((await mediaRow(m.id))?.cardId).toBeNull();
     expect(await db.card.count({ where: { ownerId: u.id } })).toBe(0);
   });
 
-  it("an existing paid premium pass publishes holowish-premium exactly like any premium card", async () => {
-    const u = await mkUser({ verified: false });
+  it("a purchased AUD 2.99 Premium pass publishes HoloWish exactly like any premium card", async () => {
+    const u = await mkUser({ verified: false, entitled: false });
     const acc = await db.$transaction((tx) => import("@/modules/wallet/wallet").then((w) => w.ensureWallet(tx, u, new Date())));
     const order = await db.billingOrder.create({ data: { accountId: acc.id, kind: "PREMIUM_PASS", catalogueCode: "premium_card", quantity: 1, amountTotal: 299, status: "PAID", idempotencyKey: key(), requestHash: "h", livemode: false } });
     const [g] = await db.$transaction((tx) => grantPremiumPasses(tx, { orderId: order.id, paidAt: new Date(), actor: { type: "SYSTEM", id: "vitest" } }));
@@ -311,21 +326,23 @@ describe("publishing a HoloWish card through the existing wallet transaction", (
     expect((await mediaRow(m.id))?.cardId).not.toBeNull();
   });
 
-  it("insufficient regular credits: 402 and the media stays unattached", async () => {
-    const u = await mkUser();
+  it("no cards left this period and no pass: 402 with the HoloWish message; a pass still publishes (existing pass rule)", async () => {
+    const u = await mkUser({ entitled: false });
     for (let i = 0; i < 10; i++) await publish(u, "snow-globe", undefined); // the free allowance (10)
     const m = await readyMedia(u);
-    const res = await postCard(u, card("holowish", m.id));
+    const res = await postCard(u, card("holowish-premium", m.id));
     expect(res.status).toBe(402);
-    expect((await res.json()).code).toBe("INSUFFICIENT_CREDITS");
+    expect((await res.json()).code).toBe("HOLOWISH_PREMIUM_REQUIRED");
     expect((await mediaRow(m.id))?.cardId).toBeNull();
+    await entitleWithPass(u);
+    expect(await code(publish(u, "holowish-premium", m.id))).toBe("OK");
   });
 
   it("refuses media that is not the caller's, not READY, the wrong tier, consented under an old version, expired, or missing", async () => {
     const owner = await mkUser(), other = await mkUser();
     const m = await readyMedia(owner);
     const before = await balance(other);
-    const res = await postCard(other, card("holowish", m.id));
+    const res = await postCard(other, card("holowish-premium", m.id));
     expect(res.status).toBe(409);
     expect((await res.json()).code).toBe("NOT_AVAILABLE");
     expect(await balance(other)).toEqual(before);
@@ -334,37 +351,37 @@ describe("publishing a HoloWish card through the existing wallet transaction", (
     // Not READY (uploaded, still queued for the worker).
     const q = await mkUser();
     const src = mp4(3000);
-    const up = await initiateUpload(q, { tier: "STANDARD", contentType: "video/mp4", byteSize: src.length, consent: { version: consentState.version, accepted: true } }, { idempotencyKey: key(), ip: ip() });
+    const up = await seededUpload(q, { tier: "PREMIUM", byteSize: src.length }); // HW7: uploads need an entitlement; the upload path itself is covered in holowish-upload.test.ts
     await putChunk(q, up.id, "0", async () => src, store);
     await completeUpload(q, up.id, store);
-    expect(await code(publish(q, "holowish", up.id))).toBe("NOT_AVAILABLE");
+    expect(await code(publish(q, "holowish-premium", up.id))).toBe("NOT_AVAILABLE");
 
     // Tier mismatch in both directions.
     const t = await mkUser();
     const std = await readyMedia(t, "STANDARD");
     const pre = await readyMedia(t, "PREMIUM");
     expect(await code(publish(t, "holowish-premium", std.id))).toBe("NOT_ALLOWED_FOR_TEMPLATE");
-    expect(await code(publish(t, "holowish", pre.id))).toBe("NOT_ALLOWED_FOR_TEMPLATE");
+    expect(await code(publish(t, "holowish", pre.id))).toBe("TEMPLATE_RETIRED"); // HW7: Standard HoloWish is refused before any media check
 
     // HoloWish media on a photo card, a photo-less template, and a HoloWish card without media.
     expect(await code(publish(t, "lumis-wish-cinema", std.id))).toBe("NOT_AVAILABLE");
     expect(await code(publish(t, "snow-globe", std.id))).toBe("NOT_ALLOWED_FOR_TEMPLATE");
-    expect(await code(publish(t, "holowish", undefined))).toBe("NOT_AVAILABLE");
-    expect(await code(publish(t, "holowish", randomUUID()))).toBe("NOT_AVAILABLE");
+    expect(await code(publish(t, "holowish-premium", undefined))).toBe("NOT_AVAILABLE");
+    expect(await code(publish(t, "holowish-premium", randomUUID()))).toBe("NOT_AVAILABLE");
 
     // Past its unattached-media expiry (24 h): refused even though the cleanup job has not deleted it yet.
     const e = await mkUser();
     const old = await readyMedia(e);
     const exp = (await db.cardMedia.findUniqueOrThrow({ where: { id: old.id } })).expiresAt!;
-    expect(await code(publish(e, "holowish", old.id, { now: new Date(exp.getTime() + 1000) }))).toBe("NOT_AVAILABLE");
+    expect(await code(publish(e, "holowish-premium", old.id, { now: new Date(exp.getTime() + 1000) }))).toBe("NOT_AVAILABLE");
 
     // Consent accepted under a wording that is no longer current.
     const c = await mkUser();
     const cm = await readyMedia(c);
     consentState.version = "holowish-consent-2027-01-test";
-    expect(await code(publish(c, "holowish", cm.id))).toBe("NOT_AVAILABLE");
+    expect(await code(publish(c, "holowish-premium", cm.id))).toBe("NOT_AVAILABLE");
     consentState.version = ORIGINAL_CONSENT;
-    expect(await code(publish(c, "holowish", cm.id))).toBe("OK");
+    expect(await code(publish(c, "holowish-premium", cm.id))).toBe("OK");
   });
 
   it("a refused attach rolls back the card insert and the credit reservation (failed publication consumes nothing)", async () => {
@@ -381,37 +398,38 @@ describe("publishing a HoloWish card through the existing wallet transaction", (
     // A failed or rejected render never reaches READY, so it can never be published (and never charges).
     const f = await mkUser();
     const src = mp4(3000);
-    const up = await initiateUpload(f, { tier: "STANDARD", contentType: "video/mp4", byteSize: src.length, consent: { version: consentState.version, accepted: true } }, { idempotencyKey: key(), ip: ip() });
+    const up = await seededUpload(f, { tier: "PREMIUM", byteSize: src.length }); // HW7: uploads need an entitlement; the upload path itself is covered in holowish-upload.test.ts
     await putChunk(f, up.id, "0", async () => src, store);
     await completeUpload(f, up.id, store);
     const cl = await claimNext("b5-fail", WORKER_POLICY, { mediaId: up.id });
     if (cl?.kind !== "claimed") throw new Error("claim failed");
     await fencedSql(cl.job.fence, (tx) => tx.$executeRaw`UPDATE "CardMedia" SET "holoStatus" = 'REJECTED', "failureCode" = 'NO_USABLE_FOREGROUND', "statusChangedAt" = now() WHERE id = ${up.id}::uuid`);
     const fb = await balance(f);
-    expect(await code(publish(f, "holowish", up.id))).toBe("NOT_AVAILABLE");
+    expect(await code(publish(f, "holowish-premium", up.id))).toBe("NOT_AVAILABLE");
     expect(await balance(f)).toEqual(fb);
     expect((await uploadStatus(f, up.id))).toMatchObject({ stage: "rejected", failureCode: "NO_USABLE_FOREGROUND", preview: null });
   });
 
   it("concurrent publications of one media item: exactly one card, one charge; concurrent identical retries: one card", async () => {
     const u = await mkUser();
+    for (let i = 0; i < 5; i++) await entitleWithPass(u); // enough passes that only the media (one card per item) can limit the racers
     const m = await readyMedia(u);
     const before = await balance(u);
-    const results = await Promise.all(Array.from({ length: 6 }, () => code(publish(u, "holowish", m.id))));
+    const results = await Promise.all(Array.from({ length: 6 }, () => code(publish(u, "holowish-premium", m.id))));
     expect(results.filter((r) => r === "OK")).toHaveLength(1);
     expect(results.filter((r) => r !== "OK").every((r) => r === "NOT_AVAILABLE")).toBe(true);
     expect(await db.card.count({ where: { ownerId: u.id } })).toBe(1);
-    expect(await balance(u)).toEqual({ ...before, total: before.total - 1 });
+    expect(await balance(u)).toEqual({ ...before, passes: before.passes - 1 });
 
     const v = await mkUser();
     const n = await readyMedia(v);
     const vb = await balance(v);
     const k = key();
-    const same = await Promise.allSettled(Array.from({ length: 5 }, () => publish(v, "holowish", n.id, { k })));
+    const same = await Promise.allSettled(Array.from({ length: 5 }, () => publish(v, "holowish-premium", n.id, { k })));
     const slugs = new Set(same.filter((r) => r.status === "fulfilled").map((r) => (r as PromiseFulfilledResult<{ slug: string }>).value.slug));
     expect(slugs.size).toBe(1);
     expect(await db.card.count({ where: { ownerId: v.id } })).toBe(1);
-    expect(await balance(v)).toEqual({ ...vb, total: vb.total - 1 });
+    expect(await balance(v)).toEqual({ ...vb, passes: vb.passes - 1 });
   });
 
   it("publication racing cancellation: exactly one wins, and a cancelled upload is never charged", async () => {
@@ -419,12 +437,12 @@ describe("publishing a HoloWish card through the existing wallet transaction", (
       const u = await mkUser();
       const m = await readyMedia(u);
       const before = await balance(u);
-      const [p, c] = await Promise.all([code(publish(u, "holowish", m.id)), cancelUpload(u, m.id, { ip: ip() }).then(() => "OK", (e: { code?: string }) => e.code ?? "THROWN")]);
+      const [p, c] = await Promise.all([code(publish(u, "holowish-premium", m.id)), cancelUpload(u, m.id, { ip: ip() }).then(() => "OK", (e: { code?: string }) => e.code ?? "THROWN")]);
       const row = await mediaRow(m.id);
       if (p === "OK") {
         expect(c).toBe("ATTACHED");
         expect(row?.cardId).not.toBeNull();
-        expect(await balance(u)).toEqual({ ...before, total: before.total - 1 });
+        expect(await balance(u)).toEqual({ ...before, passes: before.passes - 1 });
       } else {
         expect([p, c]).toEqual(["NOT_AVAILABLE", "OK"]);
         expect(row).toBeNull();
@@ -440,7 +458,7 @@ describe("publishing a HoloWish card through the existing wallet transaction", (
       const u = await mkUser();
       const m = await readyMedia(u);
       const del = () => db.$transaction((tx) => removePersonalData(tx, u.id, new Date(), postgresMediaStore));
-      const [p, d] = await Promise.allSettled([publish(u, "holowish", m.id), del()]);
+      const [p, d] = await Promise.allSettled([publish(u, "holowish-premium", m.id), del()]);
       const reason = (r: PromiseSettledResult<unknown>) => (r.status === "rejected" ? String((r.reason as Error)?.message ?? r.reason) : "");
       if (d.status === "fulfilled") {
         outcomes.add(p.status === "fulfilled" ? "publish-then-delete" : "delete-first");
@@ -471,7 +489,7 @@ describe("publishing a HoloWish card through the existing wallet transaction", (
       return true;
     }).catch(() => false);
     if (!ok) ctx.skip(); // the test role cannot bypass triggers: the database guard alone already prevents this state
-    expect(await code(publish(u, "holowish", m.id))).toBe("NOT_AVAILABLE");
+    expect(await code(publish(u, "holowish-premium", m.id))).toBe("NOT_AVAILABLE");
     expect((await getMedia(u, m.id, "flat.mp4")).status).toBe(404);
   });
 });
@@ -575,7 +593,7 @@ describe("authorised rendition delivery", () => {
   it("after publication anyone with the link may watch; removed, scheduled, playback-off and deleted cards serve nothing", async () => {
     const u = await mkUser(), stranger = await mkUser();
     const m = await readyMedia(u);
-    const out = await publish(u, "holowish", m.id);
+    const out = await publish(u, "holowish-premium", m.id);
     expect((await getMedia(null, m.id, "flat.mp4")).status).toBe(200);
     expect((await getMedia(stranger, m.id, "poster.webp")).status).toBe(200);
     process.env.MAWICA_HOLOWISH_PLAYBACK = "off";
@@ -608,14 +626,14 @@ describe("authorised rendition delivery", () => {
     // A scheduled (not yet delivered) card exposes nothing, even to its owner.
     const s = await mkUser();
     const sm = await readyMedia(s);
-    const sc = await db.card.create({ data: { slug: `s${randomUUID().replace(/-/g, "").slice(0, 11)}`.replace(/[01ilo]/g, "a"), templateKey: "holowish", recipientName: "x", senderName: "y", message: "z", ownerId: s.id, status: "SCHEDULED", musicTrackId: "none" } });
-    await db.$transaction((tx) => attachMedia(tx, { mediaId: sm.id, ownerId: s.id, cardId: sc.id, templateKey: "holowish" }));
+    const sc = await db.card.create({ data: { slug: `s${randomUUID().replace(/-/g, "").slice(0, 11)}`.replace(/[01ilo]/g, "a"), templateKey: "holowish-premium", recipientName: "x", senderName: "y", message: "z", ownerId: s.id, status: "SCHEDULED", musicTrackId: "none" } });
+    await db.$transaction((tx) => attachMedia(tx, { mediaId: sm.id, ownerId: s.id, cardId: sc.id, templateKey: "holowish-premium" }));
     for (const v of [null, s]) expect((await getMedia(v, sm.id, "flat.mp4")).status).toBe(404);
 
     // Account deletion: the media row is gone (tombstoned for blob deletion), so nothing is served.
     const d = await mkUser();
     const dm = await readyMedia(d);
-    await publish(d, "holowish", dm.id);
+    await publish(d, "holowish-premium", dm.id);
     expect((await getMedia(null, dm.id, "flat.mp4")).status).toBe(200);
     await db.$transaction((tx) => removePersonalData(tx, d.id, new Date(), postgresMediaStore));
     expect((await getMedia(null, dm.id, "flat.mp4")).status).toBe(404);
@@ -636,7 +654,7 @@ describe("authorised rendition delivery", () => {
   it("the owner-only status view reports meaningful stages and same-origin preview URLs, never storage keys", async () => {
     const u = await mkUser();
     const src = mp4(3000);
-    const up = await initiateUpload(u, { tier: "STANDARD", contentType: "video/mp4", byteSize: src.length, consent: { version: consentState.version, accepted: true } }, { idempotencyKey: key(), ip: ip() });
+    const up = await seededUpload(u, { tier: "PREMIUM", byteSize: src.length }); // HW7: uploads need an entitlement; the upload path itself is covered in holowish-upload.test.ts
     expect((await uploadStatus(u, up.id)).stage).toBe("uploading");
     await putChunk(u, up.id, "0", async () => src, store);
     await completeUpload(u, up.id, store);

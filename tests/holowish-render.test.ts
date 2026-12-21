@@ -14,6 +14,7 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { db } from "@/lib/db";
+import { entitleWithPass, legacyStandardUpload } from "./helpers/holowish-fixtures";
 import { HOLO_CONSENT } from "@/modules/holowish/consent";
 import { HOLO_LIMITS } from "@/modules/holowish/limits";
 import { HoloStorageError } from "@/modules/holowish/errors";
@@ -65,7 +66,10 @@ async function mkUser() {
 }
 async function quarantined(bytes: Buffer, o: { tier?: "STANDARD" | "PREMIUM" } = {}) {
   const u = await mkUser();
-  const m = await initiateUpload(u, { tier: o.tier ?? "STANDARD", contentType: "video/mp4", byteSize: bytes.length, consent: { version: HOLO_CONSENT.version, accepted: true } }, { idempotencyKey: randomUUID().replace(/-/g, ""), ip: ip() });
+  // HW7: Standard media can no longer be created by an upload; it is seeded as legacy (pre-HW7) media. Premium uploads need a paid entitlement.
+  const m = (o.tier ?? "STANDARD") === "STANDARD"
+    ? await legacyStandardUpload(u, { byteSize: bytes.length, contentType: "video/mp4" })
+    : (await entitleWithPass(u), await initiateUpload(u, { tier: "PREMIUM", contentType: "video/mp4", byteSize: bytes.length, consent: { version: HOLO_CONSENT.version, accepted: true } }, { idempotencyKey: randomUUID().replace(/-/g, ""), ip: ip() }));
   const C = HOLO_LIMITS.chunkBytes;
   for (let i = 0; i * C < bytes.length; i++) await putChunk(u, m.id, String(i), async () => bytes.subarray(i * C, Math.min(bytes.length, (i + 1) * C)), store);
   await completeUpload(u, m.id, store);

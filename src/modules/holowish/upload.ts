@@ -7,6 +7,8 @@ import { isSuspendedUser } from "@/modules/account/suspension";
 import { hashFor } from "@/modules/security/client-hash";
 import { hit } from "@/modules/security/rate-limit";
 import { HOLO_CONSENT, isCurrentConsent } from "./consent";
+import { HOLOWISH_ENTITLEMENT_MESSAGE } from "./copy";
+import { holoWishEligibility } from "./entitlement";
 import { HoloError, HoloStorageError } from "./errors";
 import { holowishProcessingOpen } from "./flags";
 import { chunkCountFor, expectedChunkLength, HOLO_LIMITS, type HoloContentType, type HoloTier } from "./limits";
@@ -167,6 +169,8 @@ export async function initiateUpload(
 
   const early = await replayOf(db); // a retry costs no quota
   if (early) return early;
+  // HW7: Standard HoloWish is retired. Its media tier is no longer accepted for NEW uploads (existing media and cards are untouched).
+  if (input.tier !== "PREMIUM") throw new HoloError("TIER_RETIRED", "This HoloWish option is no longer offered. Choose HoloWish (Premium).", 400);
 
   try {
     return await db.$transaction(async (tx) => {
@@ -174,6 +178,10 @@ export async function initiateUpload(
       const again = await replayOf(tx);
       if (again) return again;
       if (await isSuspendedUser(user.id, tx)) throw new HoloError("ACCOUNT_SUSPENDED", "This account is suspended.", 403);
+      // HW7: read-only check, BEFORE any quota is spent or server-side processing can start. Nothing is reserved or consumed here: the
+      // credit or pass is taken only when the card is published (wallet engine, PAID_PREMIUM policy). Unpaid accounts (welcome gift only,
+      // Standard allowance only) cannot start AI processing at all; eligible accounts stay under the existing per-account/IP/global quotas.
+      if (!(await holoWishEligibility(tx, user.id, now)).eligible) throw new HoloError("ENTITLEMENT_REQUIRED", HOLOWISH_ENTITLEMENT_MESSAGE, 402);
       const pending = await tx.cardMedia.count({ where: { ownerId: user.id, kind: "HOLO_VIDEO", cardId: null, holoStatus: { in: ["UPLOADING", "QUARANTINED", "PROCESSING", "READY"] } } });
       if (pending >= HOLO_LIMITS.maxPendingPerUser) throw new HoloError("TOO_MANY_PENDING", "You have videos waiting. Finish or remove one first.", 409);
       // Counted under the per-account lock and on this transaction: concurrent duplicates of one request spend quota once (the losers

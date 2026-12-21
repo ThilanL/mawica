@@ -4,14 +4,16 @@ import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/Button";
 import { LIMITS } from "@/modules/cards/schema";
 import { HOLO_CONSENT } from "@/modules/holowish/consent";
-import { holowishTemplates, type HoloWishTemplateKey } from "@/modules/templates/registry";
+import { HOLOWISH_ENTITLEMENT_MESSAGE } from "@/modules/holowish/copy";
+import { holowishTemplates, isOfferedHoloWishKey, type HoloWishTemplateKey } from "@/modules/templates/registry";
 import { failureMessage, GROUP_GUIDANCE, precheck, PROCESSING_ORDER, RECORDING_TIPS, requirementsText, STAGE_LABEL } from "./messages";
 import { useHoloUpload, type HoloPhase } from "./useHoloUpload";
 
 export const HOLO_DRAFT_KEY = "mawica.holowish.draft";
 type Fields = { recipientName: string; senderName: string; message: string };
 export type HoloDraft = { templateKey: HoloWishTemplateKey; fields: Fields; mediaId?: string };
-type MemberHint = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; passes: number };
+/** `holowish` (HW7): display hint from the server's wallet summary that an entitlement HoloWish accepts is available. The server decides. */
+type MemberHint = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; passes: number; holowish?: boolean };
 type Step = "details" | "preview";
 
 /** Reads the HoloWish draft of this tab (sessionStorage), validated. The server re-authorises any media id it names. */
@@ -20,7 +22,7 @@ export function readHoloDraft(): HoloDraft | null {
     const raw = window.sessionStorage.getItem(HOLO_DRAFT_KEY);
     if (!raw) return null;
     const d = JSON.parse(raw) as Partial<HoloDraft>;
-    if (!d.templateKey || !Object.hasOwn(holowishTemplates, d.templateKey) || !d.fields) return null;
+    if (!d.templateKey || !Object.hasOwn(holowishTemplates, d.templateKey) || !isOfferedHoloWishKey(d.templateKey) || !d.fields) return null; // HW7: no retired Standard drafts
     const f = d.fields;
     if ([f.recipientName, f.senderName, f.message].some((v) => typeof v !== "string")) return null;
     const mediaId = typeof d.mediaId === "string" && /^[0-9a-f-]{36}$/i.test(d.mediaId) ? d.mediaId : undefined;
@@ -38,8 +40,10 @@ const ink = "#6c4fb5";
  * HoloWish inside the existing card creator (HW4-B5): details (names, message, video, consent, upload and processing) -> preview of the
  * VERIFIED result -> publish through the existing /api/cards wallet transaction -> the existing share link and QR code (onPublished).
  */
-export function HoloWishCreator({ templateKey, member, initial, onExit, onPublished, onSignIn }: {
+export function HoloWishCreator({ templateKey, member, initial, onExit, onPublished, onSignIn, buy = null }: {
   templateKey: HoloWishTemplateKey;
+  /** HW7: the EXISTING Premium pass purchase (or the paused note), supplied by the wizard only when its release gates allow it. */
+  buy?: React.ReactNode;
   member: MemberHint;
   initial?: HoloDraft | null;
   onExit: () => void;
@@ -54,6 +58,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
   const [consent, setConsent] = useState(!!initial?.mediaId);
   const [errors, setErrors] = useState<Partial<Record<keyof Fields | "video" | "form", string>>>({});
   const [busy, setBusy] = useState(false);
+  const [needsEntitlement, setNeedsEntitlement] = useState(false);
   const idemKey = useRef<string | null>(null);
   const honeypot = useRef<HTMLInputElement>(null);
   const upload = useHoloUpload(t.mediaTier, setMediaId);
@@ -92,6 +97,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
     if (busy || phase.k !== "ready") return; // duplicate clicks: one request at a time, and the key below makes retries safe
     setBusy(true);
     setErrors({});
+    setNeedsEntitlement(false);
     idemKey.current ??= crypto.randomUUID();
     try {
       const res = await fetch("/api/cards", {
@@ -109,6 +115,9 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
       } else if (res.status === 400 && data.errors) {
         setErrors(data.errors.templateKey ? { form: "HoloWish isn't available right now. Nothing was charged." } : data.errors);
         if (!data.errors.templateKey) setStep("details");
+      } else if (res.status === 402 && data.code === "HOLOWISH_PREMIUM_REQUIRED") {
+        setNeedsEntitlement(true);
+        setErrors({ form: `${HOLOWISH_ENTITLEMENT_MESSAGE} This card wasn't published and nothing was used.` });
       } else if (res.status === 402) {
         setErrors({ form: data.code === "INSUFFICIENT_PREMIUM_CREDITS" ? "You don't have a premium credit available, so this card wasn't published and nothing was used." : "You've used all your cards for this month, so this card wasn't published." });
       } else if (res.status === 409) {
@@ -132,7 +141,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
 
   return (
     <div className="mx-auto max-w-xl px-5 py-10 sm:px-8 lg:py-16">
-      <p className="text-center text-xs font-semibold uppercase tracking-[0.25em]" style={{ color: ink }}>{t.title} · Local test</p>
+      <p className="text-center text-xs font-semibold uppercase tracking-[0.25em]" style={{ color: ink }}><span aria-hidden>★</span> {t.title} · Premium · Local test</p>
       {errorList.length > 0 && (
         <div role="alert" className="mx-auto mt-6 rounded-2xl border border-[#a3254f]/30 bg-[#fdecf1] px-5 py-4 text-[#7a1738]">
           <ul className="list-inside list-disc">{errorList.map((m) => <li key={m}>{m}</li>)}</ul>
@@ -143,7 +152,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
         <form onSubmit={toPreview} noValidate aria-labelledby="holo-h">
           <h1 id="holo-h" className="mt-3 text-center font-display text-4xl sm:text-5xl">Make your HoloWish</h1>
           <p className="mx-auto mt-4 max-w-md rounded-2xl bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] px-4 py-3 text-center text-sm text-midnight">
-            Previewing is free. Publishing uses 1 card{premium && <> and 1 premium credit</>} from your wallet. A video that can&rsquo;t be used never costs anything.
+            HoloWish is Premium. Publishing uses 1 card and 1 Premium credit from a paid membership, or 1 Premium pass. The free welcome credit can&rsquo;t be used for HoloWish. A video that can&rsquo;t be used never costs anything.
           </p>
           <div className="mt-8 space-y-6">
             <TextField id="hw-to" label="Recipient's name" value={fields.recipientName} onChange={set("recipientName")} max={LIMITS.name} error={errors.recipientName} placeholder="Ava" />
@@ -153,7 +162,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
               <textarea id="hw-msg" value={fields.message} onChange={set("message")} maxLength={LIMITS.message} rows={4} className={inputCls} aria-invalid={!!errors.message} />
               <p className="mt-1.5 flex justify-between text-sm"><span className="text-[#a3254f]">{errors.message}</span><span className="text-ink-soft">{fields.message.length}/{LIMITS.message}</span></p>
             </div>
-            <VideoSection tier={t.mediaTier} member={member} consent={consent} setConsent={setConsent} upload={upload} error={errors.video} onSignIn={onSignIn} />
+            <VideoSection tier={t.mediaTier} member={member} consent={consent} setConsent={setConsent} upload={upload} error={errors.video} onSignIn={onSignIn} buy={buy} />
             <div aria-hidden className="absolute -left-[9999px]"><label>Website<input ref={honeypot} tabIndex={-1} autoComplete="off" name="website" /></label></div>
           </div>
           <div className="mt-10 flex justify-between gap-3">
@@ -177,7 +186,8 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
           <div className="mx-auto mt-6 max-w-md">
             {member.state === "member" ? (
               <>
-                <p className="text-sm text-ink-soft">Publishing uses <strong>1 card</strong>{premium && <> and <strong>1 premium credit</strong></>}. You have {member.cards} card{member.cards === 1 ? "" : "s"}{premium && <> and {member.premium} premium credit{member.premium === 1 ? "" : "s"}</>} left.</p>
+                <p className="text-sm text-ink-soft">Publishing uses <strong>1 card</strong>{premium && <> and <strong>1 paid Premium membership credit</strong>, or <strong>1 Premium pass</strong></>}. {premium ? "The free welcome credit isn't used for HoloWish." : null}</p>
+                {needsEntitlement && buy && <div className="mt-4 flex justify-center">{buy}</div>}
                 <div className="mt-4 flex flex-wrap justify-center gap-3">
                   <Button variant="secondary" onClick={() => setStep("details")} disabled={busy}>Edit</Button>
                   <Button onClick={publish} disabled={busy} aria-busy={busy}>{busy ? "Publishing…" : "Publish and get link"}</Button>
@@ -217,8 +227,8 @@ function readDuration(file: File): Promise<number | null> {
   });
 }
 
-function VideoSection({ tier, member, consent, setConsent, upload, error, onSignIn }: {
-  tier: "STANDARD" | "PREMIUM"; member: MemberHint; consent: boolean; setConsent: (v: boolean) => void; upload: ReturnType<typeof useHoloUpload>; error?: string; onSignIn: () => void;
+function VideoSection({ tier, member, consent, setConsent, upload, error, onSignIn, buy }: {
+  tier: "STANDARD" | "PREMIUM"; member: MemberHint; consent: boolean; setConsent: (v: boolean) => void; upload: ReturnType<typeof useHoloUpload>; error?: string; onSignIn: () => void; buy: React.ReactNode;
 }) {
   const { phase } = upload;
   const [pickError, setPickError] = useState<string | null>(null);
@@ -244,6 +254,11 @@ function VideoSection({ tier, member, consent, setConsent, upload, error, onSign
       </div>
     );
   }
+
+  // HW7: without an eligible entitlement nothing is uploaded or processed on the server. The clip can still be previewed on this
+  // device for free (it never leaves the browser), and the existing Premium pass purchase is offered when its gates allow it.
+  // An upload that already exists (restored draft) keeps going: the server decides at publication.
+  if (member.holowish === false && phase.k === "idle") return <NotEligible tier={tier} buy={buy} />;
 
   const canPick = phase.k === "idle" || phase.k === "failed" || (phase.k === "interrupted" && !upload.hasFile());
   return (
@@ -275,6 +290,35 @@ function VideoSection({ tier, member, consent, setConsent, upload, error, onSign
       {error && !pickError && <p className="mt-3 text-sm text-[#a3254f]">{error}</p>}
       <Progress phase={phase} tier={tier} onCancel={upload.cancel} onRetry={upload.retry} canRetry={upload.hasFile()} />
     </fieldset>
+  );
+}
+
+/** HW7: the required explanation, the existing purchase (if offered) and a free, browser-only clip preview (no upload, no processing). */
+function NotEligible({ tier, buy }: { tier: "STANDARD" | "PREMIUM"; buy: React.ReactNode }) {
+  const [local, setLocal] = useState<{ url: string; note: string | null } | null>(null);
+  const [pickError, setPickError] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  useEffect(() => () => { if (local) URL.revokeObjectURL(local.url); }, [local]);
+
+  async function preview(file: File | undefined) {
+    setPickError(null);
+    if (!file) return;
+    const r = precheck(file, tier, await readDuration(file));
+    if (!r.ok) { setPickError(r.message); return; }
+    setLocal({ url: URL.createObjectURL(file), note: null });
+  }
+
+  return (
+    <div className="rounded-[1.5rem] bg-white/80 p-5 ring-1 ring-midnight/10" data-holowish-entitlement="required">
+      <p className="text-sm font-semibold">Your wishing video</p>
+      <p role="status" className="mt-2 rounded-2xl bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] px-4 py-3 text-sm text-midnight">{HOLOWISH_ENTITLEMENT_MESSAGE}</p>
+      {buy && <div className="mt-4">{buy}</div>}
+      <p className="mt-5 text-sm text-ink-soft">{requirementsText(tier)} You can preview your clip on this device for free: it isn&rsquo;t uploaded.</p>
+      <div className="mt-3"><Button variant="secondary" size="md" onClick={() => input.current?.click()}>Preview a clip on this device</Button></div>
+      <input ref={input} type="file" accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm" className="sr-only" tabIndex={-1} onChange={(e) => { void preview(e.target.files?.[0]); e.target.value = ""; }} />
+      {pickError && <p role="alert" className="mt-3 text-sm text-[#a3254f]">{pickError}</p>}
+      {local && <video className="mt-4 w-full rounded-2xl bg-black" controls playsInline src={local.url} />}
+    </div>
   );
 }
 

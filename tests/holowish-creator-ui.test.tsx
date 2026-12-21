@@ -12,10 +12,14 @@ import { CreateWizard } from "@/components/create/CreateWizard";
 import { HoloWishCreator } from "@/components/create/holowish/HoloWishCreator";
 import CreatePage from "@/app/(site)/create/page";
 import { HOLO_CONSENT } from "@/modules/holowish/consent";
+import { HOLOWISH_ENTITLEMENT_MESSAGE } from "@/modules/holowish/copy";
+import { BuyPremiumPass } from "@/components/billing/BuyPremiumPass";
 
 const html = (el: React.ReactElement) => renderToStaticMarkup(el);
 const noop = () => {};
-const member = { state: "member" as const, cards: 7, premium: 1, passes: 0 };
+// HW7: `holowish` is the server's display hint that an entitlement HoloWish accepts is available (the server decides again).
+const member = { state: "member" as const, cards: 7, premium: 1, passes: 1, holowish: true };
+const welcomeOnly = { state: "member" as const, cards: 7, premium: 1, passes: 0, holowish: false };
 
 afterEach(() => { delete process.env.MAWICA_HOLOWISH_UPLOADS; delete process.env.MAWICA_HOLOWISH_PUBLISHING; delete process.env.MAWICA_DEPLOY_ENV; });
 
@@ -23,9 +27,11 @@ describe("HoloWish entry in the existing creator", () => {
   it("is absent unless the server says HoloWish is offered (public builds render as before)", () => {
     expect(html(<CreateWizard />)).not.toContain("HoloWish");
     const on = html(<CreateWizard holowish />);
-    expect(on).toContain("HoloWish Premium");
-    expect(on).toContain("up to 15 s");
-    expect(on).toContain("up to 30 s");
+    expect(on).toContain("HoloWish");
+    expect(on).not.toContain("HoloWish Premium");
+    expect(on).toMatch(/Premium · up to 30 s/); // HW7: shown as Premium
+    expect(on).not.toContain("up to 15 s"); // HW7: Standard HoloWish is no longer offered
+    expect(on).not.toContain("Standard");
     expect(on).toContain("Local test");
   });
 
@@ -42,31 +48,48 @@ describe("HoloWish entry in the existing creator", () => {
 
 describe("HoloWish details step", () => {
   it("guests are asked to sign in before adding a video (videos are private to an account)", () => {
-    const out = html(<HoloWishCreator templateKey="holowish" member={{ state: "guest" }} onExit={noop} onPublished={noop} onSignIn={noop} />);
+    const out = html(<HoloWishCreator templateKey="holowish-premium" member={{ state: "guest" }} onExit={noop} onPublished={noop} onSignIn={noop} />);
     expect(out).toContain("Make your HoloWish");
     expect(out).toContain("Sign in to add your video");
     expect(out).not.toContain("Choose a video");
   });
 
   it("members see requirements, recording tips, group guidance, the current consent wording and the file picker with drag and drop", () => {
-    const out = html(<HoloWishCreator templateKey="holowish" member={member} onExit={noop} onPublished={noop} onSignIn={noop} />);
-    expect(out).toContain("MP4, MOV or WebM, up to 50 MB and 15 seconds long");
+    const out = html(<HoloWishCreator templateKey="holowish-premium" member={member} onExit={noop} onPublished={noop} onSignIn={noop} />);
+    expect(out).toContain("MP4, MOV or WebM, up to 50 MB and 30 seconds long");
     expect(out).toContain("good, even lighting");
     expect(out).toContain("Face the camera");
     expect(out).toContain("Group videos are welcome");
     expect(out).toContain(HOLO_CONSENT.text.replace(/'/g, "&#x27;").slice(0, 60));
     expect(out).toContain("Drag your video here");
     expect(out).toContain('accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm"');
-    expect(out).toContain("Publishing uses 1 card");
-    expect(out).not.toContain("1 premium credit");
+    expect(out).toContain("HoloWish is Premium");
+    expect(out).toContain("The free welcome credit can’t be used for HoloWish");
+    expect(out).not.toContain(HOLOWISH_ENTITLEMENT_MESSAGE.slice(0, 40)); // eligible: no entitlement prompt
     expect(out).not.toMatch(/\d+%/); // nothing is uploading or processing: no progress shown, and never an invented percentage
     // Preview stays disabled until a verified video is ready.
     expect(out).toMatch(/<button[^>]*type="submit"[^>]*disabled=""[^>]*>Preview card/);
   });
 
-  it("the premium HoloWish states the existing premium charge and the 30-second limit", () => {
+  it("HW7: HoloWish is labelled Premium and states which Premium entitlements it accepts", () => {
     const out = html(<HoloWishCreator templateKey="holowish-premium" member={member} onExit={noop} onPublished={noop} onSignIn={noop} />);
-    expect(out).toContain("1 premium credit");
-    expect(out).toContain("30 seconds long");
+    expect(out).toContain("HoloWish · Premium · Local test");
+    expect(out).toContain("1 Premium credit from a paid membership, or 1 Premium pass");
+  });
+
+  it("HW7: without an eligible entitlement: the required message, no upload picker, a free on-device preview, and the existing pass purchase only when supplied", () => {
+    const out = html(<HoloWishCreator templateKey="holowish-premium" member={welcomeOnly} onExit={noop} onPublished={noop} onSignIn={noop} />);
+    expect(out).toContain(HOLOWISH_ENTITLEMENT_MESSAGE);
+    expect(out).not.toContain("Drag your video here"); // nothing can be uploaded, so no server-side processing can start
+    expect(out).toContain("Preview a clip on this device");
+    expect(out).toContain("it isn’t uploaded");
+    expect(out).not.toContain("Buy a premium pass"); // purchasing gates closed: no purchase option is invented
+    const withBuy = html(<HoloWishCreator templateKey="holowish-premium" member={welcomeOnly} onExit={noop} onPublished={noop} onSignIn={noop} buy={<BuyPremiumPass body={{ purpose: "general" }} />} />);
+    expect(withBuy).toContain("Buy a premium pass (AUD 2.99)");
+    expect(withBuy.match(/Buy a premium pass/g)).toHaveLength(1); // one existing purchase button, nothing new
+  });
+
+  it("HW7: the wizard passes the existing purchase only when the existing gates open it", () => {
+    expect(html(<CreateWizard holowish />)).not.toContain("Buy a premium pass");
   });
 });

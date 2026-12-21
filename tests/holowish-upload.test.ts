@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { db } from "@/lib/db";
+import { entitleWithPass, legacyStandardUpload } from "./helpers/holowish-fixtures";
 import { HOLO_CONSENT } from "@/modules/holowish/consent";
 import { HOLO_LIMITS } from "@/modules/holowish/limits";
 import { HoloError, HoloStorageError } from "@/modules/holowish/errors";
@@ -44,11 +45,13 @@ const store: HoloStore = filesystemHoloStore(storeRoot);
 const consent = { version: HOLO_CONSENT.version, accepted: true };
 const key = () => randomUUID().replace(/-/g, "");
 
-async function mkUser() {
+/** HW7: a HoloWish upload needs a paid entitlement, so test users hold one verified sandbox Premium pass unless `entitled: false`. */
+async function mkUser(o: { entitled?: boolean } = {}) {
   const id = randomUUID();
   const u = { id, email: `${id}@holo.example.test`, emailVerified: true };
   await db.user.create({ data: { id, name: "", email: u.email, emailVerified: true } });
   users.push(id);
+  if (o.entitled !== false) await entitleWithPass(u);
   return u;
 }
 type U = Awaited<ReturnType<typeof mkUser>>;
@@ -61,7 +64,7 @@ function mp4(size: number): Buffer {
 }
 const chunkOf = (file: Buffer, i: number) => file.subarray(i * CHUNK, Math.min(file.length, (i + 1) * CHUNK));
 const init = (u: U, byteSize: number, o: Partial<{ tier: string; contentType: string; key: string; consent: unknown }> = {}) =>
-  initiateUpload(u, { tier: o.tier ?? "STANDARD", contentType: o.contentType ?? "video/mp4", byteSize, consent: "consent" in o ? o.consent : consent }, { idempotencyKey: o.key ?? key(), ip: ip() });
+  initiateUpload(u, { tier: o.tier ?? "PREMIUM", contentType: o.contentType ?? "video/mp4", byteSize, consent: "consent" in o ? o.consent : consent }, { idempotencyKey: o.key ?? key(), ip: ip() });
 const put = (u: U, id: string, i: number, data: Buffer, s: HoloStore = store) => putChunk(u, id, String(i), async () => data, s);
 async function uploadAll(u: U, id: string, file: Buffer) {
   for (let i = 0; i * CHUNK < file.length; i++) await put(u, id, i, chunkOf(file, i));
@@ -119,19 +122,19 @@ describe("routes: gates, authentication and ownership", () => {
     const open = await init(u, 2048);
     for (const v of [undefined, "true", "ON"]) {
       if (v === undefined) delete process.env.MAWICA_HOLOWISH_UPLOADS; else process.env.MAWICA_HOLOWISH_UPLOADS = v;
-      expect((await initReq({ tier: "STANDARD", contentType: "video/mp4", byteSize: 2048, consent })).status).toBe(404);
+      expect((await initReq({ tier: "PREMIUM", contentType: "video/mp4", byteSize: 2048, consent })).status).toBe(404);
       expect((await chunkRoute(req(`/api/holowish/uploads/${open.id}/chunks/0`, { method: "PUT", body: new Uint8Array(mp4(2048)), headers: { "content-type": "application/octet-stream" } }), p({ id: open.id, index: "0" }))).status).toBe(404);
       expect((await completeRoute(req(`/api/holowish/uploads/${open.id}/complete`, { method: "POST" }), p({ id: open.id }))).status).toBe(404);
     }
     process.env.MAWICA_HOLOWISH_UPLOADS = "on";
     process.env.MAWICA_DEPLOY_ENV = "production";
-    expect((await initReq({ tier: "STANDARD", contentType: "video/mp4", byteSize: 2048, consent })).status).toBe(404);
+    expect((await initReq({ tier: "PREMIUM", contentType: "video/mp4", byteSize: 2048, consent })).status).toBe(404);
     expect((await statusRoute(req(`/api/holowish/uploads/${open.id}`), p({ id: open.id }))).status).toBe(200);
     expect((await cancelRoute(req(`/api/holowish/uploads/${open.id}`, { method: "DELETE" }), p({ id: open.id }))).status).toBe(204);
   });
 
   it("requires a session (401) and an exact same-origin Origin on mutations (403)", async () => {
-    const body = { tier: "STANDARD", contentType: "video/mp4", byteSize: 2048, consent };
+    const body = { tier: "PREMIUM", contentType: "video/mp4", byteSize: 2048, consent };
     expect((await initReq(body)).status).toBe(401);
     const u = await mkUser(); session.user = u;
     expect((await initReq(body, { origin: null })).status).toBe(403);
@@ -141,7 +144,7 @@ describe("routes: gates, authentication and ownership", () => {
     expect(ok.status).toBe(201);
     expect(ok.headers.get("cache-control")).toBe("no-store");
     const v = await ok.json();
-    expect(v).toMatchObject({ status: "UPLOADING", tier: "STANDARD", chunkSize: CHUNK, chunkCount: 1, consentVersion: HOLO_CONSENT.version, attached: false });
+    expect(v).toMatchObject({ status: "UPLOADING", tier: "PREMIUM", chunkSize: CHUNK, chunkCount: 1, consentVersion: HOLO_CONSENT.version, attached: false });
   });
 
   it("another account gets 404 for status, chunks, completion and cancellation (no existence signal)", async () => {
@@ -190,7 +193,7 @@ describe("routes: gates, authentication and ownership", () => {
 describe("initiation: validation, consent, idempotency and quotas", () => {
   it("refuses missing or outdated consent, unsupported types and out-of-range sizes; client duration/dimensions are not accepted at all", async () => {
     const u = await mkUser();
-    expect(await code(initiateUpload(u, { tier: "STANDARD", contentType: "video/mp4", byteSize: 2048 }, { idempotencyKey: key(), ip: ip() }))).toBe("CONSENT_REQUIRED");
+    expect(await code(initiateUpload(u, { tier: "PREMIUM", contentType: "video/mp4", byteSize: 2048 }, { idempotencyKey: key(), ip: ip() }))).toBe("CONSENT_REQUIRED");
     expect(await code(init(u, 2048, { consent: null }))).toBe("CONSENT_REQUIRED");
     expect(await code(init(u, 2048, { consent: { version: HOLO_CONSENT.version, accepted: false } }))).toBe("CONSENT_REQUIRED");
     expect(await code(init(u, 2048, { consent: { version: "holowish-consent-old", accepted: true } }))).toBe("CONSENT_REQUIRED");
@@ -199,8 +202,8 @@ describe("initiation: validation, consent, idempotency and quotas", () => {
     expect(await code(init(u, HOLO_LIMITS.maxUploadBytes + 1))).toBe("TOO_LARGE");
     expect(await code(init(u, 100))).toBe("TOO_SMALL");
     expect(await code(init(u, 2048, { tier: "ULTRA" }))).toBe("INVALID_REQUEST");
-    expect(await code(initiateUpload(u, { tier: "STANDARD", contentType: "video/mp4", byteSize: 2048, consent, durationMs: 1000 }, { idempotencyKey: key(), ip: ip() }))).toBe("INVALID_REQUEST");
-    expect(await code(initiateUpload(u, { tier: "STANDARD", contentType: "video/mp4", byteSize: 2048, consent }, { idempotencyKey: "short", ip: ip() }))).toBe("IDEMPOTENCY_KEY_REQUIRED");
+    expect(await code(initiateUpload(u, { tier: "PREMIUM", contentType: "video/mp4", byteSize: 2048, consent, durationMs: 1000 }, { idempotencyKey: key(), ip: ip() }))).toBe("INVALID_REQUEST");
+    expect(await code(initiateUpload(u, { tier: "PREMIUM", contentType: "video/mp4", byteSize: 2048, consent }, { idempotencyKey: "short", ip: ip() }))).toBe("IDEMPOTENCY_KEY_REQUIRED");
     expect(await db.cardMedia.count({ where: { ownerId: u.id } })).toBe(0);
   });
 
@@ -251,7 +254,7 @@ describe("initiation: validation, consent, idempotency and quotas", () => {
   it("per-IP and global windows are exact under concurrent requests from many accounts", async () => {
     const accounts = await Promise.all(Array.from({ length: 24 }, () => mkUser()));
     const sharedIp = "198.51.100.77";
-    const r = await Promise.all(accounts.map((a) => initiateUpload(a, { tier: "STANDARD", contentType: "video/mp4", byteSize: 2048, consent }, { idempotencyKey: key(), ip: sharedIp }).then(() => "OK", (e: HoloError) => e.code)));
+    const r = await Promise.all(accounts.map((a) => initiateUpload(a, { tier: "PREMIUM", contentType: "video/mp4", byteSize: 2048, consent }, { idempotencyKey: key(), ip: sharedIp }).then(() => "OK", (e: HoloError) => e.code)));
     expect(r.filter((x) => x === "OK")).toHaveLength(HOLO_LIMITS.maxInitiationsPerIpPerDay);
     expect(r.filter((x) => x === "RATE_LIMITED")).toHaveLength(24 - HOLO_LIMITS.maxInitiationsPerIpPerDay);
     expect(await db.cardMedia.count({ where: { ownerId: { in: accounts.map((a) => a.id) } } })).toBe(HOLO_LIMITS.maxInitiationsPerIpPerDay);
@@ -545,7 +548,7 @@ describe("database invariants (migration 20261221090000_holowish_media)", () => 
     const id = await holo(u);
     expect(await raw(db.cardMedia.update({ where: { id }, data: { declaredByteSize: 2048 } }))).toBe("REFUSED");
     expect(await raw(db.cardMedia.update({ where: { id }, data: { consentVersion: "other" } }))).toBe("REFUSED");
-    expect(await raw(db.cardMedia.update({ where: { id }, data: { holoTier: "PREMIUM" } }))).toBe("REFUSED");
+    expect(await raw(db.cardMedia.update({ where: { id }, data: { holoTier: "STANDARD" } }))).toBe("REFUSED"); // HW7: uploads are PREMIUM now; still immutable
     expect(await raw(db.cardMedia.update({ where: { id }, data: { ownerId: (await mkUser()).id } }))).toBe("REFUSED");
     const base = { ownerId: u.id, kind: "HOLO_VIDEO" as const, holoTier: "STANDARD" as const, uploadGeneration: randomUUID(), initKey: key(), initRequestHash: "b".repeat(64), declaredContentType: "video/mp4", declaredByteSize: 2048, chunkCount: 1, consentVersion: "v1", consentAt: new Date(), statusChangedAt: new Date(), expiresAt: new Date(Date.now() + 1e6) };
     expect(await raw(db.cardMedia.create({ data: { ...base, holoStatus: "QUARANTINED", uploadCompletedAt: new Date() } }))).toBe("REFUSED");
@@ -581,7 +584,8 @@ describe("database invariants (migration 20261221090000_holowish_media)", () => 
     const mk = async (tier: "STANDARD" | "PREMIUM", stage: "PROCESSING" | "RENDERED" = "RENDERED") => {
       const u = await mkUser(); // one item per account: the pending limit is 2
       const file = mp4(3000);
-      const m = await init(u, file.length, { tier });
+      // HW7: Standard can no longer be uploaded; legacy (pre-HW7) Standard media is seeded, then driven through the real pipeline.
+      const m = tier === "STANDARD" ? await legacyStandardUpload(u, { byteSize: file.length }) : await init(u, file.length, { tier });
       await put(u, m.id, 0, file);
       await completeUpload(u, m.id, store);
       const c = await claimNext(`test-${m.id.slice(0, 8)}`, WORKER_POLICY, { mediaId: m.id });

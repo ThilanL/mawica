@@ -123,10 +123,13 @@ export type CardTierName = "STANDARD" | "PREMIUM";
  * scene component is looked up for them. A HoloWish card carries one READY HoloWish video (kind HOLO_VIDEO), never a photo, and no
  * background music (the greeting has its own audio).
  *
- * Both tiers are retained for controlled local testing. The card tier decides the existing wallet charge, unchanged: "holowish-premium"
- * is PREMIUM (1 total + 1 premium credit), "holowish" is STANDARD. The released product will be Premium-only and will exclude the free
- * welcome Premium credit; that restriction is a separate, later phase and is NOT implemented here. mediaTier must equal the media's
- * upload tier (holoTier), which selects the verified duration limit (limits.ts: STANDARD 15 s, PREMIUM 30 s).
+ * HW7 (owner-approved business rules): HoloWish is an exclusive card in the existing Premium category.
+ *  - "holowish-premium" is the only HoloWish offered. It is PREMIUM (the existing 1 total + 1 premium charge, or a purchased pass) and its
+ *    premium entitlement policy is PAID_PREMIUM: the free welcome credit, internally assigned (unpaid) plan credit and adjustments never
+ *    pay for it; paid-membership credit, a purchased AUD 2.99 pass and a live Unlimited membership do (wallet/engine.ts, resolver.ts).
+ *  - "holowish" (Standard) is RETIRED: never offered, never published again (availability.ts), and no new Standard upload is accepted
+ *    (holowish/upload.ts). The key stays valid for cards and media that already exist, so earlier test cards keep playing.
+ * mediaTier must equal the media's upload tier (holoTier), which selects the verified duration limit (limits.ts: STANDARD 15 s, PREMIUM 30 s).
  * Whether a HoloWish key may be published at all is availability.ts's decision (HoloWish publishing gate, local test environments only).
  */
 export const HOLOWISH_TEMPLATE_KEYS = ["holowish", "holowish-premium"] as const;
@@ -135,18 +138,31 @@ export type HoloWishTemplate = Omit<CardTemplate, "key" | "occasion"> & { key: H
 
 export const holowishTemplates: Readonly<Record<HoloWishTemplateKey, HoloWishTemplate>> = Object.freeze({
   holowish: {
-    key: "holowish", title: "HoloWish", occasion: "Any occasion", tier: "STANDARD", mediaTier: "STANDARD",
+    key: "holowish", title: "HoloWish (Standard)", occasion: "Any occasion", tier: "STANDARD", mediaTier: "STANDARD",
     description: "Record a short wish on video and we'll turn it into a glowing hologram-style greeting. Up to 15 seconds.",
     greeting: "A HoloWish for you", defaultMessage: "I recorded a little wish, just for you.",
   },
   "holowish-premium": {
-    key: "holowish-premium", title: "HoloWish Premium", occasion: "Any occasion", tier: "PREMIUM", mediaTier: "PREMIUM",
+    key: "holowish-premium", title: "HoloWish", occasion: "Any occasion", tier: "PREMIUM", mediaTier: "PREMIUM",
     description: "Your own video wish as a glowing hologram-style greeting, with room for a longer message. Up to 30 seconds.",
     greeting: "A HoloWish for you", defaultMessage: "I recorded a little wish, just for you.",
   },
 });
 
 export const isHoloWishTemplateKey = (v: string): v is HoloWishTemplateKey => (HOLOWISH_TEMPLATE_KEYS as readonly string[]).includes(v);
+/** HW7: the HoloWish cards customers may choose and publish. "holowish" (Standard) is retired (see above). */
+export const HOLOWISH_OFFERED_KEYS = ["holowish-premium"] as const satisfies readonly HoloWishTemplateKey[];
+export const isOfferedHoloWishKey = (v: string): boolean => (HOLOWISH_OFFERED_KEYS as readonly string[]).includes(v);
+export const isRetiredHoloWishKey = (v: string): boolean => isHoloWishTemplateKey(v) && !isOfferedHoloWishKey(v);
+
+/**
+ * HW7: which premium entitlements may pay for a template's premium send. Server-side only: the publish and schedule paths read it from
+ * here by template key, never from the request.
+ *   ANY_PREMIUM   every premium card as before (period credit, the welcome gift, purchased passes, Unlimited).
+ *   PAID_PREMIUM  HoloWish: only paid entitlements (paid-membership premium credit, purchased passes, a live Unlimited membership).
+ */
+export type PremiumEntitlementPolicy = "ANY_PREMIUM" | "PAID_PREMIUM";
+export const premiumEntitlementPolicy = (key: string): PremiumEntitlementPolicy => (isHoloWishTemplateKey(key) ? "PAID_PREMIUM" : "ANY_PREMIUM");
 /** Every key a card may be stored with (renderable cards plus HoloWish). */
 export const CARD_TEMPLATE_KEYS = [...RENDERABLE_TEMPLATE_KEYS, ...HOLOWISH_TEMPLATE_KEYS] as const;
 export const isCardTemplateKey = (v: string): boolean => isAnyTemplateKey(v) || isHoloWishTemplateKey(v);

@@ -17,7 +17,9 @@ export type HoloErrorCode =
   | "UPLOAD_CLOSED"
   | "UPLOAD_INCOMPLETE"
   | "ATTACHED"
-  | "STORAGE_UNAVAILABLE";
+  | "STORAGE_UNAVAILABLE"
+  | "TIER_RETIRED"
+  | "ENTITLEMENT_REQUIRED";
 
 /** Customer-safe error: message and code only. Never carries file names, storage URLs, tokens or tool output. */
 export class HoloError extends Error {

@@ -5,7 +5,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { newSlug } from "@/modules/cards/slug";
-import { getTemplate, isAnyTemplateKey, isHoloWishTemplateKey, isVideoTemplateKey, templateTier } from "@/modules/templates/registry";
+import { getTemplate, isAnyTemplateKey, isHoloWishTemplateKey, isVideoTemplateKey, premiumEntitlementPolicy, templateTier } from "@/modules/templates/registry";
 import { availabilityContext, templateAvailability } from "@/modules/templates/availability";
 import { MUSIC_NONE } from "@/modules/music/catalogue";
 import { recordAudit } from "@/modules/auth/audit";
@@ -160,7 +160,7 @@ export async function createSchedule(
 
         if (input.recipientId && !(await tx.recipient.findFirst({ where: { id: input.recipientId, ownerId: user.id }, select: { id: true } }))) throw new ScheduleNotFoundError("recipient");
 
-        const res = await reserveCredits(tx, account, { key: opts.idempotencyKey, request: fingerprint, premium: tier === "PREMIUM", deliverAt: when.instant, now });
+        const res = await reserveCredits(tx, account, { key: opts.idempotencyKey, request: fingerprint, premium: tier === "PREMIUM", deliverAt: when.instant, now, premiumPolicy: premiumEntitlementPolicy(input.templateKey) }); // HW7: defence in depth (HoloWish is refused above)
         if (res.replay) {
           // Same key + same request already reserved (a concurrent twin committed first): return its schedule.
           const row = await tx.scheduledDelivery.findUnique({ where: { reservationId: res.reservationId }, include });

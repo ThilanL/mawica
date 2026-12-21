@@ -47,6 +47,11 @@ export type EntitlementSnapshot = {
   sends: {
     regular: { allowed: boolean; available: number | null; reason: RejectionReason | null };
     premium: { allowed: boolean; available: number | null; via: PremiumVia | null; reason: RejectionReason | null };
+    /**
+     * HW7: a premium send under the PAID_PREMIUM policy (HoloWish). Same order as the engine, except that only premium credit of a live
+     * paid membership counts toward the allowance: the welcome gift and internally assigned (unpaid) plan credit never do.
+     */
+    paidPremium: { allowed: boolean; available: number | null; via: PremiumVia | null; reason: RejectionReason | null };
   };
   /** Mawica subscription lifecycle at `now` (time rules applied at read time; independent of Stripe's status mirror). */
   lifecycle: LifecycleSnapshot;
@@ -143,6 +148,14 @@ export async function resolveEntitlements(tx: Reader, accountId: string, now: Da
   const premiumAvailable = unlimited ? null : allowancePremium + passes.general + passes.earmarkedForThisCard;
 
   const paid = m.source === "SUBSCRIPTION";
+  // HW7 PAID_PREMIUM: only premium credit of a live paid subscription (resolveMembership already applies the verified-subscription rules).
+  const paidAllowance = paid ? Math.min(regular, premium) : 0;
+  let paidVia: PremiumVia | null = null;
+  if (passes.earmarkedForThisCard > 0) paidVia = "EARMARKED_PASS";
+  else if (unlimited) paidVia = "UNLIMITED";
+  else if (paidAllowance > 0) paidVia = "ALLOWANCE";
+  else if (passes.general > 0) paidVia = "PASS";
+  const paidAvailable = unlimited ? null : paidAllowance + passes.general + passes.earmarkedForThisCard;
   const lifecycle = await lifecycleSnapshot(tx, accountId, now);
   const planName = paid ? PLAN_ENTITLEMENTS[m.planKey].name : (await loadEntitlements(tx, account.planKey)).name;
   return {
@@ -163,6 +176,7 @@ export async function resolveEntitlements(tx: Reader, accountId: string, now: Da
     sends: {
       regular: unlimited ? { allowed: true, available: null, reason: null } : { allowed: regular > 0, available: regular, reason: regular > 0 ? null : "NO_REGULAR_ALLOWANCE" },
       premium: { allowed: via !== null, available: premiumAvailable, via, reason: via ? null : regular > 0 || passes.general > 0 ? "NO_PREMIUM_ENTITLEMENT" : "NO_REGULAR_ALLOWANCE" },
+      paidPremium: { allowed: paidVia !== null, available: paidAvailable, via: paidVia, reason: paidVia ? null : regular > 0 || passes.general > 0 ? "NO_PREMIUM_ENTITLEMENT" : "NO_REGULAR_ALLOWANCE" },
     },
     lifecycle,
     scheduledDelivery: lifecycle.scheduledDelivery,

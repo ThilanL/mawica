@@ -86,6 +86,11 @@ async function publishSignedIn(request: Request, user: { id: string; email: stri
     const out = await publishOwnedCard(data as Parameters<typeof publishOwnedCard>[0], user, { idempotencyKey: headerKey });
     return NextResponse.json({ slug: out.slug, url: `${env.NEXT_PUBLIC_SITE_URL}/c/${out.slug}`, owned: true, remaining: out.remaining, premiumRemaining: out.premiumRemaining }, { status: out.replay ? 200 : 201, headers: noStore });
   } catch (e) {
+    if (e instanceof InsufficientCreditsError && e.policy === "PAID_PREMIUM") {
+      // HW7: HoloWish accepts paid entitlements only. Nothing was reserved or consumed (the transaction rolled back).
+      const { HOLOWISH_ENTITLEMENT_MESSAGE } = await import("@/modules/holowish/copy");
+      return NextResponse.json({ error: HOLOWISH_ENTITLEMENT_MESSAGE, code: "HOLOWISH_PREMIUM_REQUIRED" }, { status: 402, headers: noStore });
+    }
     if (e instanceof InsufficientCreditsError) {
       let resetsAt: string | null = null;
       try { const { walletSummary } = await import("@/modules/wallet/wallet"); resetsAt = (await walletSummary(user)).period.nextReset; } catch { /* message still works without the date */ }

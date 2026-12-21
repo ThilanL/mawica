@@ -11,12 +11,12 @@
  * Enforced on the server in publishOwnedCard and createSchedule (TemplateUnavailableError). The UI only receives the resulting list.
  */
 import { holowishPublishingOpen } from "@/modules/holowish/flags";
-import { isAnyTemplateKey, isHoloWishTemplateKey, isVideoTemplateKey } from "./registry";
+import { isAnyTemplateKey, isHoloWishTemplateKey, isRetiredHoloWishKey, isVideoTemplateKey } from "./registry";
 import { videoCardData } from "./video-catalogue.data";
 import type { VideoCardData } from "./video-types";
 
 export type AvailabilityContext = { now: Date; allowUnverifiedMedia: boolean };
-export type UnavailableReason = "UNKNOWN" | "HELD" | "ARCHIVED" | "OUT_OF_SEASON" | "RIGHTS_UNVERIFIED" | "GATED";
+export type UnavailableReason = "UNKNOWN" | "HELD" | "ARCHIVED" | "OUT_OF_SEASON" | "RIGHTS_UNVERIFIED" | "GATED" | "RETIRED";
 
 type Env = Partial<Record<"NODE_ENV" | "MAWICA_DEPLOY_ENV" | "MAWICA_PREVIEW_UNVERIFIED_MEDIA" | "NEXT_PUBLIC_SITE_URL", string>>;
 
@@ -59,6 +59,7 @@ export function offeredVideoKeys(allowUnverified: boolean = allowsUnverifiedMedi
 
 export function templateAvailability(key: string, ctx: AvailabilityContext): { ok: true } | { ok: false; reason: UnavailableReason } {
   // HoloWish (HW4-B5): only where its publishing gate is open (explicitly enabled local test environments); refused everywhere else.
+  if (isRetiredHoloWishKey(key)) return { ok: false, reason: "RETIRED" }; // HW7: Standard HoloWish is never published again (existing cards stay)
   if (isHoloWishTemplateKey(key)) return holowishPublishingOpen() ? { ok: true } : { ok: false, reason: "GATED" };
   if (!isAnyTemplateKey(key)) return { ok: false, reason: "UNKNOWN" };
   if (!isVideoTemplateKey(key)) return { ok: true };

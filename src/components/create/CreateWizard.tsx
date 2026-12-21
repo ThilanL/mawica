@@ -18,7 +18,7 @@ import { hasTemporaryArtwork } from "@/content/artwork";
 import { SCHEDULING_GATES } from "@/modules/scheduling/flags";
 import { defaultMusicForTemplate, isMusicTrackId, type MusicTrackId } from "@/modules/music/catalogue";
 import { HoloWishCreator, readHoloDraft, type HoloDraft } from "@/components/create/holowish/HoloWishCreator";
-import { ALL_TEMPLATE_KEYS, HOLOWISH_TEMPLATE_KEYS, TEMPLATE_KEYS, getTemplate, holowishTemplates, type HoloWishTemplateKey, isAnyTemplateKey, isPremiumTemplateKey, isTemplateKey, isVideoTemplateKey, premiumTemplates, templateAllowsMedia, templates, type AnyTemplateKey, type PremiumTemplateKey } from "@/modules/templates/registry";
+import { ALL_TEMPLATE_KEYS, HOLOWISH_OFFERED_KEYS, TEMPLATE_KEYS, getTemplate, holowishTemplates, type HoloWishTemplateKey, isAnyTemplateKey, isPremiumTemplateKey, isTemplateKey, isVideoTemplateKey, premiumTemplates, templateAllowsMedia, templates, type AnyTemplateKey, type PremiumTemplateKey } from "@/modules/templates/registry";
 
 // Scheduling UI (time-zone engine + form) is only needed after "Schedule for later" is chosen: keep it out of the first /create bundle.
 const SchedulePanel = dynamic(() => import("@/components/schedule/SchedulePanel").then((m) => m.SchedulePanel), {
@@ -44,7 +44,7 @@ const STEPS: { id: Exclude<Step, "published">; label: string }[] = [
 
 /** What the wizard knows about the visitor's wallet. Display only: the server enforces everything on publish. */
 /** `passes`: bought premium passes usable for ANY card (not set aside for another one). A pass publishes a premium card on its own. */
-type Member = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; passes: number; monthsAhead: number };
+type Member = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; passes: number; monthsAhead: number; holowish?: boolean };
 const DRAFT_KEY = "mawica.draft";
 type Reserved = { key: string; templateKey: AnyTemplateKey; fields: Fields; musicTrackId: MusicTrackId; mediaId: string | null };
 
@@ -144,7 +144,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
         const w = await fetch("/api/wallet", { cache: "no-store", credentials: "same-origin" });
         if (!w.ok) return;
         const j = await w.json();
-        if (live) setMember({ state: "member", cards: j.wallet.sends.remaining, premium: j.wallet.premium.remaining, passes: j.wallet.premium.passesForAnyCard ?? 0, monthsAhead: j.wallet.schedulingMonthsAhead ?? 1 });
+        if (live) setMember({ state: "member", cards: j.wallet.sends.remaining, premium: j.wallet.premium.remaining, passes: j.wallet.premium.passesForAnyCard ?? 0, monthsAhead: j.wallet.schedulingMonthsAhead ?? 1, holowish: j.wallet.holowishEligible === true });
       } catch { /* hints are optional: the server decides */ }
     })();
     return () => { live = false; };
@@ -317,6 +317,9 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
         onExit={() => { setHoloKey(null); setHoloInitial(null); setStep("choose"); }}
         onSignIn={() => router.push("/sign-in?next=/create")}
         onPublished={(p, recipient) => { setHoloKey(null); setHoloInitial(null); setFields((f) => ({ ...f, recipientName: recipient })); setPublished(p); setStep("published"); }}
+        // HW7: the existing Premium pass purchase, unchanged (a general pass, consumed only when the card is published), only where the
+        // existing release gates open it. The HoloWish draft is already kept in this tab, so the customer returns to it after checkout.
+        buy={purchaseEnabled ? <BuyPremiumPass body={{ purpose: "general" }} /> : purchasePaused ? <PurchasesPausedNote /> : null}
       />
     );
   }
@@ -483,9 +486,9 @@ function HoloWishChoices({ onChoose }: { onChoose: (k: HoloWishTemplateKey) => v
       <h2 id="holo-choose-h" className="font-display text-2xl sm:text-3xl">HoloWish <span className="align-middle text-xs font-semibold uppercase tracking-[0.2em]" style={{ color: ink }}>Local test</span></h2>
       <p className="mt-1 text-sm text-ink-soft">Record your own video wish and we&rsquo;ll turn you into a glowing hologram greeting.</p>
       <div className="mt-6 grid gap-5 sm:grid-cols-2">
-        {HOLOWISH_TEMPLATE_KEYS.map((k) => { const t = holowishTemplates[k]; return (
+        {HOLOWISH_OFFERED_KEYS.map((k) => { const t = holowishTemplates[k]; return ( /* HW7: Standard HoloWish is retired */
           <button key={k} type="button" onClick={() => onChoose(k)} className="rounded-[1.5rem] bg-[linear-gradient(160deg,#1d1530,#2a1b3d_55%,#3b2a5a)] p-6 text-left text-ivory shadow-soft ring-2 ring-transparent transition hover:ring-gold/60">
-            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-gold">{t.tier === "PREMIUM" ? "Premium" : "Standard"} · up to {t.mediaTier === "PREMIUM" ? 30 : 15} s</p>
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-gold"><span aria-hidden>★</span> Premium · up to {t.mediaTier === "PREMIUM" ? 30 : 15} s</p>
             <p className="mt-2 font-display text-2xl">{t.title}</p>
             <p className="mt-1 text-sm text-ivory/80">{t.description}</p>
           </button>
