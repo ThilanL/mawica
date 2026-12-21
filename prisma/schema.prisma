@@ -674,9 +674,20 @@ model HoloProcessingJob {
   lastErrorCode  String?   @db.VarChar(40)
   createdAt      DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+  /// HW4-B3 fencing token: +1 on every claim. Every worker write is accepted only with the current token (SET LOCAL mawica.holo_fence)
+  /// while its lease is unexpired, enforced by trigger, so an expired or stale worker can never finalise or overwrite.
+  fence            BigInt    @default(0)
+  heartbeatAt      DateTime? @db.Timestamptz(3)
+  /// Processing stage reached: QUEUED (nothing verified yet), NORMALISED (validated, normalised intermediate stored; HW4-B3),
+  /// RENDERED (HW4-B4: segmentation and renditions done). Media can become READY only from RENDERED.
+  stage            String    @default("QUEUED") @db.VarChar(24)
+  /// Worker-verified facts and the immutable attempt-scoped key of the normalised intermediate. Not publishable on its own.
+  intermediate     Json?
+  stageCompletedAt DateTime? @db.Timestamptz(3)
 
   @@index([nextAttemptAt])
   @@index([notifiedAt, createdAt])
+  @@index([stage, nextAttemptAt])
 }
 
 /// Durable deletion record for HoloWish blobs (HW4-B2). Written by a trigger whenever a HOLO_VIDEO CardMedia row is deleted, by any path

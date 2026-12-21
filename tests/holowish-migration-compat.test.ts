@@ -10,7 +10,7 @@ const url = process.env.SHADOW_DATABASE_URL;
 const safe = !!url && /\/mawica_test[a-z0-9_]*_shadow(\?|$)/.test(url); // never anything but a local shadow test database
 const dir = path.join(process.cwd(), "prisma", "migrations");
 
-describe.skipIf(!safe)("HoloWish migration compatibility with existing photo cards", () => {
+describe.skipIf(!safe)("HoloWish migrations (HW4-B2 + HW4-B3) compatibility with existing photo cards", () => {
   const client = new pg.Client({ connectionString: url?.replace(/\?.*$/, "") });
   const q = async <T = Record<string, unknown>>(sql: string) => (await client.query(sql)).rows as T[];
   const one = async (sql: string) => Object.values((await q(sql))[0] ?? {})[0];
@@ -27,7 +27,8 @@ describe.skipIf(!safe)("HoloWish migration compatibility with existing photo car
         ('cccccccc-0000-4000-8000-000000000001','aaaaaaaa-0000-4000-8000-000000000001','image/webp',1080,1350,200000,repeat('a',64),'bbbbbbbb-0000-4000-8000-000000000001',now()),
         ('cccccccc-0000-4000-8000-000000000002','aaaaaaaa-0000-4000-8000-000000000001','image/webp',640,640,50000,repeat('b',64),NULL,NULL);
       INSERT INTO "CardMediaBlob"("mediaId",data) VALUES ('cccccccc-0000-4000-8000-000000000001','\\x52494646'::bytea),('cccccccc-0000-4000-8000-000000000002','\\x52494646'::bytea);`);
-    await client.query(readFileSync(path.join(dir, HOLO, "migration.sql"), "utf8"));
+    // Every HoloWish migration (HW4-B2 media, HW4-B3 worker) in order, on top of the photo data.
+    for (const d of readdirSync(dir).filter((d) => /^\d{14}_/.test(d) && d >= HOLO).sort()) await client.query(readFileSync(path.join(dir, d, "migration.sql"), "utf8"));
   }, 120_000);
   afterAll(async () => {
     await client.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;").catch(() => {});

@@ -1,4 +1,8 @@
 import "server-only";
+import { createWriteStream } from "node:fs";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { byteCap } from "./stream-cap";
 import { HoloStorageError } from "./errors";
 import { HOLO_AREAS, HOLO_CONTAINERS, HOLO_KEY_RE, HOLO_PREFIX_RE, type HoloArea } from "./paths";
 import type { CommitResult, HoloStore, ObjectHead, StoredObject } from "./store";
@@ -35,6 +39,8 @@ export type AzureHoloStoreOptions = {
   identityHeader?: string;
   fetch?: typeof fetch;
   clock?: () => number;
+  /** Whole-object download timeout for the worker (default 300 s). */
+  downloadTimeoutMs?: number;
   /** Per-request timeout (default 20 s). */
   timeoutMs?: number;
 };
@@ -185,6 +191,33 @@ export function azureBlobHoloStore(o: AzureHoloStoreOptions): HoloStore {
       const metadata: Record<string, string> = {};
       r.headers.forEach((v, k) => { if (k.toLowerCase().startsWith("x-ms-meta-")) metadata[k.slice(10).toLowerCase()] = v; });
       return { size: Number(r.headers.get("content-length") ?? "0"), metadata };
+    },
+    async download(area, key, destPath, opts): Promise<ObjectHead> {
+      const auth = await accessToken();
+      let r: Response;
+      try {
+        r = await f(blobUrl(area, key), {
+          method: "GET",
+          headers: { Authorization: `Bearer ${auth}`, "x-ms-version": HOLO_BLOB_API_VERSION, "x-ms-date": new Date(clock()).toUTCString() },
+          signal: AbortSignal.timeout(o.downloadTimeoutMs ?? 300_000),
+          redirect: "error",
+        });
+      } catch { throw new HoloStorageError("download"); }
+      if (r.status === 404) { await drain(r); throw new HoloStorageError("download", 404); }
+      if (r.status !== 200 || !r.body) { await drain(r); throw new HoloStorageError("download", r.status); }
+      const declared = Number(r.headers.get("content-length") ?? "NaN");
+      if (Number.isFinite(declared) && declared > opts.maxBytes) { await drain(r); throw new HoloStorageError("download", 413); }
+      const metadata: Record<string, string> = {};
+      r.headers.forEach((v, k) => { if (k.toLowerCase().startsWith("x-ms-meta-")) metadata[k.slice(10).toLowerCase()] = v; });
+      let size = 0;
+      const counter = byteCap(opts.maxBytes).on("data", (c: Buffer) => { size += c.length; });
+      try {
+        await pipeline(Readable.fromWeb(r.body as import("node:stream/web").ReadableStream), counter, createWriteStream(destPath, { mode: 0o600, flags: "wx" }));
+      } catch (e) {
+        if (e instanceof HoloStorageError) throw e;
+        throw new HoloStorageError("download");
+      }
+      return { size, metadata };
     },
     list,
     async deletePrefix(area, prefix) {

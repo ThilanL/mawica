@@ -1,7 +1,7 @@
 import "server-only";
 import { db } from "@/lib/db";
 import { HoloStorageError } from "./errors";
-import { HOLO_AREAS, mediaIdOfKey, mediaPrefix } from "./paths";
+import { attemptIdOfKey, attemptPrefix, HOLO_AREAS, mediaIdOfKey, mediaPrefix } from "./paths";
 import type { HoloStore } from "./store";
 
 /**
@@ -80,36 +80,58 @@ export async function purgeCompletedTombstones(now: Date = new Date(), keepDays 
   return db.$executeRaw`DELETE FROM "HoloMediaTombstone" WHERE "completedAt" IS NOT NULL AND "completedAt" < ${new Date(now.getTime() - keepDays * 86_400_000)}`;
 }
 
-export type ReconcileResult = { scanned: number; orphanMediaDeleted: number };
+export type ReconcileResult = { scanned: number; orphanMediaDeleted: number; staleAttemptsDeleted: number };
 
 /**
- * Lists every area and deletes the objects of media whose row no longer exists, once the newest of them is older than `graceMs`.
- * Removing superseded worker attempts of live media is the worker's job (HW4-B3), with a per-object delete.
- * Uncommitted Azure blocks are not listed (they are discarded by Azure one week after the last Put Block); a media prefix deletion removes
- * committed objects.
+ * Lists every area and removes what nothing in the database refers to, once its newest object is older than `graceMs`:
+ *  - every object of media whose row no longer exists (the tombstone normally got there first);
+ *  - every object of FAILED or REJECTED media (terminal; normally already removed through the tombstone those transitions write);
+ *  - quarantine: generations other than the row's current uploadGeneration;
+ *  - processing / published: attempts other than the job's current attempt, the attempt that produced the verified intermediate, and the
+ *    attempt recorded as published (HW4-B3: outputs of crashed, timed-out or superseded workers).
+ * Uncommitted Azure blocks are not listed (Azure discards them one week after the last Put Block).
  */
 export async function reconcileOrphanBlobs(store: HoloStore, opts: { now?: Date; graceMs?: number } = {}): Promise<ReconcileResult> {
   const now = opts.now ?? new Date();
   const cutoff = now.getTime() - (opts.graceMs ?? 6 * 3_600_000);
-  const res: ReconcileResult = { scanned: 0, orphanMediaDeleted: 0 };
+  const res: ReconcileResult = { scanned: 0, orphanMediaDeleted: 0, staleAttemptsDeleted: 0 };
   for (const area of HOLO_AREAS) {
     const objects = await store.list(area, "");
     res.scanned += objects.length;
-    const byMedia = new Map<string, { newest: number; keys: string[] }>();
+    // mediaId -> attempt (or generation) -> newest modification time
+    const byMedia = new Map<string, Map<string, number>>();
     for (const o of objects) {
       const id = mediaIdOfKey(o.key);
-      if (!id) continue;
-      const e = byMedia.get(id) ?? { newest: 0, keys: [] };
-      e.newest = Math.max(e.newest, o.lastModified.getTime());
-      e.keys.push(o.key);
-      byMedia.set(id, e);
+      const attempt = attemptIdOfKey(o.key);
+      if (!id || !attempt) continue;
+      const m = byMedia.get(id) ?? new Map<string, number>();
+      m.set(attempt, Math.max(m.get(attempt) ?? 0, o.lastModified.getTime()));
+      byMedia.set(id, m);
     }
     if (!byMedia.size) continue;
-    const ids = [...byMedia.keys()];
-    const rows = await db.cardMedia.findMany({ where: { id: { in: ids } }, select: { id: true } });
-    const live = new Set(rows.map((r) => r.id));
-    for (const [id, e] of byMedia) {
-      if (!live.has(id) && e.newest < cutoff) { await store.deletePrefix(area, mediaPrefix(id)); res.orphanMediaDeleted++; }
+    const rows = await db.cardMedia.findMany({
+      where: { id: { in: [...byMedia.keys()] } },
+      select: { id: true, holoStatus: true, uploadGeneration: true, publishedAttemptId: true, holoJob: { select: { attemptId: true, intermediate: true } } },
+    });
+    const live = new Map(rows.map((r) => [r.id, r]));
+    for (const [id, attempts] of byMedia) {
+      const row = live.get(id);
+      const newest = Math.max(...attempts.values());
+      if (!row || row.holoStatus === "FAILED" || row.holoStatus === "REJECTED") {
+        if (newest < cutoff) { await store.deletePrefix(area, mediaPrefix(id)); res.orphanMediaDeleted++; }
+        continue;
+      }
+      const keep = new Set<string>();
+      if (area === "quarantine") { if (row.uploadGeneration) keep.add(row.uploadGeneration); }
+      else {
+        if (row.holoJob?.attemptId) keep.add(row.holoJob.attemptId);
+        const inter = row.holoJob?.intermediate as { attemptId?: unknown } | null | undefined;
+        if (typeof inter?.attemptId === "string") keep.add(inter.attemptId);
+        if (row.publishedAttemptId) keep.add(row.publishedAttemptId);
+      }
+      for (const [attempt, t] of attempts) {
+        if (!keep.has(attempt) && t < cutoff) { await store.deletePrefix(area, attemptPrefix(id, attempt)); res.staleAttemptsDeleted++; }
+      }
     }
   }
   return res;

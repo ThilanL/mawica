@@ -1,0 +1,49 @@
+# HoloWish isolated media worker image (HW4-B3). PREPARED, NOT DEPLOYED: no registry push and no Azure resource exists for it.
+#   docker build -f Dockerfile.holowish-worker -t mawica-holowish-worker .
+#   docker run --rm --network none --read-only --tmpfs /tmp:rw,size=512m mawica-holowish-worker \
+#     node_modules/.bin/tsx --conditions=react-server scripts/holowish-worker.mts selftest
+# One image, two commands: scripts/holowish-worker.mts (processing: once | drain | loop | selftest) and scripts/holowish-maintenance.mts
+# (routine | reconcile | ...). It is deliberately separate from the web image: FFmpeg never ships in, or runs beside, the Next.js server.
+# No secrets are baked in; DATABASE_URL comes from a Key Vault reference and storage access from the job's managed identity.
+
+# Same base as the other Mawica images (ECR Public mirror of docker.io/library/node:24-bookworm-slim). Overridable only so a local
+# validation build can use an already-cached copy of the same official image (--build-arg NODE_IMAGE=node:24-bookworm-slim).
+ARG NODE_IMAGE=public.ecr.aws/docker/library/node:24-bookworm-slim
+FROM ${NODE_IMAGE} AS tls-base
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+
+FROM tls-base AS deps
+WORKDIR /app
+COPY package.json package-lock.json prisma.config.ts ./
+COPY prisma ./prisma
+COPY src/lib/db-guard.ts ./src/lib/db-guard.ts
+RUN npm ci --no-audit --no-fund
+
+# Runtime closure of the two entry points only (scripts/docker/runtime-closure.mjs, lockfile-verified), plus tsx which runs them.
+FROM deps AS worker-deps
+COPY tsconfig.json ./
+COPY src ./src
+COPY scripts ./scripts
+RUN npx prisma generate \
+ && node scripts/docker/runtime-closure.mjs --out /out --conditions react-server \
+      --entry scripts/holowish-worker.mts --entry scripts/holowish-maintenance.mts --package tsx --bin tsx
+
+FROM ${NODE_IMAGE} AS worker
+# Debian's FFmpeg (libx264, libvpx, libdav1d, libopus decoders) and util-linux prlimit for the per-process kernel limits. The build fails
+# if either is missing, so an image without the sandbox can never be produced.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg util-linux ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && ffmpeg -hide_banner -encoders | grep -q libx264 \
+ && test -x /usr/bin/prlimit && test -x /usr/bin/ffprobe
+WORKDIR /app
+COPY --from=worker-deps /out/node_modules ./node_modules
+COPY --from=worker-deps /out/runtime-closure.json ./runtime-closure.json
+COPY package.json tsconfig.json ./
+COPY --from=worker-deps /app/src ./src
+COPY scripts/holowish-worker.mts scripts/holowish-maintenance.mts ./scripts/
+# The kernel sandbox is mandatory outside local development (configuredTools refuses "none"); scratch space is the job's ephemeral volume.
+ENV NODE_ENV=production MAWICA_HOLOWISH_SANDBOX=prlimit MAWICA_HOLOWISH_TMP=/tmp MAWICA_HOLOWISH_FFMPEG=/usr/bin/ffmpeg \
+    MAWICA_HOLOWISH_FFPROBE=/usr/bin/ffprobe MAWICA_HOLOWISH_PRLIMIT=/usr/bin/prlimit
+USER node
+CMD ["node_modules/.bin/tsx", "--conditions=react-server", "scripts/holowish-worker.mts", "drain"]

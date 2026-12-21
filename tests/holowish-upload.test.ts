@@ -19,6 +19,8 @@ import { removePersonalData } from "@/modules/account/deletion";
 import { postgresMediaStore } from "@/modules/media/store";
 import { publishOwnedCard } from "@/modules/wallet/publish";
 import { MediaError } from "@/modules/media/validate";
+import { claimNext, WORKER_POLICY } from "@/modules/holowish/worker/jobs";
+import type { Prisma } from "@/generated/prisma/client";
 
 const session = vi.hoisted(() => ({ user: null as null | { id: string; email: string; emailVerified: boolean } }));
 vi.mock("@/modules/auth/session", () => ({ getRequestUser: async () => session.user, getSessionUser: async () => session.user }));
@@ -78,6 +80,7 @@ function faulty(fail: Partial<Record<keyof HoloStore, number>>): HoloStore {
     commitBlocks: async (...a) => { guard("commitBlocks"); return store.commitBlocks(...a); },
     putObject: async (...a) => { guard("putObject"); return store.putObject(...a); },
     head: async (...a) => { guard("head"); return store.head(...a); },
+    download: async (...a) => { guard("download"); return store.download(...a); },
     list: async (...a) => { guard("list"); return store.list(...a); },
     deletePrefix: async (...a) => { guard("deletePrefix"); return store.deletePrefix(...a); },
   };
@@ -572,29 +575,40 @@ describe("database invariants (migration 20261221090000_holowish_media)", () => 
 
   it("READY needs verified metadata, renditions and a tier-bounded duration; READY is immutable; only READY media can be attached", async () => {
     const u = await mkUser();
-    const mk = async (tier: "STANDARD" | "PREMIUM") => {
+    // Since HW4-B3 every processing transition needs the current worker fence and READY needs the RENDERED stage (HW4-B4), so these
+    // CHECK-constraint cases run as a fenced worker on a job that has been driven through the stages.
+    const mk = async (tier: "STANDARD" | "PREMIUM", stage: "PROCESSING" | "RENDERED" = "RENDERED") => {
       const u = await mkUser(); // one item per account: the pending limit is 2
       const file = mp4(3000);
       const m = await init(u, file.length, { tier });
       await put(u, m.id, 0, file);
       await completeUpload(u, m.id, store);
-      await db.cardMedia.update({ where: { id: m.id }, data: { holoStatus: "PROCESSING" } });
-      return m.id;
+      const c = await claimNext(`test-${m.id.slice(0, 8)}`, WORKER_POLICY, { mediaId: m.id });
+      if (c?.kind !== "claimed") throw new Error("claim failed");
+      const asWorker = <T,>(q: (tx: Prisma.TransactionClient) => Promise<T>) => db.$transaction(async (tx) => { await tx.$queryRaw`SELECT set_config('mawica.holo_fence', ${c.job.fence.toString()}, true)`; return q(tx); });
+      if (stage === "RENDERED") {
+        await asWorker((tx) => tx.$executeRaw`UPDATE "HoloProcessingJob" SET stage = 'NORMALISED', intermediate = '{"attemptId":"x"}'::jsonb, "stageCompletedAt" = now() WHERE "mediaId" = ${m.id}::uuid`);
+        await asWorker((tx) => tx.$executeRaw`UPDATE "HoloProcessingJob" SET stage = 'RENDERED' WHERE "mediaId" = ${m.id}::uuid`);
+      }
+      return { id: m.id, update: (data: Prisma.CardMediaUpdateInput) => asWorker((tx) => tx.cardMedia.update({ where: { id: m.id }, data })) };
     };
     const verified = (durationMs: number) => ({ holoStatus: "READY" as const, contentType: "video/mp4", width: 540, height: 1920, byteSize: 9_000_000, sha256: "d".repeat(64), durationMs, publishedAttemptId: randomUUID(), renditions: { holo: {}, holoLight: {}, flat: {}, poster: {} } });
     const s = await mk("STANDARD");
-    expect(await raw(db.cardMedia.update({ where: { id: s }, data: { ...verified(15_001) } }))).toBe("REFUSED");
-    expect(await raw(db.cardMedia.update({ where: { id: s }, data: { ...verified(10_000), renditions: { holo: {} } } }))).toBe("REFUSED");
-    expect(await raw(db.cardMedia.update({ where: { id: s }, data: { ...verified(10_000), contentType: "video/webm" } }))).toBe("REFUSED");
-    expect(await raw(db.cardMedia.update({ where: { id: s }, data: verified(15_000) }))).toBe("OK");
-    expect(await raw(db.cardMedia.update({ where: { id: s }, data: { durationMs: 1 } }))).toBe("REFUSED");
-    expect(await raw(db.cardMedia.update({ where: { id: s }, data: { holoStatus: "FAILED", failureCode: "X_Y" } }))).toBe("REFUSED");
+    expect(await raw(db.cardMedia.update({ where: { id: s.id }, data: verified(15_000) }))).toBe("REFUSED"); // no fence
+    expect(await raw(s.update({ ...verified(15_001) }))).toBe("REFUSED");
+    expect(await raw(s.update({ ...verified(10_000), renditions: { holo: {} } }))).toBe("REFUSED");
+    expect(await raw(s.update({ ...verified(10_000), contentType: "video/webm" }))).toBe("REFUSED");
+    expect(await raw(s.update(verified(15_000)))).toBe("OK");
+    expect(await raw(s.update({ durationMs: 1 }))).toBe("REFUSED");
+    expect(await raw(s.update({ holoStatus: "FAILED", failureCode: "X_Y" }))).toBe("REFUSED");
     const p = await mk("PREMIUM");
-    expect(await raw(db.cardMedia.update({ where: { id: p }, data: verified(30_000) }))).toBe("OK");
-    expect(await raw(db.cardMedia.update({ where: { id: p }, data: { holoStatus: "FAILED" } }))).toBe("REFUSED");
-    const f = await mk("STANDARD");
-    expect(await raw(db.cardMedia.update({ where: { id: f }, data: { holoStatus: "FAILED" } }))).toBe("REFUSED"); // needs a failure code
-    expect(await raw(db.cardMedia.update({ where: { id: f }, data: { holoStatus: "FAILED", failureCode: "UNSUPPORTED_CODEC" } }))).toBe("OK");
+    expect(await raw(p.update(verified(30_000)))).toBe("OK");
+    expect(await raw(p.update({ holoStatus: "FAILED" }))).toBe("REFUSED");
+    const n = await mk("STANDARD", "PROCESSING");
+    expect(await raw(n.update(verified(10_000)))).toBe("REFUSED"); // fenced, but the RENDERED stage was never reached
+    const f = await mk("STANDARD", "PROCESSING");
+    expect(await raw(f.update({ holoStatus: "FAILED" }))).toBe("REFUSED"); // needs a failure code
+    expect(await raw(f.update({ holoStatus: "FAILED", failureCode: "UNSUPPORTED_CODEC" }))).toBe("OK");
     // Attachment: a non-READY row can never be attached, even by direct SQL.
     const card = await db.card.create({ data: { slug: randomUUID().replace(/-/g, "").slice(0, 12).replace(/[01ilo]/g, "a"), templateKey: "birthday", recipientName: "x", senderName: "y", message: "z", ownerId: u.id } });
     const up = await holo(u);

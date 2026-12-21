@@ -27,6 +27,11 @@ export interface HoloStore {
   head(area: HoloArea, key: string): Promise<ObjectHead | null>;
   /** Committed objects under a prefix. */
   list(area: HoloArea, prefix: string): Promise<StoredObject[]>;
+  /**
+   * Streams one object to a new local file (mode 0600), refusing anything larger than maxBytes (HoloStorageError status 413) and a
+   * missing object (status 404). Memory stays bounded. Returns the size and metadata of what was read (HW4-B3 worker).
+   */
+  download(area: HoloArea, key: string, destPath: string, o: { maxBytes: number }): Promise<ObjectHead>;
   /** Deletes every object (and staged block) under the prefix; returns how many objects were deleted. Idempotent. */
   deletePrefix(area: HoloArea, prefix: string): Promise<number>;
 }

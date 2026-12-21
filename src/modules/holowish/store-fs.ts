@@ -6,6 +6,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { HoloStorageError } from "./errors";
 import { HOLO_AREAS, HOLO_KEY_RE, HOLO_PREFIX_RE, type HoloArea } from "./paths";
+import { byteCap } from "./stream-cap";
 import type { CommitResult, HoloStore, ObjectHead, StoredObject } from "./store";
 
 /**
@@ -90,6 +91,15 @@ export function filesystemHoloStore(root: string): HoloStore {
         if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
         throw e;
       }
+    }),
+    download: (area, key, destPath, o) => wrap("download", async (): Promise<ObjectHead> => {
+      const p = objectPath(area, key);
+      let s;
+      try { s = await stat(p); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") throw new HoloStorageError("download", 404); throw e; }
+      if (s.size > o.maxBytes) throw new HoloStorageError("download", 413);
+      const meta = JSON.parse(await readFile(`${p}.meta.json`, "utf8")) as { metadata?: Record<string, string> };
+      await pipeline(createReadStream(p), byteCap(o.maxBytes), createWriteStream(destPath, { mode: 0o600, flags: "wx" }));
+      return { size: s.size, metadata: meta.metadata ?? {} };
     }),
     list: (area, prefix) => wrap("list", async (): Promise<StoredObject[]> => {
       if (prefix !== "" && !HOLO_PREFIX_RE.test(prefix)) throw new HoloStorageError("prefix");
