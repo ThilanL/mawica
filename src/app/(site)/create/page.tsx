@@ -5,7 +5,7 @@ import { CreateWizard } from "@/components/create/CreateWizard";
 import { getSessionUser } from "@/modules/auth/session";
 import { SandboxModeBanner } from "@/components/billing/SandboxModeBanner";
 import { offeredVideoKeys } from "@/modules/templates/availability";
-import { holowishPublishingOpen, holowishUploadsOpen } from "@/modules/holowish/flags";
+import { holowishPublishingOpen, holowishTesterAllowed, holowishUploadsOpen } from "@/modules/holowish/flags";
 import { premiumBillingAvailable, premiumCheckoutOpen, prepareStagingSandbox, stagingSandboxModeFor, stagingUserAllowed } from "@/modules/billing/purchase-gate";
 
 export const metadata: Metadata = { title: "Create a card | mawica.", description: "Choose a card, add a name and a message, then share it by link, WhatsApp or QR code.", alternates: { canonical: "/create" } };
@@ -15,7 +15,10 @@ export const metadata: Metadata = { title: "Create a card | mawica.", descriptio
  * the browser (the page is prerendered and has no clock) and again on publish.
  */
 const videoKeys = () => offeredVideoKeys();
-/** HW4-B5: HoloWish is offered only where uploads AND publishing are open (explicitly enabled local test environments; never staging or production). */
+/**
+ * HW4-B5 / HW8-B: HoloWish is offered only where uploads AND publishing are open (explicitly enabled local test environments, and staging
+ * for allowlisted testers only; never production).
+ */
 const holowish = () => holowishUploadsOpen() && holowishPublishingOpen();
 
 export default function CreatePage() {
@@ -33,9 +36,10 @@ export default function CreatePage() {
 async function StagingCreate() {
   await connection();
   await prepareStagingSandbox();
-  const user = premiumBillingAvailable() ? await getSessionUser() : null;
+  // HW8-B: the session is also read when HoloWish could be offered, so that only allowlisted staging testers ever see it.
+  const user = premiumBillingAvailable() || holowish() ? await getSessionUser() : null;
   const allowed = stagingUserAllowed(user);
-  const wizard = <CreateWizard purchaseEnabled={premiumCheckoutOpen() && allowed} purchasePaused={premiumBillingAvailable() && !premiumCheckoutOpen() && allowed} videoKeys={videoKeys()} />;
+  const wizard = <CreateWizard purchaseEnabled={premiumCheckoutOpen() && allowed} purchasePaused={premiumBillingAvailable() && !premiumCheckoutOpen() && allowed} videoKeys={videoKeys()} holowish={holowish() && holowishTesterAllowed(user)} />;
   if (!stagingSandboxModeFor(user)) return wizard;
   return <><div className="mx-auto w-full max-w-3xl px-5 pt-6"><SandboxModeBanner /></div>{wizard}</>;
 }

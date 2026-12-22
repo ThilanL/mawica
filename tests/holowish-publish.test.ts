@@ -153,7 +153,7 @@ afterAll(async () => {
 describe("HoloWish publishing gate (local test environments only)", () => {
   it("opens only with MAWICA_HOLOWISH_PUBLISHING=on, a local environment and a localhost site URL; never staging or production", () => {
     const base = { NODE_ENV: "test", NEXT_PUBLIC_SITE_URL: "http://localhost:3000" };
-    expect(HOLOWISH_GATES.publishing).toBe("local-test-only");
+    expect(HOLOWISH_GATES.publishing).toBe("local-and-staging-testers"); // HW8-B: staging opens for allowlisted testers only
     expect(Object.isFrozen(HOLOWISH_GATES)).toBe(true);
     expect(holowishPublishingOpen({ ...base })).toBe(false); // switch absent
     expect(holowishPublishingOpen({ ...base, MAWICA_HOLOWISH_PUBLISHING: "on" })).toBe(true);

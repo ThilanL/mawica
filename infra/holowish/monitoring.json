@@ -1,0 +1,243 @@
+{
+ "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+ "contentVersion": "1.0.0.0",
+ "metadata": {
+  "description": "HoloWish staging monitoring (HW8-B). PREPARED, NOT DEPLOYED: needs owner approval. Alerts read the existing staging Log Analytics workspace (log-mawica-stg), where the HoloWish worker environment (infra/holowish/worker.json) sends its logs. The worker logs outcome codes and timings only (never names, ids of people, storage keys or media), so alert e-mails carry no personal data. Adds a monthly cost budget scoped to resources tagged component=holowish."
+ },
+ "parameters": {
+  "location": {
+   "type": "string",
+   "defaultValue": "australiaeast"
+  },
+  "alertEmail": {
+   "type": "string",
+   "metadata": {
+    "description": "Owner alert address (the same one infra/staging/jobs.json uses)."
+   }
+  },
+  "budgetAmountAud": {
+   "type": "int",
+   "defaultValue": 30,
+   "metadata": {
+    "description": "Monthly HoloWish staging budget (B1 \u00a79: about AUD 5-12 at 100 cards/month)."
+   }
+  },
+  "budgetStartDate": {
+   "type": "string",
+   "metadata": {
+    "description": "First day of a month, e.g. 2027-01-01."
+   }
+  },
+  "rejectionsPerHour": {
+   "type": "int",
+   "defaultValue": 10
+  }
+ },
+ "variables": {
+  "tags": {
+   "app": "mawica",
+   "env": "staging",
+   "component": "holowish",
+   "managedBy": "infra/holowish/monitoring.json"
+  },
+  "agName": "ag-mawica-stg-holo",
+  "lawId": "[resourceId('Microsoft.OperationalInsights/workspaces', 'log-mawica-stg')]"
+ },
+ "resources": [
+  {
+   "type": "Microsoft.Insights/actionGroups",
+   "apiVersion": "2023-01-01",
+   "name": "[variables('agName')]",
+   "location": "global",
+   "tags": "[variables('tags')]",
+   "properties": {
+    "groupShortName": "mawicaholo",
+    "enabled": true,
+    "emailReceivers": [
+     {
+      "name": "owner",
+      "emailAddress": "[parameters('alertEmail')]",
+      "useCommonAlertSchema": true
+     }
+    ]
+   }
+  },
+  {
+   "type": "Microsoft.Insights/scheduledQueryRules",
+   "apiVersion": "2023-03-15-preview",
+   "name": "alert-mawica-stg-holo-processing-failed",
+   "location": "[parameters('location')]",
+   "tags": "[variables('tags')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Insights/actionGroups', variables('agName'))]"
+   ],
+   "properties": {
+    "displayName": "Mawica staging: HoloWish processing gave up on a video",
+    "description": "A worker attempt ended 'exhausted' (retries used up) or 'lost' (fence lost to another worker). The customer was not charged; check the job and worker logs.",
+    "severity": 2,
+    "enabled": true,
+    "scopes": [
+     "[variables('lawId')]"
+    ],
+    "evaluationFrequency": "PT15M",
+    "windowSize": "PT15M",
+    "criteria": {
+     "allOf": [
+      {
+       "query": "ContainerAppConsoleLogs_CL | where ContainerJobName_s startswith 'caj-mawica-stg-holo-' | where Log_s has '\"outcome\":\"exhausted\"' or Log_s has '\"outcome\":\"lost\"' | summarize failures = count()",
+       "timeAggregation": "Total",
+       "metricMeasureColumn": "failures",
+       "operator": "GreaterThan",
+       "threshold": 0,
+       "failingPeriods": {
+        "numberOfEvaluationPeriods": 1,
+        "minFailingPeriodsToAlert": 1
+       }
+      }
+     ]
+    },
+    "autoMitigate": true,
+    "actions": {
+     "actionGroups": [
+      "[resourceId('Microsoft.Insights/actionGroups', variables('agName'))]"
+     ]
+    }
+   }
+  },
+  {
+   "type": "Microsoft.Insights/scheduledQueryRules",
+   "apiVersion": "2023-03-15-preview",
+   "name": "alert-mawica-stg-holo-rejections",
+   "location": "[parameters('location')]",
+   "tags": "[variables('tags')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Insights/actionGroups', variables('agName'))]"
+   ],
+   "properties": {
+    "displayName": "Mawica staging: unusual number of rejected HoloWish videos",
+    "description": "More rejected uploads than expected in an hour (unsupported, too long, no person found, or probe/sandbox refusals). Possible abuse or a pipeline regression.",
+    "severity": 3,
+    "enabled": true,
+    "scopes": [
+     "[variables('lawId')]"
+    ],
+    "evaluationFrequency": "PT1H",
+    "windowSize": "PT1H",
+    "criteria": {
+     "allOf": [
+      {
+       "query": "ContainerAppConsoleLogs_CL | where ContainerJobName_s startswith 'caj-mawica-stg-holo-' | where Log_s has '\"outcome\":\"rejected\"' | summarize rejections = count()",
+       "timeAggregation": "Total",
+       "metricMeasureColumn": "rejections",
+       "operator": "GreaterThan",
+       "threshold": "[parameters('rejectionsPerHour')]",
+       "failingPeriods": {
+        "numberOfEvaluationPeriods": 1,
+        "minFailingPeriodsToAlert": 1
+       }
+      }
+     ]
+    },
+    "autoMitigate": true,
+    "actions": {
+     "actionGroups": [
+      "[resourceId('Microsoft.Insights/actionGroups', variables('agName'))]"
+     ]
+    }
+   }
+  },
+  {
+   "type": "Microsoft.Insights/scheduledQueryRules",
+   "apiVersion": "2023-03-15-preview",
+   "name": "alert-mawica-stg-holo-job-errors",
+   "location": "[parameters('location')]",
+   "tags": "[variables('tags')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Insights/actionGroups', variables('agName'))]"
+   ],
+   "properties": {
+    "displayName": "Mawica staging: a HoloWish job printed an error",
+    "description": "A HoloWish worker, maintenance or reconcile execution wrote to stderr (configuration, store or database problem). The worker logs no personal data.",
+    "severity": 2,
+    "enabled": true,
+    "scopes": [
+     "[variables('lawId')]"
+    ],
+    "evaluationFrequency": "PT15M",
+    "windowSize": "PT15M",
+    "criteria": {
+     "allOf": [
+      {
+       "query": "ContainerAppConsoleLogs_CL | where ContainerJobName_s startswith 'caj-mawica-stg-holo-' and Stream_s == 'stderr' | summarize errors = count()",
+       "timeAggregation": "Total",
+       "metricMeasureColumn": "errors",
+       "operator": "GreaterThan",
+       "threshold": 0,
+       "failingPeriods": {
+        "numberOfEvaluationPeriods": 1,
+        "minFailingPeriodsToAlert": 1
+       }
+      }
+     ]
+    },
+    "autoMitigate": true,
+    "actions": {
+     "actionGroups": [
+      "[resourceId('Microsoft.Insights/actionGroups', variables('agName'))]"
+     ]
+    }
+   }
+  },
+  {
+   "type": "Microsoft.Consumption/budgets",
+   "apiVersion": "2023-05-01",
+   "name": "budget-mawica-stg-holowish",
+   "properties": {
+    "category": "Cost",
+    "amount": "[parameters('budgetAmountAud')]",
+    "timeGrain": "Monthly",
+    "timePeriod": {
+     "startDate": "[parameters('budgetStartDate')]"
+    },
+    "filter": {
+     "tags": {
+      "name": "component",
+      "operator": "In",
+      "values": [
+       "holowish"
+      ]
+     }
+    },
+    "notifications": {
+     "actual50": {
+      "enabled": true,
+      "operator": "GreaterThanOrEqualTo",
+      "threshold": 50,
+      "contactRoles": [
+       "Owner"
+      ],
+      "thresholdType": "Actual"
+     },
+     "actual90": {
+      "enabled": true,
+      "operator": "GreaterThanOrEqualTo",
+      "threshold": 90,
+      "contactRoles": [
+       "Owner"
+      ],
+      "thresholdType": "Actual"
+     },
+     "forecast100": {
+      "enabled": true,
+      "operator": "GreaterThanOrEqualTo",
+      "threshold": 100,
+      "contactRoles": [
+       "Owner"
+      ],
+      "thresholdType": "Forecasted"
+     }
+    }
+   }
+  }
+ ]
+}

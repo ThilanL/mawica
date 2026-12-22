@@ -64,6 +64,12 @@ export async function POST(request: Request) {
     return signInRequired();
   }
   if (!user) return signInRequired();
+  // HW8-B: on staging, HoloWish publishing is for allowlisted testers only; anyone else gets exactly the gated-template answer.
+  const { isHoloWishTemplateKey } = await import("@/modules/templates/registry");
+  if (isHoloWishTemplateKey(parsed.data.templateKey)) {
+    const { holowishTesterAllowed } = await import("@/modules/holowish/flags");
+    if (!holowishTesterAllowed(user)) return NextResponse.json({ errors: { templateKey: "This card isn't available. Please choose another card." }, code: "GATED" }, { status: 400, headers: noStore });
+  }
 
   return publishSignedIn(request, user, parsed.data);
 }

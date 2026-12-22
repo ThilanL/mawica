@@ -40,7 +40,7 @@ describe("HoloWish gates fail closed", () => {
     expect(holowishProcessingOpen({ MAWICA_HOLOWISH_PROCESSING: "on", MAWICA_DEPLOY_ENV: "production" })).toBe(false);
   });
   it("publishing is closed by default and can only ever open in a local test environment (HW4-B5 replaced the frozen false constant)", () => {
-    expect(HOLOWISH_GATES.publishing).toBe("local-test-only");
+    expect(HOLOWISH_GATES.publishing).toBe("local-and-staging-testers"); // HW8-B: staging opens for allowlisted testers only
     expect(holowishPublishingOpen({ NODE_ENV: "test", NEXT_PUBLIC_SITE_URL: "http://localhost:3000" })).toBe(false); // no switch: closed
     expect(holowishPublishingOpen({ NODE_ENV: "production", MAWICA_DEPLOY_ENV: "staging", MAWICA_HOLOWISH_PUBLISHING: "on" })).toBe(false);
     expect(holowishPublishingOpen({ NODE_ENV: "production", MAWICA_DEPLOY_ENV: "production", MAWICA_HOLOWISH_PUBLISHING: "on" })).toBe(false);

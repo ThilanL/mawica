@@ -11,7 +11,7 @@ import { completeUpload } from "@/modules/holowish/upload";
  */
 export async function POST(request: Request, ctx: { params: Promise<{ id: string }> }) {
   if (!holowishUploadsOpen()) return featureClosed();
-  const user = await requireUser(request, { mutation: true });
+  const user = await requireUser(request, { mutation: true, tester: true });
   if (user instanceof Response) return user;
   const store = configuredHoloStore();
   if (!store) return holoJson({ error: "Uploads are unavailable right now.", code: "STORAGE_UNAVAILABLE" }, 503);

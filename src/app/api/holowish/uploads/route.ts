@@ -12,7 +12,7 @@ const MAX_BODY = 2048;
  */
 export async function POST(request: Request) {
   if (!holowishUploadsOpen()) return featureClosed();
-  const user = await requireUser(request, { mutation: true });
+  const user = await requireUser(request, { mutation: true, tester: true });
   if (user instanceof Response) return user;
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) return holoJson({ error: "Unsupported content type" }, 415);
   const raw = await request.text();

@@ -9,7 +9,7 @@ import { putChunk } from "@/modules/holowish/upload";
  */
 export async function PUT(request: Request, ctx: { params: Promise<{ id: string; index: string }> }) {
   if (!holowishUploadsOpen()) return featureClosed();
-  const user = await requireUser(request, { mutation: true });
+  const user = await requireUser(request, { mutation: true, tester: true });
   if (user instanceof Response) return user;
   if (request.headers.get("content-type")?.toLowerCase().split(";")[0].trim() !== "application/octet-stream") return holoJson({ error: "Unsupported content type" }, 415);
   const store = configuredHoloStore();

@@ -79,6 +79,21 @@ Then I re-run the preflight (exit 0 required) and run the 11 steps and edge case
 
 Ledger and pass reconciliation report no drift for every account in this file.
 
+### 2.4 Real sandbox window (22 Dec 2026): partial, paused
+
+| Step | Result |
+|---|---|
+| Isolation | Dedicated DB `mawica_hw8a_sandbox_20261222` (127.0.0.1:5433, owner `mawica_app`, migrated); secrets in git-ignored `tmp/hw8a/sandbox-secrets.env` (0600); no `.env.local` in the worktree |
+| Preflight, first run | STOP: Key C lacked Disputes read. Nothing was opened |
+| Preflight, second run (after the owner fixed the permission) | **Exit 0:** CLI and Key C on `acct_…dpf9`; full approved read matrix; shared-event check; webhook secret matches |
+| Gate patch | Premium only (`checkout`, `premiumPurchases`); `subscriptions` and `livePayments` false. Applied in the worktree only, never committed |
+| Steps 1–3 | **Passed:** new free user `hw8a-buyer@example.test`, welcome 1, passes 0, `holowishEligible: false`; the creator shows the refusal and the existing pass button; the upload API answers 402 `ENTITLEMENT_REQUIRED` |
+| Step 4 | **Passed:** one PENDING `PREMIUM_PASS` order, 299 AUD, livemode false, existing sandbox price `price_1Ui8sJ…`; the Stripe-hosted page is labelled Sandbox, "Mawica Premium Pass A$2.99"; no pass before payment |
+| Steps 5–11, edge cases, Stripe reconciliation | **Not run.** The test-card payment was not made (Stripe's card fields are in frames my text-only tools can't reach; it needs the owner's entry) |
+| Close-out | Gate patch reverted (all committed gates `false`, `git diff` clean); listener, dev server and worker stopped. The sandbox DB and secrets file are kept for resuming |
+
+**HW8-A is therefore not passed.** The staging recommendation stays NO-GO until steps 5–11 and the edge cases pass in the sandbox.
+
 ## 3. Pricing consistency
 
 - `src/modules/holowish/copy.ts` now derives `HOLOWISH_PASS_PRICE_LABEL` from the **existing billing catalogue** (`premium_card.amountCents`). It uses the site's existing single price format ("AUD 2.99", the same as `PASS_PRICE_LABEL` and the membership offer).

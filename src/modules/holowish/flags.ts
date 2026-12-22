@@ -4,9 +4,11 @@
  *  - uploads     new personalised-video uploads (initiate, chunk, complete). Runtime switch MAWICA_HOLOWISH_UPLOADS = exactly "on", and
  *                NEVER in production in this phase: the production refusal is in code, so no configuration can open it.
  *  - processing  the isolated worker (HW4-B3) and queue notifications. MAWICA_HOLOWISH_PROCESSING = exactly "on"; never in production.
- *  - publishing  new HoloWish cards (HW4-B5). LOCAL TEST ENVIRONMENTS ONLY: MAWICA_HOLOWISH_PUBLISHING = exactly "on", AND the environment is
- *                local (never staging or production, refused in code), AND the site URL is http://localhost / 127.0.0.1 (unset only outside a
- *                production build). A production or staging container always has its real https site URL, so no configuration opens it there.
+ *  - publishing  new HoloWish cards (HW4-B5; staging testers HW8-B). MAWICA_HOLOWISH_PUBLISHING = exactly "on", AND EITHER
+ *                  local: the site URL is http://localhost / 127.0.0.1 (unset only outside a production build), OR
+ *                  staging: the site URL is exactly https://staging.mawica.com AND MAWICA_HOLOWISH_STAGING_TESTERS is a valid, non-empty list.
+ *                NEVER in production (refused in code). On staging every HoloWish surface (offer, upload, publish) is further limited per
+ *                request to the email-verified testers on that list (holowishTesterAllowed); everyone else sees no HoloWish at all.
  *  - playback    serving ALREADY-PUBLISHED HoloWish cards (HW4-B6). Deliberately independent of publishing so that stopping new publishing
  *                can never break greetings people have already received. Open unless MAWICA_HOLOWISH_PLAYBACK is "off"; any value other
  *                than unset, "on" or "off" is treated as a misconfiguration and closes it.
@@ -19,10 +21,10 @@ export type HoloEnvironment = "local" | "staging" | "production";
 
 export const HOLOWISH_GATES = Object.freeze({
   /**
-   * Where new HoloWish card publishing can ever open (HW4-B5). Staging and production stay closed in code; widening this is a reviewed code
-   * change (and the final Premium-only entitlement rule is a later phase), never configuration.
+   * Where new HoloWish card publishing can ever open: local test environments, and staging for allowlisted testers only (HW8-B). Production
+   * stays closed in code; opening it is a reviewed code change with owner approval, never configuration.
    */
-  publishing: "local-test-only",
+  publishing: "local-and-staging-testers",
 } as const);
 
 /**
@@ -49,11 +51,39 @@ export function holowishProcessingOpen(env: HoloEnv = process.env): boolean {
 
 const LOCAL_SITE_RE = /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/?$/;
 
+/** The staging origin (same value as STAGING_ORIGIN in billing/staging-sandbox.ts; a test keeps them equal). */
+export const HOLOWISH_STAGING_ORIGIN = "https://staging.mawica.com";
+const EMAIL_RE = /^[^\s@,]+@[^\s@,]+\.[^\s@,]+$/;
+
+/**
+ * HW8-B: the staging tester allowlist, MAWICA_HOLOWISH_STAGING_TESTERS (comma-separated emails, compared case-insensitively). Null when it is
+ * missing, empty or contains anything that is not an email: a malformed list refuses everyone rather than guessing.
+ */
+export function holowishStagingTesters(env: HoloEnv = process.env): Set<string> | null {
+  const items = (env.MAWICA_HOLOWISH_STAGING_TESTERS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (items.length === 0 || !items.every((e) => EMAIL_RE.test(e))) return null;
+  return new Set(items);
+}
+
 export function holowishPublishingOpen(env: HoloEnv = process.env): boolean {
-  if (holowishEnvironment(env) !== "local") return false;
   if (!exactlyOn(env.MAWICA_HOLOWISH_PUBLISHING)) return false;
+  const where = holowishEnvironment(env);
   const site = env.NEXT_PUBLIC_SITE_URL;
+  if (where === "staging") return site === HOLOWISH_STAGING_ORIGIN && holowishStagingTesters(env) !== null;
+  if (where !== "local") return false;
   return site === undefined || site === "" ? env.NODE_ENV !== "production" : LOCAL_SITE_RE.test(site);
+}
+
+/**
+ * HW8-B: may THIS user see and use HoloWish here? Local: yes (the environment gates above still apply). Staging: only an email-verified user
+ * on MAWICA_HOLOWISH_STAGING_TESTERS. Production: never. Recipients of an already-published card need no account and are not checked here.
+ */
+export function holowishTesterAllowed(user: { email: string; emailVerified: boolean } | null, env: HoloEnv = process.env): boolean {
+  const where = holowishEnvironment(env);
+  if (where === "local") return true;
+  if (where !== "staging") return false;
+  const testers = holowishStagingTesters(env);
+  return !!user && user.emailVerified && testers !== null && testers.has(user.email.trim().toLowerCase());
 }
 
 export function holowishPlaybackOpen(env: HoloEnv = process.env): boolean {
