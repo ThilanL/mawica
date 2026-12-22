@@ -1,6 +1,8 @@
 # HW8-A: HoloWish release readiness (report)
 
-**Recommendation for staging: NO-GO for now.** It becomes a CONDITIONAL GO once the real Stripe sandbox run passes and the blockers in §6 marked "before staging" are closed.
+**Update 22 Dec 2026 (afternoon):** the real Stripe sandbox journey passed (§2.4). The staging decision now rests on the remaining §6 blockers, tracked in HW8-B and HW8-C.
+
+**Recommendation for staging (original, morning): NO-GO for now.** It becomes a CONDITIONAL GO once the real Stripe sandbox run passes and the blockers in §6 marked "before staging" are closed.
 
 The real Stripe sandbox purchase journey was **not run**. The existing safety preflight stopped it: the configured key is not the approved runtime key, and the webhook secret does not match. As the brief requires, I stopped rather than bypass the gate. Everything that does not need the sandbox is done and tested.
 
@@ -79,20 +81,37 @@ Then I re-run the preflight (exit 0 required) and run the 11 steps and edge case
 
 Ledger and pass reconciliation report no drift for every account in this file.
 
-### 2.4 Real sandbox window (22 Dec 2026): partial, paused
+### 2.4 Real sandbox window (22 Dec 2026): passed (journey), two edge cases covered by the fake-Stripe suite only
+
+Window 1 (morning) ran the preflight and steps 1–4, then paused before payment. Window 2 (afternoon) reran the full preflight and
+isolation checks, reapplied the premium-only gate patch and completed the journey with the owner's test-card payment.
 
 | Step | Result |
 |---|---|
-| Isolation | Dedicated DB `mawica_hw8a_sandbox_20261222` (127.0.0.1:5433, owner `mawica_app`, migrated); secrets in git-ignored `tmp/hw8a/sandbox-secrets.env` (0600); no `.env.local` in the worktree |
-| Preflight, first run | STOP: Key C lacked Disputes read. Nothing was opened |
-| Preflight, second run (after the owner fixed the permission) | **Exit 0:** CLI and Key C on `acct_…dpf9`; full approved read matrix; shared-event check; webhook secret matches |
-| Gate patch | Premium only (`checkout`, `premiumPurchases`); `subscriptions` and `livePayments` false. Applied in the worktree only, never committed |
-| Steps 1–3 | **Passed:** new free user `hw8a-buyer@example.test`, welcome 1, passes 0, `holowishEligible: false`; the creator shows the refusal and the existing pass button; the upload API answers 402 `ENTITLEMENT_REQUIRED` |
-| Step 4 | **Passed:** one PENDING `PREMIUM_PASS` order, 299 AUD, livemode false, existing sandbox price `price_1Ui8sJ…`; the Stripe-hosted page is labelled Sandbox, "Mawica Premium Pass A$2.99"; no pass before payment |
-| Steps 5–11, edge cases, Stripe reconciliation | **Not run.** The test-card payment was not made (Stripe's card fields are in frames my text-only tools can't reach; it needs the owner's entry) |
-| Close-out | Gate patch reverted (all committed gates `false`, `git diff` clean); listener, dev server and worker stopped. The sandbox DB and secrets file are kept for resuming |
+| Isolation | Dedicated DB `mawica_hw8a_sandbox_20261222` (127.0.0.1:5433, owner `mawica_app`, migrated); secrets in git-ignored `tmp/hw8a/sandbox-secrets.env` (0600); media under `tmp/hw8a/storage`; mail outbox `tmp/hw8a/outbox.jsonl`; no `.env.local` in the worktree |
+| Preflight | Window 1: first run STOP (Key C lacked Disputes read), second run exit 0. Window 2: rerun, **exit 0** (CLI and Key C on `acct_…dpf9`, full approved read matrix, shared-event check, webhook secret match; 0 secret-like lines in the log) |
+| Gate patch | Premium only (`checkout`, `premiumPurchases`); `subscriptions` and `livePayments` false. Worktree only, never committed |
+| 1–3 free user, HoloWish, welcome refused | **Passed:** `hw8a-buyer@example.test`, welcome 1, passes 0, `holowishEligible: false`; creator refusal and pass button; upload API 402 `ENTITLEMENT_REQUIRED` |
+| 4 buy the AUD 2.99 pass | **Passed:** the morning session (`cs_test_a0RjgfB2`) expired unpaid; the retry created a new session `cs_test_a0E47Qw6` on the existing price `price_1Ui8sJ…`, 299 AUD, test mode, page labelled Sandbox |
+| 5 payment and webhook | **Passed:** owner paid with Stripe test card 4242…; `checkout.session.completed` delivered 14:05:43, app 200; order PAID; exactly one pass granted (`premium pass purchase 1/1`) |
+| 6–7 draft, upload, processing | **Passed:** worker outcomes `normalised` (attempt 1) then `rendered` (attempt 2, the normal next stage), no failures |
+| 8 preview and publish | **Passed:** card `6h957vtvtztf` PUBLISHED, template `holowish-premium`, tier PREMIUM; reservation premium, COMMITTED |
+| 9 recipient link | **Passed:** page 200; video plays (`readyState 4`, 6.6 s) from `/api/holowish/media/<id>/holo.mp4`; anonymous range request 206, `Cache-Control: private, no-store`, `nosniff`, CORP same-origin; no Blob or SAS URL. QR PNG decodes to `http://localhost:3020/c/6h957vtvtztf` (site URL + slug; on staging it is `https://staging.mawica.com/c/<slug>`) |
+| 10 exactly one pass consumed | **Passed:** 1 pass, REDEEMED; PURCHASE grant 1 → 0 |
+| 11 welcome credit remains | **Passed:** WELCOME grant 1/1; free-plan TOTAL 10/10 untouched |
+| Duplicate webhook | **Passed (real):** Stripe resend of `evt_1UpJOU…` delivered again, app 200; still 1 pass, order PAID, ledger rows unchanged (5) |
+| Cancelled payment | **Passed (real):** (a) the real `checkout.session.expired` for the morning session (missed while the listener was down) replayed → order EXPIRED, no pass; (b) a new checkout started as the buyer and expired via Stripe → event 200, order EXPIRED, no pass; afterwards the upload API still answers 402 `ENTITLEMENT_REQUIRED` |
+| Checkout recovery | **Passed (real):** after the expired session the buyer bought again: one new session, one pass, no double charge |
+| Failed publication | **Not run in the real sandbox.** Needs a second purchased, unused pass (a second test payment). Covered by the executed fake-Stripe test in §2.3 |
+| Refund | **Not run in the real sandbox.** The existing staff refund tool `scripts/sandbox-refund.mts` is pinned by `scripts/sandbox-db.mts` to the E2B sandbox DB `mawica_e2b5_sandbox_20261202`; changing that guard needs owner approval, so it was not bypassed. Covered by the executed fake-Stripe test in §2.3 and the E2B refund runs |
+| Reconciliation | **No discrepancies:** `billing-reconcile --local` problems `{}`; `billing-job finance-report` checked 1, findings `{}`; per-session comparison: 3 orders = 3 Stripe sessions (1 complete/paid 299 aud, 2 expired/unpaid), all test mode |
+| Close-out | Gate patch reverted (all four gates `false`, `git diff` clean); listener, dev server and worker stopped; port 3020 free. DB and secrets file kept (never dropped) |
 
-**HW8-A is therefore not passed.** The staging recommendation stays NO-GO until steps 5–11 and the edge cases pass in the sandbox.
+**HW8-A: the 11-step journey passed in the real Stripe sandbox**, together with duplicate webhooks, cancelled payments and checkout
+recovery. Failed publication and refunds are verified only by the executed fake-Stripe suite on the same server path.
+
+Observation: an expiry event sent while no listener is running leaves the order PENDING until the event is replayed or the reconcile
+sweep runs. In staging and production Stripe retries webhook deliveries to the registered endpoint, so this is a local-only gap.
 
 ## 3. Pricing consistency
 
