@@ -12,7 +12,9 @@ import { CreateWizard } from "@/components/create/CreateWizard";
 import { HoloWishCreator } from "@/components/create/holowish/HoloWishCreator";
 import CreatePage from "@/app/(site)/create/page";
 import { HOLO_CONSENT } from "@/modules/holowish/consent";
-import { HOLOWISH_ENTITLEMENT_MESSAGE } from "@/modules/holowish/copy";
+import { HOLOWISH_ENTITLEMENT_MESSAGE, HOLOWISH_PASS_PRICE_LABEL } from "@/modules/holowish/copy";
+import { CATALOGUE } from "@/modules/billing/catalogue";
+import { PASS_PRICE_LABEL } from "@/components/billing/purchase";
 import { BuyPremiumPass } from "@/components/billing/BuyPremiumPass";
 
 const html = (el: React.ReactElement) => renderToStaticMarkup(el);
@@ -87,6 +89,14 @@ describe("HoloWish details step", () => {
     const withBuy = html(<HoloWishCreator templateKey="holowish-premium" member={welcomeOnly} onExit={noop} onPublished={noop} onSignIn={noop} buy={<BuyPremiumPass body={{ purpose: "general" }} />} />);
     expect(withBuy).toContain("Buy a premium pass (AUD 2.99)");
     expect(withBuy.match(/Buy a premium pass/g)).toHaveLength(1); // one existing purchase button, nothing new
+  });
+
+  it("HW8-A: one price everywhere: the HoloWish message and the existing pass button both come from the billing catalogue", () => {
+    const cents = CATALOGUE.find((e) => e.code === "premium_card")!.amountCents;
+    expect(HOLOWISH_PASS_PRICE_LABEL).toBe(`AUD ${(cents / 100).toFixed(2)}`);
+    expect(HOLOWISH_PASS_PRICE_LABEL).toBe(PASS_PRICE_LABEL);
+    expect(HOLOWISH_ENTITLEMENT_MESSAGE).toContain(`an ${PASS_PRICE_LABEL} Premium pass`);
+    expect(HOLOWISH_ENTITLEMENT_MESSAGE).not.toMatch(/(^|[^A-Z])\$\d/); // no separate hardcoded "$x.xx" HoloWish price
   });
 
   it("HW7: the wizard passes the existing purchase only when the existing gates open it", () => {
