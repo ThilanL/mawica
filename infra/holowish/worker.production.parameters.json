@@ -1,0 +1,13 @@
+{
+ "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+ "contentVersion": "1.0.0.0",
+ "parameters": {
+  "environmentName": { "value": "production" },
+  "location": { "value": "australiaeast" },
+  "vnetName": { "value": "vnet-mawica-prd" },
+  "workerSubnetPrefix": { "value": "10.50.8.0/27" },
+  "postgresPrefix": { "value": "10.50.2.0/28" },
+  "processing": { "value": "off" },
+  "enableSchedules": { "value": false }
+ }
+}

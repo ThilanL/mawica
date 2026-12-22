@@ -177,8 +177,11 @@ describe("prepared infrastructure (infra/holowish/worker.json, NOT deployed)", (
     expect(grants.some((g: { properties: { roleDefinitionId: string }; scope?: string }) => g.properties.roleDefinitionId.includes(contributor) && !String(g.scope).includes("containers/"))).toBe(false);
     expect(JSON.stringify(t)).not.toMatch(/listKeys\([^)]*storageAccounts|AccountKey|sharedAccessSignature/);
   });
-  it("is staging-only, schedules default to Manual and processing defaults to off; jobs carry no secrets inline", () => {
-    expect(t.parameters.environmentName.allowedValues).toEqual(["staging"]);
+  it("targets staging by default or production by explicit choice (names stg/prd); schedules default to Manual and processing defaults to off; jobs carry no secrets inline", () => {
+    // HW8-C: the production variant is the same reviewed template with environmentName=production (deployment still needs owner approval).
+    expect(t.parameters.environmentName.allowedValues).toEqual(["staging", "production"]);
+    expect(t.parameters.environmentName.defaultValue).toBe("staging");
+    expect(t.variables.short).toBe("[if(equals(parameters('environmentName'), 'production'), 'prd', 'stg')]");
     expect(t.parameters.enableSchedules.defaultValue).toBe(false);
     expect(t.parameters.processing.defaultValue).toBe("off");
     const jobs = res("Microsoft.App/jobs");

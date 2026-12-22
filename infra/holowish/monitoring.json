@@ -2,12 +2,23 @@
  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
  "contentVersion": "1.0.0.0",
  "metadata": {
-  "description": "HoloWish staging monitoring (HW8-B). PREPARED, NOT DEPLOYED: needs owner approval. Alerts read the existing staging Log Analytics workspace (log-mawica-stg), where the HoloWish worker environment (infra/holowish/worker.json) sends its logs. The worker logs outcome codes and timings only (never names, ids of people, storage keys or media), so alert e-mails carry no personal data. Adds a monthly cost budget scoped to resources tagged component=holowish."
+  "description": "HoloWish monitoring (HW8-B staging; HW8-C adds production via environmentName). Names, the workspace and the job prefix derive from environmentName (stg or prd). PREPARED, NOT DEPLOYED: needs owner approval. Alerts read the existing Log Analytics workspace of that environment (log-mawica-stg or log-mawica-prd), where the HoloWish worker environment (infra/holowish/worker.json) sends its logs. The worker logs outcome codes and timings only (never names, ids of people, storage keys or media), so alert e-mails carry no personal data. Adds a monthly cost budget scoped to resources tagged component=holowish."
  },
  "parameters": {
   "location": {
    "type": "string",
    "defaultValue": "australiaeast"
+  },
+  "environmentName": {
+   "type": "string",
+   "defaultValue": "staging",
+   "allowedValues": [
+    "staging",
+    "production"
+   ],
+   "metadata": {
+    "description": "staging or production. Deploying either needs separate owner approval."
+   }
   },
   "alertEmail": {
    "type": "string",
@@ -19,7 +30,7 @@
    "type": "int",
    "defaultValue": 30,
    "metadata": {
-    "description": "Monthly HoloWish staging budget (B1 \u00a79: about AUD 5-12 at 100 cards/month)."
+    "description": "Monthly HoloWish budget for the environment (staging: B1 \u00a79, about AUD 5-12 at 100 cards/month; production: see HW8-C cost estimate)."
    }
   },
   "budgetStartDate": {
@@ -34,14 +45,16 @@
   }
  },
  "variables": {
+  "short": "[if(equals(parameters('environmentName'), 'production'), 'prd', 'stg')]",
   "tags": {
    "app": "mawica",
-   "env": "staging",
+   "env": "[parameters('environmentName')]",
    "component": "holowish",
    "managedBy": "infra/holowish/monitoring.json"
   },
-  "agName": "ag-mawica-stg-holo",
-  "lawId": "[resourceId('Microsoft.OperationalInsights/workspaces', 'log-mawica-stg')]"
+  "agName": "[concat('ag-mawica-', variables('short'), '-holo')]",
+  "lawId": "[resourceId('Microsoft.OperationalInsights/workspaces', concat('log-mawica-', variables('short')))]",
+  "jobPrefix": "[concat('caj-mawica-', variables('short'), '-holo-')]"
  },
  "resources": [
   {
@@ -65,7 +78,7 @@
   {
    "type": "Microsoft.Insights/scheduledQueryRules",
    "apiVersion": "2023-03-15-preview",
-   "name": "alert-mawica-stg-holo-processing-failed",
+   "name": "[concat('alert-mawica-', variables('short'), '-holo-processing-failed')]",
    "location": "[parameters('location')]",
    "tags": "[variables('tags')]",
    "dependsOn": [
@@ -84,7 +97,7 @@
     "criteria": {
      "allOf": [
       {
-       "query": "ContainerAppConsoleLogs_CL | where ContainerJobName_s startswith 'caj-mawica-stg-holo-' | where Log_s has '\"outcome\":\"exhausted\"' or Log_s has '\"outcome\":\"lost\"' | summarize failures = count()",
+       "query": "[format('ContainerAppConsoleLogs_CL | where ContainerJobName_s startswith ''{0}'' | where Log_s has ''\"outcome\":\"exhausted\"'' or Log_s has ''\"outcome\":\"lost\"'' | summarize failures = count()', variables('jobPrefix'))]",
        "timeAggregation": "Total",
        "metricMeasureColumn": "failures",
        "operator": "GreaterThan",
@@ -107,7 +120,7 @@
   {
    "type": "Microsoft.Insights/scheduledQueryRules",
    "apiVersion": "2023-03-15-preview",
-   "name": "alert-mawica-stg-holo-rejections",
+   "name": "[concat('alert-mawica-', variables('short'), '-holo-rejections')]",
    "location": "[parameters('location')]",
    "tags": "[variables('tags')]",
    "dependsOn": [
@@ -126,7 +139,7 @@
     "criteria": {
      "allOf": [
       {
-       "query": "ContainerAppConsoleLogs_CL | where ContainerJobName_s startswith 'caj-mawica-stg-holo-' | where Log_s has '\"outcome\":\"rejected\"' | summarize rejections = count()",
+       "query": "[format('ContainerAppConsoleLogs_CL | where ContainerJobName_s startswith ''{0}'' | where Log_s has ''\"outcome\":\"rejected\"'' | summarize rejections = count()', variables('jobPrefix'))]",
        "timeAggregation": "Total",
        "metricMeasureColumn": "rejections",
        "operator": "GreaterThan",
@@ -149,7 +162,7 @@
   {
    "type": "Microsoft.Insights/scheduledQueryRules",
    "apiVersion": "2023-03-15-preview",
-   "name": "alert-mawica-stg-holo-job-errors",
+   "name": "[concat('alert-mawica-', variables('short'), '-holo-job-errors')]",
    "location": "[parameters('location')]",
    "tags": "[variables('tags')]",
    "dependsOn": [
@@ -168,7 +181,7 @@
     "criteria": {
      "allOf": [
       {
-       "query": "ContainerAppConsoleLogs_CL | where ContainerJobName_s startswith 'caj-mawica-stg-holo-' and Stream_s == 'stderr' | summarize errors = count()",
+       "query": "[format('ContainerAppConsoleLogs_CL | where ContainerJobName_s startswith ''{0}'' and Stream_s == ''stderr'' | summarize errors = count()', variables('jobPrefix'))]",
        "timeAggregation": "Total",
        "metricMeasureColumn": "errors",
        "operator": "GreaterThan",
@@ -191,7 +204,7 @@
   {
    "type": "Microsoft.Consumption/budgets",
    "apiVersion": "2023-05-01",
-   "name": "budget-mawica-stg-holowish",
+   "name": "[concat('budget-mawica-', variables('short'), '-holowish')]",
    "properties": {
     "category": "Cost",
     "amount": "[parameters('budgetAmountAud')]",

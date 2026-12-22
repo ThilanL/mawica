@@ -13,10 +13,11 @@
    "type": "string",
    "defaultValue": "staging",
    "allowedValues": [
-    "staging"
+    "staging",
+    "production"
    ],
    "metadata": {
-    "description": "Staging only. A production variant needs its own reviewed template and owner approval."
+    "description": "staging (rg-mawica-staging-aue) or production (rg-mawica-prod-aue). Names derive from it (stg or prd). HW8-C: production values are in infra/holowish/worker.production.parameters.json; deploying to production needs separate owner approval, and the application still refuses HoloWish in production in code (src/modules/holowish/flags.ts) until a separately approved activation change."
    }
   },
   "workerImage": {
@@ -78,7 +79,7 @@
  },
  "variables": {
   "suffix": "[take(uniqueString(resourceGroup().id), 5)]",
-  "short": "stg",
+  "short": "[if(equals(parameters('environmentName'), 'production'), 'prd', 'stg')]",
   "tags": {
    "app": "mawica",
    "env": "[parameters('environmentName')]",
