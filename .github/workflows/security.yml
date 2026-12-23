@@ -50,7 +50,8 @@ jobs:
           set -euo pipefail
           case "$EVENT" in
             pull_request) RANGE="${PR_BASE}..${PR_HEAD}" ;;
-            push) if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then RANGE="${PUSH_BEFORE}..${PUSH_AFTER}"; else RANGE=""; fi ;;
+            # Release branch: always every commit it adds to the live version (a new branch would otherwise scan all other branches too).
+            push) RANGE="1f60d2cd7ba6..${PUSH_AFTER}" ;;
             *) RANGE="" ;;
           esac
           ARGS=(git --config .gitleaks.toml --redact=100 --no-banner --no-color --exit-code 1 --report-path "$RUNNER_TEMP/gitleaks.json")

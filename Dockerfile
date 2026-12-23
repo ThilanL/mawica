@@ -6,12 +6,17 @@
 
 # Official Docker image library/node, pulled from the AWS ECR Public mirror of Docker official images: anonymous Docker Hub pulls
 # from GitHub-hosted runners were refused (auth.docker.io 429). Same image index digest as docker.io/library/node:24-bookworm-slim.
-FROM public.ecr.aws/docker/library/node:24-bookworm-slim AS deps
+# Base with OpenSSL and the system CA store: Prisma's migration engine needs OpenSSL and verifies the database certificate against the
+# system CA store (the slim image ships neither). The web runtime and the scheduled jobs do not need them: node-postgres and the Stripe
+# SDK verify with Node's bundled CA list (checked against the Azure server: trusted, TLS 1.3).
+FROM public.ecr.aws/docker/library/node:24-bookworm-slim AS tls-base
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+
+# Full dependency install from package-lock.json (development dependencies included). Used by the build stage and as the SOURCE of the
+# runtime closures below; never shipped as is.
+FROM tls-base AS deps
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
-# Prisma's migration engine needs OpenSSL, and verifies the database certificate against the system CA store (the slim image ships neither).
-# The web runtime does not need them: node-postgres verifies with Node's bundled CA list (checked against the Azure server: trusted, TLS 1.3).
-RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json prisma.config.ts ./
 COPY prisma ./prisma
 COPY src/lib/db-guard.ts ./src/lib/db-guard.ts
@@ -52,20 +57,48 @@ USER node
 EXPOSE 8080
 CMD ["node", "server.js"]
 
+# PG2D: the migrate and jobs images ship only their runtime dependency closure (scripts/docker/runtime-closure.mjs): the packages their
+# entry points import plus those packages' declared dependencies, copied unmodified from the lockfile install above and checked against
+# package-lock.json. Nothing is installed and then deleted: the final stages start from a clean base and receive only the closure.
+
+# Migrate closure: the Prisma CLI (prisma migrate deploy) and its declared dependency tree, with its schema engine.
+FROM deps AS migrate-deps
+COPY scripts/docker/runtime-closure.mjs ./scripts/docker/runtime-closure.mjs
+RUN node scripts/docker/runtime-closure.mjs --out /out --package prisma --bin prisma
+
+# Jobs closure: what the scheduled billing jobs and the operator CLI import (scripts/billing-job.mts, scripts/billing-reconcile.mts,
+# scripts/ops.mts, following tsconfig paths and literal dynamic imports, react-server conditions as at runtime), plus tsx, which runs them.
+FROM deps AS jobs-deps
+COPY tsconfig.json ./
+COPY src ./src
+COPY scripts ./scripts
+RUN npx prisma generate \
+ && node scripts/docker/runtime-closure.mjs --out /out --conditions react-server \
+      --entry scripts/billing-job.mts --entry scripts/billing-reconcile.mts --entry scripts/ops.mts --package tsx --bin tsx
+
 # Prisma migrations, run as a manually triggered Container Apps job inside the VNet (the database has no public endpoint).
-FROM deps AS migrate
+FROM tls-base AS migrate
+WORKDIR /app
+COPY --from=migrate-deps /out/node_modules ./node_modules
+COPY --from=migrate-deps /out/runtime-closure.json ./runtime-closure.json
+COPY package.json prisma.config.ts ./
+COPY prisma ./prisma
+COPY src/lib/db-guard.ts ./src/lib/db-guard.ts
 ENV NODE_ENV=production
 USER node
 CMD ["npx", "prisma", "migrate", "deploy"]
 
 # Scheduled billing jobs (staging readiness I-5; infra/staging/jobs.json): the server modules run with tsx, exactly as
 # `npm run billing:reconcile -- --scheduled` and `npm run billing:job -- <job>` do locally. No web server, no build output, no secrets:
-# DATABASE_URL, RATE_LIMIT_SALT and STRIPE_SECRET_KEY come from Key Vault references on the job. The command is set by the job.
-FROM deps AS jobs
-COPY tsconfig.json ./
-COPY src ./src
+# DATABASE_URL, RATE_LIMIT_SALT and STRIPE_SECRET_KEY come from Key Vault references on the job. The job's command stays
+# node_modules/.bin/tsx --conditions=react-server <script> (infra/staging/jobs.json, infra/production/billing.json).
+FROM public.ecr.aws/docker/library/node:24-bookworm-slim AS jobs
+WORKDIR /app
+COPY --from=jobs-deps /out/node_modules ./node_modules
+COPY --from=jobs-deps /out/runtime-closure.json ./runtime-closure.json
+COPY package.json tsconfig.json ./
+COPY --from=jobs-deps /app/src ./src
 COPY scripts ./scripts
-RUN npx prisma generate
 ENV NODE_ENV=production
 USER node
 CMD ["node_modules/.bin/tsx", "--conditions=react-server", "scripts/billing-job.mts"]
