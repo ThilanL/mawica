@@ -3,6 +3,7 @@ import { env } from "@/lib/env";
 import { createCardSchema } from "@/modules/cards/schema";
 import { isAllowedOrigin, parseOrigins } from "@/modules/auth/request";
 import { MediaError } from "@/modules/media/validate";
+import type { SharePreviewInput } from "@/modules/share-preview/schema";
 import { clientIp, hashFor } from "@/modules/security/client-hash";
 import { hit } from "@/modules/security/rate-limit";
 
@@ -69,10 +70,11 @@ export async function POST(request: Request) {
 }
 
 /** Wallet-metered, account-owned publishing. Quotas are enforced here on the server, in the same transaction as the card insert. */
-async function publishSignedIn(request: Request, user: { id: string; email: string; emailVerified: boolean }, data: { templateKey: string; recipientName: string; senderName: string; message: string; musicTrackId: string; mediaId?: string }) {
+async function publishSignedIn(request: Request, user: { id: string; email: string; emailVerified: boolean }, data: { templateKey: string; recipientName: string; senderName: string; message: string; musicTrackId: string; mediaId?: string; sharePreview?: SharePreviewInput }) {
   const { publishOwnedCard, IDEMPOTENCY_KEY_RE } = await import("@/modules/wallet/publish");
   const { InsufficientCreditsError, IdempotencyKeyReuseError } = await import("@/modules/wallet/engine");
   const { AccountSuspendedError } = await import("@/modules/account/suspension");
+  const { SharePreviewError } = await import("@/modules/share-preview/service");
   const { TemplateUnavailableError } = await import("@/modules/templates/availability");
   const headerKey = request.headers.get("idempotency-key");
   if (!headerKey || !IDEMPOTENCY_KEY_RE.test(headerKey)) {
@@ -93,6 +95,7 @@ async function publishSignedIn(request: Request, user: { id: string; email: stri
     }
     if (e instanceof IdempotencyKeyReuseError) return NextResponse.json({ error: "That request key was already used for a different card.", code: "IDEMPOTENCY_KEY_REUSED" }, { status: 422 });
     if (e instanceof MediaError) return NextResponse.json({ error: e.message, code: e.code }, { status: e.status, headers: noStore });
+    if (e instanceof SharePreviewError) return NextResponse.json({ errors: { sharePreview: e.message }, code: e.code }, { status: 400, headers: noStore });
     if (e instanceof TemplateUnavailableError) return NextResponse.json({ errors: { templateKey: "This card isn't available. Please choose another card." }, code: e.code }, { status: 400, headers: noStore });
     if (e instanceof AccountSuspendedError) return NextResponse.json({ error: "This account is suspended.", code: e.code }, { status: 403, headers: noStore });
     console.error("signed-in publish failed"); // generic on purpose

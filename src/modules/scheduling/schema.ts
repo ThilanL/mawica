@@ -1,8 +1,9 @@
+import { removeInvisible } from "@/lib/clean-text";
 import { z } from "zod";
 import { createCardSchema } from "@/modules/cards/schema";
 import { LOCAL_DATE_RE, LOCAL_TIME_RE } from "./time";
 
-const cleanName = (s: string) => s.normalize("NFC").replace(/[\u0000-\u001F\u007F-\u009F​-‏‪-‮⁦-⁩]/g, "").replace(/\s+/g, " ").trim();
+const cleanName = (s: string) => removeInvisible(s.normalize("NFC")).replace(/[\u0000-\u001F\u007F-\u009F]/g, "").replace(/\s+/g, " ").trim();
 
 export const scheduleWhenSchema = z.object({
   localDate: z.string().regex(LOCAL_DATE_RE, "Choose a date"),
@@ -12,7 +13,7 @@ export const scheduleWhenSchema = z.object({
   ambiguity: z.enum(["earlier", "later"]).optional(),
 }).strict();
 
-export const createScheduleSchema = createCardSchema.pick({ templateKey: true, recipientName: true, senderName: true, message: true, musicTrackId: true }).extend({
+export const createScheduleSchema = createCardSchema.pick({ templateKey: true, recipientName: true, senderName: true, message: true, musicTrackId: true, sharePreview: true }).extend({
   /** A photo the owner uploaded earlier (premium cinematic card only). */
   mediaId: z.uuid().optional(),
   /** An existing saved recipient of THIS account. */

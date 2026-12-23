@@ -108,6 +108,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "c2025e5b588961a3621b66ecc20189898cfedece0e4f02ffad1badad0435d9e1",
         "bytes": 11942140,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/make-a-wish/v2/share.jpg",
+        "bytes": 89684,
+        "sha256": "b3d3a13cb70963b38c888844f38a98cbe27b7b5fdd10c805a659209a9e910311",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -169,6 +176,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "227346c0089364b8d720f1df73b85ec63216912472af57e9f38277374e265704",
         "bytes": 10170929,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/birthday-surprise/v2/share.jpg",
+        "bytes": 81161,
+        "sha256": "0609f4b4734f971277c1469daf2964b10e7f607a9cd28a9bf1698a29bc697fb3",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -230,6 +244,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "e2b376ae7c1f3fd342c3b32972ccebb4d9ba64b522b7a9878588ee2ec2b40e88",
         "bytes": 13382280,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/little-royal-adventure/v2/share.jpg",
+        "bytes": 90627,
+        "sha256": "3ab108fd3f4841743281bee6f9ee1eb95371d358ad5a30238f84eba390a6f7de",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -291,6 +312,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "efe61db90b9e8b3604fd119891ada97eab10a0712d80835eb33b50fea8a0c589",
         "bytes": 13411468,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/dino-birthday-adventure/v2/share.jpg",
+        "bytes": 111737,
+        "sha256": "71744fc9553532067c753657d1fc8062e12fa0388d62b8b326f9c27fe857a03f",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -352,6 +380,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "c4315ba72ee0ee768468c62ce6167470b9fd54a149771b7723a08712e812d8d3",
         "bytes": 8600971,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/birthday-beyond-the-stars/v2/share.jpg",
+        "bytes": 78453,
+        "sha256": "bdde86200db37466e32f1167424e2a8aaed91bcb10d6be42699d809cf410d2fc",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -413,6 +448,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "51c86186112fd5bd2643bb7b37a4923dd3879e3b6b62e5aef262f9f5aa1bdbeb",
         "bytes": 7470397,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/unicorn-dreamland/v2/share.jpg",
+        "bytes": 71783,
+        "sha256": "b5275da40e6f6a04f38f21f7fa62713181d9fdbd817ff1644a141ac29aab10df",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -474,6 +516,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "096927993b625706cfab23a8e84ba96d6e91953eaafc5405a61acaf92808e1b2",
         "bytes": 10513787,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/my-little-dragon/v2/share.jpg",
+        "bytes": 89292,
+        "sha256": "2a2a2d8728c3f491bc4214f1dabde50e0297f816c6abfd8d4816628abf176a33",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -656,6 +705,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "0ff077d5b886adaebfaf2cceef498178eb97c37a1ccbcc751f7d1253137b6fc6",
         "bytes": 9726493,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/elephants-big-surprise/v2/share.jpg",
+        "bytes": 82169,
+        "sha256": "302d43dadb61ba38b8c54c8a637338b4c257c16a13e16adcb9450d5e47d5b9ac",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -717,6 +773,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "1ab5baa116f6b8bb4be22b9e452ec79166294dc0c036c2b1b143fefe47417873",
         "bytes": 9162751,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/panda-party/v2/share.jpg",
+        "bytes": 94193,
+        "sha256": "e35b10f80e49500b30b15ce7d974cf196c6305d98b2bb3270cd63bf1c1759314",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -778,6 +841,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "c1008962c81ea13c15be0533b69b35d5ddaac6f1622eda93e4e7735bd4542ba5",
         "bytes": 10502948,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/puppy-birthday-delivery/v2/share.jpg",
+        "bytes": 93636,
+        "sha256": "7363354e319f0d7f5ec8650bca629aa686d9df73af297bd2aa4b9c1926b9222f",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -839,6 +909,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "bd159e8da496af5de2ed92b8ef0106aba18f89dcb2da481ce73517448cc5709c",
         "bytes": 8069200,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/purr-fect-birthday/v2/share.jpg",
+        "bytes": 75224,
+        "sha256": "bb9e04b0d7a853363857672e4d5191a119b6e6553fb85b6ecc5e1f96000f2fef",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -900,6 +977,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "ff2a68103031942fdb6f9622a06afb9cd4ed99422a2c1a9cfa02692d0d030d94",
         "bytes": 11158091,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/jungle-birthday-party/v2/share.jpg",
+        "bytes": 97731,
+        "sha256": "f5121d495f967bcea81e0b3360acb65dd87edf86352db42d7604127372c9cf0a",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -960,6 +1044,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "864a9739259a5ce0fe616838a2362a4bf124ec2e2080106efea84bfff096a165",
         "bytes": 10629269,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/mum-my-first-love/v2/share.jpg",
+        "bytes": 73389,
+        "sha256": "b8c007fc886ffd0a2167439389f1ca6cae840cc28df779913c948df2ac0a55b8",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1020,6 +1111,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "009275bc690009d925eebf92b1546e2fca36d6763948947def5c5c52f388d072",
         "bytes": 7728864,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/a-mothers-love/v2/share.jpg",
+        "bytes": 74363,
+        "sha256": "7fad4ab07c414a0746f2566b16c0f848959817a45dd1f50b57a0628017ab0a05",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1080,6 +1178,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "47de69591debc90e32c2cb481b4d4383f8d796626e5de5222a6d3394c2f74e79",
         "bytes": 6799864,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/dad-my-forever-hero/v2/share.jpg",
+        "bytes": 67744,
+        "sha256": "80d8bd9949349675515ffdacfd699c500d76f0fc3bf57bf84fe7f58c086ebc81",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1140,6 +1245,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "7f453538a807a56a47bd1102af58c7320131465829950e4c667917c30ba45ff8",
         "bytes": 8987450,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/timeless-love-for-dad/v2/share.jpg",
+        "bytes": 71486,
+        "sha256": "5fb044193aea727e3604ff7147f2499bf04837f50b8e87b5124f77da9afbd923",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1200,6 +1312,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "f6c45f21fb99c172f97292cd4440b1230fd00874bf2fc9ac017eb560247eeec5",
         "bytes": 9318706,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/grandmas-warm-embrace/v2/share.jpg",
+        "bytes": 84517,
+        "sha256": "0ced1f574dd0b546e3bc1c0d11f4f0f39031bdeaa65c0b7e8841a7eb6b83da92",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1260,6 +1379,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "2f2556b6cdfb7f976ab91cff2177784d66fc210286de87114217b8944cc7e284",
         "bytes": 7574734,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/grandpas-golden-memories/v2/share.jpg",
+        "bytes": 68045,
+        "sha256": "781265da1a4cfb7753beca3c1a89c2d27e1848464e7ad48e0caf85fc0d94f4a8",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1323,6 +1449,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "b87bd25bd6bb970464ab1338917fcd2fd96f96c9f84233cf11e5aa18ee8c7ed9",
         "bytes": 13247646,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/midnight-magic/v2/share.jpg",
+        "bytes": 91605,
+        "sha256": "841a312da6535e067e346afca23ffa6f96f9e461d6e17597917ba709245e8361",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1382,6 +1515,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "d003a2214000a3d5f46f441683322b2a15832fc79e39e2d9a85ea3e5f990ea3c",
         "bytes": 9658621,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/beautiful-new-beginning/v2/share.jpg",
+        "bytes": 81165,
+        "sha256": "75e9b4579f959fef5df4cdb5e1e8e4677b64b87a8414203cbe9c9634cfb90a67",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1442,6 +1582,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "8f9e335788e7b0612663c730390c44d0d70efe3d0785c0d18d68c0051c9e7853",
         "bytes": 8885596,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/journey-into-tomorrow/v2/share.jpg",
+        "bytes": 78490,
+        "sha256": "92fad6d75633296ef0906d7f82c241f2fe0e710e2043b80b2944becc4eb8ee6c",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1503,6 +1650,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "b667fef0d4fe4ebd4edea68f475f8253b07b3346ba66e3c99137e15b8b385ef7",
         "bytes": 11513707,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/another-beautiful-year/v2/share.jpg",
+        "bytes": 89880,
+        "sha256": "06369a18fc24b8f04584302bd08d713931e5ea290b7142487ba50b6b96b2d48d",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1563,6 +1717,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "b270bd2d56d9030d9349e06c3ce185ad30d8e6b7d1b0ca42d7b09c022e5de7f6",
         "bytes": 11278444,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/you-did-it/v2/share.jpg",
+        "bytes": 91183,
+        "sha256": "ecf374cd434feef2f167e481538f3426fd4c46e2e0a787a6541286d0aa44bdca",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1624,6 +1785,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "edee27b79eefabfec699c8a62fd593662ff48880c004de8c6fb51d68ae9c50e1",
         "bytes": 11449008,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/sending-you-sunshine/v2/share.jpg",
+        "bytes": 82875,
+        "sha256": "01b947be3b94f128b863de76d503b47a947be7c5aaade59313f177472f9f2553",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1685,6 +1853,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "967f3a8284c48d5369e24be48c924e081a56b5b6720c33571de6c82b85be416c",
         "bytes": 8562028,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/hug-across-the-distance/v2/share.jpg",
+        "bytes": 82260,
+        "sha256": "a68357c413c652f10740638173fa74308380edb7887f11fd6eaf133297e9fd3c",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1745,6 +1920,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "a3751fdac2682de7d3e44e4507ac6579d8b43e478a17853525548eb4da17802d",
         "bytes": 8622649,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/brighter-days-ahead/v2/share.jpg",
+        "bytes": 77841,
+        "sha256": "31ade91f9a8f9240f7b58a62384f4084e3dbf7d451a2e88e54ec8246330d3067",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1805,6 +1987,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "f6b3f7dfb724e897a47c0b8582522c6fb714bf6b4b0f11aaf8e67d14f642ab87",
         "bytes": 9581731,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/santas-magical-journey/v2/share.jpg",
+        "bytes": 77165,
+        "sha256": "e404c4807337a3998fa606078955a0144567660980bc5c977dc290c0d3947707",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1865,6 +2054,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "614b995fb1f66547f1d831758d8b6d6941172e6e96c0ec6119ede4d4b361b8ac",
         "bytes": 11662167,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/christmas-tree-sparkle/v2/share.jpg",
+        "bytes": 80797,
+        "sha256": "0179bb3640adcb03a818461f1588172c1b6320b798819b66ecd8ff1d19533c90",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1925,6 +2121,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "612edbf8026837a89ef9c346a80db8c0434c64ad71a2558654e7f003926eae3d",
         "bytes": 11034026,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/christmas-teddy-surprise/v2/share.jpg",
+        "bytes": 89860,
+        "sha256": "6107010d8efc405d460db214f669e97f426fd5b4d2f20697a28af806b62554f7",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -1985,6 +2188,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "0ce4e8b9c0f214552bc23b7e5d3c571a7ab94cc2611b826b7764e1927f0a65b2",
         "bytes": 9022778,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/little-snowmans-christmas/v2/share.jpg",
+        "bytes": 78880,
+        "sha256": "8444d3cd7bb473e1018398d8a3f43c5f05d1d928137d7785e85fe2a5bc789ffb",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -2046,6 +2256,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "46ea1ff6025ef81b6bab4cbb4350012e2d2094255abe8ee4564628418a0d59f3",
         "bytes": 9206321,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/christmas-with-mum/v2/share.jpg",
+        "bytes": 69237,
+        "sha256": "49a9cce3338f9343f8675139f9b921708533758ea1862993bd0ecb212e353172",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -2107,6 +2324,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "38b443f2f123a5a9088875a73ab77b203b462352c8c18a9eedc1490cb2729d05",
         "bytes": 9340504,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/christmas-with-dad/v2/share.jpg",
+        "bytes": 80852,
+        "sha256": "50d1b42b36e24540cf956338c93777009fdece574969decb0bd68de5d08d6cd0",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -2167,6 +2391,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "dcaaee8e090cb0e4c49081b6024106477d67dd537b79c08fdf512a0eddfb47dd",
         "bytes": 11358025,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/home-for-christmas/v2/share.jpg",
+        "bytes": 85687,
+        "sha256": "a856359fd6863f4cbd8eff98ad3d53e8d0beaf466d6705b03a181372d1f44f11",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -2228,6 +2459,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "e7608b6cd932c483ac0a65ed9da963e7e0a511f41b78c78b25c4c375bb7699ac",
         "bytes": 11724433,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/christmas-wish-factory/v2/share.jpg",
+        "bytes": 93994,
+        "sha256": "049dea964e97ac46026f71b0420feb93d346df6ba51386e167558205721683ed",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -2288,6 +2526,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "a012c3866d586fab512981baadbd696eeaf1ad0e0bfb930d993ffff6d900353a",
         "bytes": 8024591,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/christmas-love-story/v2/share.jpg",
+        "bytes": 74399,
+        "sha256": "b8c18c9f1121716bf4b43e7a7a83f54a47b2a52f35ae1c089acc057dce0861cd",
+        "width": 1200,
+        "height": 630
       }
     }
   },
@@ -2349,6 +2594,13 @@ export const videoCardData: Record<VideoTemplateKey, VideoCardData> = {
         "sha256": "e7f128fb29c2ae3a825f88caef2457f4f2834358bc7d884c062ef6476fef2591",
         "bytes": 10664068,
         "provenance": "Leonardo.Ai paid subscription, C2PA-signed. Full file: unmodified original with its content credentials; light file and poster carry them forward (parent ingredient)"
+      },
+      "share": {
+        "src": "/art/cards/video/australian-christmas/v2/share.jpg",
+        "bytes": 91968,
+        "sha256": "715e7e2fa2b678ca261ec39c8f160510b7ce315865da1813a7e81b4f05bd4947",
+        "width": 1200,
+        "height": 630
       }
     }
   },

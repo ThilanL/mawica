@@ -357,6 +357,7 @@ async function recordOpenMatters(tx: Tx, d: DRow, now: Date): Promise<void> {
 export async function removePersonalData(tx: Tx, userId: string, now: Date, media: MediaStore): Promise<void> {
   await tx.$executeRaw`UPDATE "Card" SET status = 'REMOVED', "removedAt" = ${now}, "removedReason" = 'owner account deleted' WHERE "ownerId" = ${userId}::uuid AND status = 'PUBLISHED'`;
   await tx.$executeRaw`UPDATE "Card" SET "recipientName" = '', "senderName" = '', message = '' WHERE "ownerId" = ${userId}::uuid`;
+  await tx.cardSharePreview.deleteMany({ where: { card: { ownerId: userId } } }); // the sender-written preview wish and its settings
   const owned = await tx.$queryRaw<{ id: string }[]>`SELECT id::text FROM "CardMedia" WHERE "ownerId" = ${userId}::uuid`;
   for (const m of owned) await media.delete(tx, m.id);
   await tx.cardMedia.deleteMany({ where: { ownerId: userId } });

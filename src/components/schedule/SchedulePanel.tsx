@@ -7,10 +7,11 @@ import { describeInstant } from "@/modules/scheduling/time";
 import { LINK_DELIVERY_NOTICE } from "@/modules/delivery/notices";
 import { WhenFields } from "./WhenFields";
 import { evaluateWhen, type When } from "./when";
+import type { SharePreviewInput } from "@/modules/share-preview/schema";
 import { useBrowserZone } from "./useTimeZones";
 import { premiumPublishSource } from "@/components/billing/premium-source";
 
-type CardInput = { templateKey: string; recipientName: string; senderName: string; message: string; musicTrackId: string; mediaId?: string };
+type CardInput = { templateKey: string; recipientName: string; senderName: string; message: string; musicTrackId: string; mediaId?: string; sharePreview?: SharePreviewInput };
 type Done = { deliverAtUtc: string; timeZone: string; premium: boolean; usedPass: boolean; cardsRemaining: number; premiumRemaining: number; passesRemaining: number };
 
 /** Schedule-for-later form for the creation flow (signed-in users). All rules are enforced again on the server. */
@@ -18,7 +19,7 @@ type Done = { deliverAtUtc: string; timeZone: string; premium: boolean; usedPass
  * `passes`: bought premium passes usable for any card. `reservedKey`: the publish key of a pass bought for THIS card (only while the
  * card is unchanged since purchase); it is sent as the Idempotency-Key so the engine uses that earmarked pass, as for publishing.
  */
-export function SchedulePanel({ card, premium, cards, premiumCredits, passes = 0, reservedKey = null, monthsAhead, onEditCard }: { card: CardInput; premium: boolean; cards: number | null; premiumCredits: number | null; passes?: number; reservedKey?: string | null; monthsAhead: number; onEditCard: () => void }) {
+export function SchedulePanel({ card, premium, cards, premiumCredits, passes = 0, reservedKey = null, monthsAhead, ready, onEditCard }: { card: CardInput; premium: boolean; cards: number | null; premiumCredits: number | null; passes?: number; reservedKey?: string | null; monthsAhead: number; /** Asked before confirming: false when something else on the page still needs the sender. */ ready?: () => boolean; onEditCard: () => void }) {
   const zone = useBrowserZone();
   const [now] = useState(() => new Date());
   const [when, setWhen] = useState<When>({ localDate: "", localTime: "09:00", timeZone: "" });
@@ -40,6 +41,7 @@ export function SchedulePanel({ card, premium, cards, premiumCredits, passes = 0
 
   async function submit() {
     if (busy || ev.status !== "ready") return;
+    if (ready && !ready()) { setConfirming(false); return; }
     setBusy(true); setError(null);
     idem.current ??= reservedKey ?? crypto.randomUUID();
     try {
@@ -53,7 +55,7 @@ export function SchedulePanel({ card, premium, cards, premiumCredits, passes = 0
       if (res.status === 401) setError("Please sign in again to schedule this card.");
       else if (res.status === 402) setError(j.code === "INSUFFICIENT_PREMIUM_CREDITS" ? "You don't have a premium credit available, so nothing was scheduled or used." : "You've used all your cards for this month, so nothing was scheduled or used.");
       else if (res.status === 422 && j.code === "IDEMPOTENCY_KEY_REUSED") { idem.current = null; setError("That changed since your last try. Please confirm again."); }
-      else if (res.status === 422 || res.status === 400) setError(j.error ?? "Please check the date and time.");
+      else if (res.status === 422 || res.status === 400) setError(j.error ?? j.errors?.sharePreview ?? "Please check the date and time.");
       else setError("Something went wrong and nothing was scheduled. Please try again.");
     } catch { setError("Could not reach the server. Nothing was scheduled; check your connection and try again."); }
     finally { setBusy(false); }
@@ -101,7 +103,7 @@ export function SchedulePanel({ card, premium, cards, premiumCredits, passes = 0
       {!confirming && (
         <div className="mt-6 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <Button variant="secondary" onClick={onEditCard} disabled={busy}>Edit card</Button>
-          <Button onClick={() => { setError(null); setConfirming(true); }} disabled={busy || ev.status !== "ready" || noCredit}>Schedule delivery</Button>
+          <Button onClick={() => { setError(null); if (!ready || ready()) setConfirming(true); }} disabled={busy || ev.status !== "ready" || noCredit}>Schedule delivery</Button>
         </div>
       )}
     </div>

@@ -8,6 +8,7 @@ import { hit } from "@/modules/security/rate-limit";
 import { IdempotencyKeyReuseError, InsufficientCreditsError } from "@/modules/wallet/engine";
 import { MediaError } from "@/modules/media/validate";
 import { ScheduleConflictError, ScheduleNotFoundError, ScheduleValidationError } from "./service";
+import { SharePreviewError } from "@/modules/share-preview/service";
 import { AccountSuspendedError } from "@/modules/account/suspension";
 
 const noStore = { "Cache-Control": "no-store" };
@@ -60,6 +61,7 @@ export function errorResponse(e: unknown): Response {
   if (e instanceof IdempotencyKeyReuseError) return json({ error: "That request key was already used for a different request.", code: "IDEMPOTENCY_KEY_REUSED" }, 422);
   if (e instanceof ScheduleNotFoundError) return json({ error: "Not found" }, 404);
   if (e instanceof MediaError) return json({ error: e.message, code: e.code }, e.status);
+  if (e instanceof SharePreviewError) return e.code === "NOT_FOUND" ? json({ error: "Not found" }, 404) : json({ error: e.message, code: e.code }, 400);
   if (e instanceof ScheduleConflictError) return json({ error: e.message, code: e.code, details: e.details }, 409);
   if (e instanceof AccountSuspendedError) return json({ error: "This account is suspended.", code: e.code }, 403);
   console.error("scheduling request failed"); // generic on purpose: no identifiers or content in logs

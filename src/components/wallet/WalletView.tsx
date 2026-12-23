@@ -2,8 +2,11 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { BuyPremiumPass, PurchasesPausedNote } from "@/components/billing/BuyPremiumPass";
 import { SUPPORT_EMAIL } from "@/components/billing/purchase";
+
+const SharePreviewEditor = dynamic(() => import("@/components/share/SharePreviewEditor").then((m) => m.SharePreviewEditor), { ssr: false });
 
 type Wallet = {
   plan: { key: string; name: string; purchasable: boolean };
@@ -13,7 +16,7 @@ type Wallet = {
   schedulingMonthsAhead: number | null;
 };
 type Activity = { at: string; type: "card_published" | "card_scheduled" | "card_cancelled" | "welcome_gift"; premium: boolean; card: { title: string; slug: string } | null };
-type State = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ok"; wallet: Wallet; activity: Activity[] };
+type State = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ok"; wallet: Wallet; activity: Activity[]; sharePreviews: boolean; nextBefore: string | null };
 
 /** Full page load on purpose, so the session-aware header starts fresh. */
 const hardNavigate = (to: string) => { window.location.href = to; };
@@ -41,7 +44,7 @@ export function WalletView({ purchaseEnabled = false, plusAvailable = false, pur
   useEffect(() => {
     let live = true;
     Promise.all([getJson("/api/wallet"), getJson("/api/wallet/activity?limit=10")])
-      .then(([w, a]) => live && setState({ kind: "ok", wallet: w.wallet, activity: a.items }))
+      .then(([w, a]) => live && setState({ kind: "ok", wallet: w.wallet, activity: a.items, sharePreviews: a.sharePreviews === true, nextBefore: a.nextBefore ?? null }))
       .catch((e: Error) => live && e.message !== "signed out" && setState({ kind: "error", message: e.message === "429" ? "You've refreshed a lot. Please wait a moment and try again." : "We couldn't load your wallet right now." }));
     return () => { live = false; };
   }, [attempt]);
@@ -57,7 +60,7 @@ export function WalletView({ purchaseEnabled = false, plusAvailable = false, pur
     );
   }
 
-  const { wallet: w, activity } = state;
+  const { wallet: w, activity, sharePreviews, nextBefore } = state;
   const pct = w.sends.limit ? Math.min(100, Math.round((w.sends.used / w.sends.limit) * 100)) : 0;
   return (
     <div className="flex flex-col gap-6">
@@ -108,16 +111,21 @@ export function WalletView({ purchaseEnabled = false, plusAvailable = false, pur
         {activity.length > 0 && (
           <ul className="mt-4 divide-y divide-midnight/10">
             {activity.map((a, i) => (
-              <li key={`${a.at}-${i}`} className="flex items-center justify-between gap-4 py-4">
+              <li key={`${a.at}-${i}`} className="py-4">
+               <div className="flex items-center justify-between gap-4">
                 <div className="min-w-0">
                   <p className="font-medium">{label(a)}</p>
                   <p className="text-sm text-ink-soft">{date(a.at, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}{a.premium && a.type !== "welcome_gift" ? " · Premium" : ""}</p>
                 </div>
                 {a.card && a.type === "card_published" && <Link href={`/c/${a.card.slug}`} className="shrink-0 rounded-full border border-midnight/20 px-4 py-2 text-sm font-semibold transition hover:bg-white focus-visible:outline-offset-4">View card</Link>}
+               </div>
+                {sharePreviews && a.card && a.type === "card_published" && <CardLinkSettings slug={a.card.slug} title={a.card.title} />}
               </li>
             ))}
           </ul>
         )}
+        {/* Older cards must be reachable to change how their links look. */}
+        {sharePreviews && nextBefore && <OlderActivity before={nextBefore} onLoaded={(items, next) => setState((s) => (s.kind === "ok" ? { ...s, activity: [...s.activity, ...items], nextBefore: next } : s))} />}
       </section>
 
       <section aria-labelledby="w-how" className={card}>
@@ -131,6 +139,35 @@ export function WalletView({ purchaseEnabled = false, plusAvailable = false, pur
       </section>
 
       <PlusOffer plusAvailable={plusAvailable} />
+    </div>
+  );
+}
+
+/** Opens the link-preview settings of one card, in place. Cards shared before previews existed stay generic until their owner saves here. */
+function CardLinkSettings({ slug, title }: { slug: string; title: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mt-1">
+      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="min-h-[44px] text-sm font-semibold underline underline-offset-4">{open ? "Close" : "How the link looks"}<span className="sr-only"> for {title}</span></button>
+      {open && <div className="mt-3"><SharePreviewEditor slug={slug} /></div>}
+    </div>
+  );
+}
+
+function OlderActivity({ before, onLoaded }: { before: string; onLoaded: (items: Activity[], next: string | null) => void }) {
+  const [state, setState] = useState<"idle" | "busy" | "failed">("idle");
+  const load = async () => {
+    setState("busy");
+    try {
+      const a = await getJson(`/api/wallet/activity?limit=10&before=${encodeURIComponent(before)}`);
+      setState("idle");
+      onLoaded(a.items, a.nextBefore ?? null);
+    } catch { setState("failed"); }
+  };
+  return (
+    <div className="mt-4 text-center">
+      <button type="button" onClick={load} disabled={state === "busy"} className="min-h-[44px] rounded-full border border-midnight/20 px-5 text-sm font-semibold transition hover:bg-white">{state === "busy" ? "Loading…" : "Show older cards"}</button>
+      {state === "failed" && <p role="alert" className="mt-2 text-sm text-[#7a1738]">We couldn&rsquo;t load older cards. Please try again.</p>}
     </div>
   );
 }

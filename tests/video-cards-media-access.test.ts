@@ -18,7 +18,7 @@ import type { VideoCardData } from "@/modules/templates/video-types";
 const all = Object.values(videoCardData) as VideoCardData[];
 const held = all.filter((v) => v.status === "held");
 const available = all.filter((v) => v.status === "available");
-const filesOf = (v: VideoCardData) => [v.asset.video.src, v.asset.poster.src, ...(v.asset.light ? [v.asset.light.src] : [])];
+const filesOf = (v: VideoCardData) => [v.asset.video.src, v.asset.poster.src, ...(v.asset.light ? [v.asset.light.src] : []), ...(v.asset.share ? [v.asset.share.src] : [])];
 const PROD = { NODE_ENV: "production" } as const;
 
 describe("which video media a build may serve", () => {
@@ -34,13 +34,13 @@ describe("which video media a build may serve", () => {
   it("production (the 36 available cards are rights-verified since 16 Dec 2026): their files are servable, the held cards' are not", () => {
     expect(available.every((v) => v.rights.status === "verified")).toBe(true);
     expect(held.every((v) => v.rights.status === "unverified")).toBe(true);
-    expect(servableVideoMediaPaths(false).size).toBe(available.length * 3);
+    expect(servableVideoMediaPaths(false).size).toBe(available.length * 4);
     for (const v of available) for (const f of filesOf(v)) expect(isBlockedVideoMediaPath(f, false)).toBe(false);
     for (const v of held) for (const f of filesOf(v)) expect(isBlockedVideoMediaPath(f, false)).toBe(true);
   });
   it("staging and development: every file of the 36 available cards is servable, nothing of the 2 held ones", () => {
     const s = servableVideoMediaPaths(true);
-    expect(s.size).toBe(available.length * 3);
+    expect(s.size).toBe(available.length * 4);
     for (const v of available) for (const f of filesOf(v)) expect(isBlockedVideoMediaPath(f, true)).toBe(false);
     for (const v of held) for (const f of filesOf(v)) expect(isBlockedVideoMediaPath(f, true)).toBe(true);
   });
@@ -130,6 +130,7 @@ describe("the image build leaves unservable media out", () => {
     for (const v of available) {
       cpSync(join("public", v.asset.poster.src), join(dir, v.asset.poster.src));
       cpSync(join("public", v.asset.light!.src), join(dir, v.asset.light!.src));
+      cpSync(join("public", v.asset.share!.src), join(dir, v.asset.share!.src));
       writeFileSync(join(dir, v.asset.video.src), "stand-in for the full video");
     }
     for (const v of held) for (const f of [v.asset.poster.src, v.asset.light!.src]) {
@@ -143,11 +144,11 @@ describe("the image build leaves unservable media out", () => {
     execFileSync(process.execPath, ["--import", "tsx", "scripts/video-media-prune.mts", dir, ...args], { env: { ...process.env, ...env }, encoding: "utf8" });
 
   it("staging build keeps the 36 available cards and drops the held ones and stray files", () => {
-    expect(run({ NODE_ENV: "production", MAWICA_DEPLOY_ENV: "staging" }, "--dry-run")).toMatch(/kept 108 files, would remove 5/);
+    expect(run({ NODE_ENV: "production", MAWICA_DEPLOY_ENV: "staging" }, "--dry-run")).toMatch(/kept 144 files, would remove 5/);
   });
   it("production build keeps the 36 verified cards and removes every held file, stray file and empty card folder", () => {
     const out = run({ NODE_ENV: "production", MAWICA_DEPLOY_ENV: "", MAWICA_PREVIEW_UNVERIFIED_MEDIA: "" });
-    expect(out).toMatch(/public build: verified only\): kept 108 files, removed 5/);
+    expect(out).toMatch(/public build: verified only\): kept 144 files, removed 5/);
     expect(readdirSync(join(dir, "art/cards/video")).sort()).toEqual(available.map((v) => v.key).sort());
     expect(existsSync(join(dir, held[0]!.asset.poster.src))).toBe(false);
     expect(readFileSync("Dockerfile", "utf8")).toMatch(/npx tsx scripts\/video-media-prune\.mts \.next\/standalone\/public/);
