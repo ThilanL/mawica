@@ -1,3 +1,4 @@
+# RELEASE BRANCH COPY: this file deploys release/share-previews-1f60d2c only (sharing previews on the live version 1f60d2c). main's copy is unchanged.
 # Build Mawica images and (optionally) deploy them to the temporary Azure STAGING environment
 # (Container Apps, Australia East; PostgreSQL in Southeast Asia, private).
 # Manual only (Actions tab -> deploy-staging -> Run workflow, branch main), after CI is green.
@@ -44,13 +45,14 @@ env:
   RG: rg-mawica-staging-aue
   APP: ca-mawica-stg
   MIGRATE_JOB: caj-mawica-stg-migrate
-  BILLING_JOBS: caj-mawica-stg-billing-reconcile caj-mawica-stg-deletion-resume caj-mawica-stg-finance-report
+  # This release only: just the job that must erase link-preview settings. The other two keep their live image (no billing code changes).
+  BILLING_JOBS: caj-mawica-stg-deletion-resume
   ACR_LOGIN: acrmawicastgurw2b.azurecr.io
   MAWICA_SUBSCRIPTION_ID: d5b6244c-44ac-49fb-9e93-a628acfea802
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/release/share-previews-1f60d2c'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -114,7 +116,7 @@ jobs:
 
   deploy:
     needs: build
-    if: inputs.mode == 'deploy' && github.ref == 'refs/heads/main'
+    if: inputs.mode == 'deploy' && github.ref == 'refs/heads/release/share-previews-1f60d2c'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: staging            # required reviewer: the owner; main branch only

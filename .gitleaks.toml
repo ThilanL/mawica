@@ -1,0 +1,30 @@
+# PG2D: Gitleaks configuration (the repository is public). Gitleaks' default rules, plus narrowly scoped exceptions for SYNTHETIC
+# values that exist only for tests and CI (never real credentials). No path is excluded: Stripe, Azure and authentication code is
+# scanned like everything else. Add an exception only for a specific synthetic value, with a comment saying where it comes from.
+title = "Mawica"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic CI and test values (never real credentials)"
+regexTarget = "match"
+regexes = [
+  # .github/workflows/ci.yml and docs: the throwaway CI database container's password and build-time dummies.
+  '''ci_only_password''',
+  '''ci-only-dummy-(?:secret|pepper|salt)[a-z0-9-]*''',
+  # Local test helpers: dummies the test suite sets for itself.
+  '''local-only-dummy-(?:secret|pepper|salt)[a-z0-9-]*''',
+  # Webhook signing secrets generated inside tests (prefix "whsec_vitest_only_").
+  '''whsec_vitest_only_[A-Za-z0-9]*''',
+  # Placeholder Stripe keys made of one repeated character (key-format tests).
+  '''(?:sk|rk)_(?:live|test)_(?:L|x|X|0){20,}''',
+  # src/modules/billing/catalogue.ts and billing tests: Stripe price lookup keys (public catalogue identifiers, not credentials).
+  '''mawica_[a-z]+_(?:month|year)_aud_v[0-9]+''',
+  # tests/production-live-billing-infra.test.ts: an alphabet placeholder live key used by a key-format test.
+  '''sk_live_abcdefghijkl''',
+  # tests/fixtures/*.json (Azure exports): Microsoft's published built-in role definition id "Key Vault Secrets User".
+  '''4633458b-17de-408a-b874-0445c86b69e6''',
+  # docs/launch/commercial/RC-INFRA-COMMANDS.md: the purchase-audience setting's public value "everyone" (a mode, not a credential).
+  '''PURCHASE_AUDIENCE=everyone''',
+]
