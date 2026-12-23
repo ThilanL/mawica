@@ -130,3 +130,10 @@ The proxy answers 404 for anything else under `/art/cards/video/`, and the image
 3. `npm run video-cards -- verify`, `npm test`, `npm run lint`, `npm run build` pass.
 4. Branch pushed with its LFS objects (`git lfs push`).
 5. Normal staging review, then the normal production release.
+
+## Link-preview pictures
+
+After `apply` adds or re-versions a card, run `npm run video-cards -- share`. It adds `share.jpg` (1200x630, for link previews) to every
+available card without one, signed with the original as its parent like the poster. It needs `ffmpeg`, `c2patool`, the two `MAWICA_C2PA_*`
+variables and the LFS videos. Nothing is ever drawn on these files afterwards. A card without one shows the sealed envelope instead, and
+`tests/share-preview-image.test.ts` fails.

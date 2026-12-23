@@ -182,6 +182,9 @@ These assets can ship as they are. Each one is our own work or has a licence wit
 | Lumi renders | `public/art/lumi/*.webp` (3) | Own render of the procedural character (`docs/lumi-prototype.md:6`) |
 | Snow-globe 2D fallback | `public/art/cards/snow-globe-3d*.webp` (2) | Own render (`scripts/globe/render-fallback.mjs`); CC BY credited |
 | Snow-globe models and textures | `public/models/snow-globe/**` (10 + `CREDITS.md`) | CC BY 4.0 (cabin, elk; commercial use allowed per `license.txt`) and CC0 (Poly Haven); credits in `CREDITS.md` and `/terms:45` |
+| Link-preview pictures (added 24 December 2026) | `public/art/share/*` (10) | Own composites (`scripts/share/build-plates.mjs`) of catalogue stills, the snow-globe still, Lumi and an own render of the procedural envelope; no new artwork. `snow-globe.webp` shows the CC BY models: credited in `CREDITS.md`, on `/terms` and on the card page the preview links to. **Owner to confirm that this credit is enough for a picture shown inside messaging apps, before previews are switched on in production** |
+| Video card link-preview pictures (added 24 December 2026) | `public/art/cards/video/*/v2/share.jpg` (36) | One frame of each card's own video, signed with the original as its parent. Same rights status as that video, and served only while the video is |
+| Link-preview fonts (added 24 December 2026) | `assets/share-fonts/*.ttf` (5): Fraunces Italic, Noto Serif Devanagari, Sinhala and Tamil, Noto Sans Arabic | SIL OFL 1.1; each licence is beside its font (`OFL-*.txt`) |
 | Web manifest | `public/site.webmanifest` | Own code |
 | Fonts | Plus Jakarta Sans, Fraunces, Caveat (`src/app/fonts.ts`) | SIL OFL 1.1 |
 | Procedural card scenes | `src/components/cards/**` | Own code (three.js, MIT) |

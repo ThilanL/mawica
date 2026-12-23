@@ -10,7 +10,7 @@ export function LegalDraftBanner() {
   );
 }
 
-export function LegalPage({ title, updated, children }: { title: string; updated: string; children: ReactNode }) {
+export function LegalPage({ title, updated, children }: { title: string; updated: ReactNode; children: ReactNode }) {
   return (
     <article className="mx-auto max-w-3xl px-5 py-16 sm:px-8 lg:py-24">
       <LegalDraftBanner />

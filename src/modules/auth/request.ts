@@ -1,3 +1,4 @@
+import { removeInvisible } from "@/lib/clean-text";
 import { z } from "zod";
 
 /** Header the auth route wrapper sets from Mawica's own trusted-proxy logic. Client-supplied copies are always discarded. */
@@ -30,7 +31,7 @@ export function isAllowedOrigin(headers: Headers, allowed: string[]): boolean {
 /** A cookie header contains a Better Auth session cookie (cheap check so anonymous visitors never cost a DB query). */
 export const hasSessionCookie = (cookieHeader: string | null) => !!cookieHeader && /(^|;\s*)(__Secure-)?mawica\.session_token=/.test(cookieHeader);
 
-const clean = (s: string) => s.normalize("NFC").replace(/[\u0000-\u001F\u007F-\u009F​-‏‪-‮⁦-⁩]/g, "").replace(/\s+/g, " ").trim();
+const clean = (s: string) => removeInvisible(s.normalize("NFC")).replace(/[\u0000-\u001F\u007F-\u009F]/g, "").replace(/\s+/g, " ").trim();
 
 export function isValidTimeZone(tz: string): boolean {
   if (tz.length > 64 || !/^[A-Za-z0-9_+\-/]+$/.test(tz)) return false;

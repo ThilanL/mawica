@@ -14,6 +14,8 @@ import { BuyPremiumPass, PurchasesPausedNote } from "@/components/billing/BuyPre
 import { premiumPublishSource } from "@/components/billing/premium-source";
 import { readAttempt } from "@/components/billing/purchase";
 import { LIMITS } from "@/modules/cards/schema";
+import { ShareButton } from "@/components/share/ShareButton";
+import { NO_CHOICE, readChoice, toSharePreview, type ShareChoice } from "@/modules/share-preview/choice";
 import { hasTemporaryArtwork } from "@/content/artwork";
 import { SCHEDULING_GATES } from "@/modules/scheduling/flags";
 import { defaultMusicForTemplate, isMusicTrackId, type MusicTrackId } from "@/modules/music/catalogue";
@@ -24,6 +26,13 @@ const SchedulePanel = dynamic(() => import("@/components/schedule/SchedulePanel"
   ssr: false,
   loading: () => <p role="status" className="mx-auto mt-8 max-w-md rounded-[1.5rem] bg-white/70 p-5 text-center text-ink-soft">Loading scheduling…</p>,
 });
+
+// Shown on the preview step and after publishing, only while sharing previews are switched on.
+const SharePreviewPanel = dynamic(() => import("@/components/share/SharePreviewPanel").then((m) => m.SharePreviewPanel), {
+  ssr: false,
+  loading: () => <p role="status" className="rounded-[1.75rem] bg-white/70 p-5 text-ink-soft">Loading…</p>,
+});
+const SharePreviewEditor = dynamic(() => import("@/components/share/SharePreviewEditor").then((m) => m.SharePreviewEditor), { ssr: false });
 
 // Loaded on demand: the scene code is not part of the first /create bundle.
 const CardPlayer = dynamic(() => import("@/components/cards/CardPlayer").then((m) => m.CardPlayer), {
@@ -82,6 +91,11 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
   const [published, setPublished] = useState<{ slug: string; url: string; premiumRemaining?: number } | null>(null);
   const [member, setMember] = useState<Member>({ state: "unknown" });
   const [confirming, setConfirming] = useState(false);
+  // SP4: how the link looks when shared. Off until the server says the feature is on; then the sender must choose before publishing.
+  const [sharePreviews, setSharePreviews] = useState(false);
+  const [choice, setChoice] = useState<ShareChoice>(NO_CHOICE);
+  const [choiceError, setChoiceError] = useState<string | null>(null);
+  const choiceBox = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<"now" | "later">("now");
   const premium = isPremiumTemplateKey(templateKey);
   const isVideo = isVideoTemplateKey(templateKey);
@@ -124,6 +138,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
     (async () => {
       try {
         const s = await (await fetch("/api/account/session", { cache: "no-store", credentials: "same-origin" })).json();
+        if (live && s.sharePreviews === true) setSharePreviews(true);
         if (!s.signedIn) return live && setMember({ state: "guest" });
         const w = await fetch("/api/wallet", { cache: "no-store", credentials: "same-origin" });
         if (!w.ok) return;
@@ -153,13 +168,14 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
         const raw = window.sessionStorage.getItem(DRAFT_KEY);
         if (!raw) return;
         window.sessionStorage.removeItem(DRAFT_KEY);
-        const d = JSON.parse(raw) as { templateKey?: string; fields?: Partial<Fields>; mode?: string; mediaId?: string; musicTrackId?: string; publishKey?: string };
+        const d = JSON.parse(raw) as { templateKey?: string; fields?: Partial<Fields>; mode?: string; mediaId?: string; musicTrackId?: string; publishKey?: string; share?: unknown };
         if (!d.templateKey || !selectableKey(d.templateKey) || !d.fields) return;
         const f = d.fields;
         if ([f.recipientName, f.senderName, f.message].some((v) => typeof v !== "string")) return;
         setTemplateKey(d.templateKey);
         setFields({ recipientName: f.recipientName!.slice(0, LIMITS.name), senderName: f.senderName!.slice(0, LIMITS.name), message: f.message!.slice(0, LIMITS.message) });
         setMusicTrackId(isMusicTrackId(d.musicTrackId) ? d.musicTrackId : defaultMusicForTemplate(d.templateKey));
+        setChoice(readChoice(d.share));
         if (d.mode === "later" && SCHEDULING_GATES.newSchedules) setMode("later");
         if (typeof d.mediaId === "string" && templateAllowsMedia(d.templateKey)) photo.restore(d.mediaId);
         // After buying a pass for this card: publishing again with the same key uses the pass set aside for it (engine rule 1).
@@ -203,6 +219,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
         musicTrackId,
         ...(mediaAllowed && photo.mediaId ? { mediaId: photo.mediaId } : {}),
         ...(publishKey ? { publishKey } : {}),
+        ...(choice.mode ? { share: choice } : {}),
       }));
     } catch { /* the draft is a convenience only; sign-in and purchase still work without it */ }
   }
@@ -243,7 +260,20 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
     if (Object.keys(e).length === 0) setStep("preview");
   }
 
+  const hasPhoto = mediaAllowed && !!photo.mediaId;
+  const share = sharePreviews ? toSharePreview(choice, hasPhoto) : null;
+  /** True when the sender may go on. Otherwise says what is missing, beside the choices, and brings them into view. */
+  function choiceReady(): boolean {
+    if (!share || share.ok) { setChoiceError(null); return true; }
+    setConfirming(false);
+    setChoiceError(share.error);
+    choiceBox.current?.scrollIntoView({ block: "center" });
+    choiceBox.current?.querySelector<HTMLElement>("input")?.focus({ preventScroll: true });
+    return false;
+  }
+
   async function publish() {
+    if (!choiceReady()) return;
     setBusy(true);
     setErrors({});
     setNeedPass(null);
@@ -254,7 +284,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
       const res = await fetch("/api/cards", {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": idemKey.current },
-        body: JSON.stringify({ templateKey, ...fields, musicTrackId, ...(mediaAllowed && photo.mediaId ? { mediaId: photo.mediaId } : {}), website: honeypot.current?.value ?? "" }),
+        body: JSON.stringify({ templateKey, ...fields, musicTrackId, ...(mediaAllowed && photo.mediaId ? { mediaId: photo.mediaId } : {}), ...(share?.ok ? { sharePreview: share.value } : {}), website: honeypot.current?.value ?? "" }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.status === 201 || res.status === 200) {
@@ -262,6 +292,8 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
         setReserved(null);
         setPublished({ slug: data.slug, url: data.url, premiumRemaining: typeof data.premiumRemaining === "number" ? data.premiumRemaining : undefined });
         setStep("published");
+      } else if (res.status === 400 && data.errors?.sharePreview) {
+        setChoiceError(data.errors.sharePreview);
       } else if (res.status === 400 && data.errors) {
         setErrors(data.errors);
         setStep(data.errors.templateKey ? "choose" : "personalise"); // a card that stopped being available: choose another
@@ -291,7 +323,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
     }
   }
 
-  if (step === "published" && published) return <Published slug={published.slug} url={published.url} recipient={fields.recipientName} premiumRemaining={published.premiumRemaining} onAnother={() => { setPublished(null); setStep("choose"); setMusicTrackId(defaultMusicForTemplate(templateKey)); setFields({ recipientName: "", senderName: fields.senderName, message: getTemplate(templateKey).defaultMessage }); }} />;
+  if (step === "published" && published) return <Published slug={published.slug} url={published.url} recipient={fields.recipientName} premiumRemaining={published.premiumRemaining} sharePreviews={sharePreviews} onAnother={() => { setPublished(null); setChoice(NO_CHOICE); setStep("choose"); setMusicTrackId(defaultMusicForTemplate(templateKey)); setFields({ recipientName: "", senderName: fields.senderName, message: getTemplate(templateKey).defaultMessage }); }} />;
 
   const idx = STEPS.findIndex((s) => s.id === step);
   const errorSummary = Object.values(errors).filter(Boolean);
@@ -400,7 +432,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
             <Field label="Your message" error={errors.message} count={fields.message.length} max={LIMITS.message}>
               {(p) => <textarea {...p} value={fields.message} onChange={set("message")} maxLength={LIMITS.message} rows={6} className={inputCls} />}
             </Field>
-            {mediaAllowed && <PhotoField photo={photo} member={member} onSignIn={signInToPublish} />}
+            {mediaAllowed && <PhotoField photo={photo} member={member} sharePreviews={sharePreviews} onSignIn={signInToPublish} />}
             {isVideo
               ? <p className="rounded-2xl bg-white/70 px-4 py-3 text-sm text-ink-soft ring-1 ring-midnight/10">This video card plays its own soundtrack, so there&rsquo;s no background music to choose.</p>
               : <MusicField value={musicTrackId} onChange={setMusicTrackId} />}
@@ -421,11 +453,16 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
           <div className={`mx-auto mt-8 ${isVideo ? "aspect-[4/7] max-h-[78dvh]" : "aspect-[9/16] max-h-[70dvh]"} w-auto overflow-hidden rounded-[2.2rem] bg-midnight shadow-lift ring-8 ring-midnight`} style={{ maxWidth: "min(100%, 24rem)" }}>
             <CardPlayer compact card={{ templateKey, ...fields, media: mediaAllowed ? photo.preview : null }} />
           </div>
+          {sharePreviews && (
+            <div ref={choiceBox} className="mx-auto mt-10 max-w-md">
+              <SharePreviewPanel card={{ templateKey, recipientName: fields.recipientName, senderName: fields.senderName, photoSrc: hasPhoto ? photo.preview?.src ?? null : null }} value={choice} onChange={(c) => { setChoice(c); setChoiceError(null); }} error={choiceError} disabled={busy} />
+            </div>
+          )}
           {/* Launch gate: "Schedule for later" is hidden while there is no delivery worker in production (scheduling/flags.ts). */}
           {SCHEDULING_GATES.newSchedules && <DeliveryChoice mode={mode} onChange={(m) => { setConfirming(false); setMode(m); }} />}
           {mode === "later" && SCHEDULING_GATES.newSchedules ? (
             member.state === "member" ? (
-              <SchedulePanel card={{ templateKey, ...fields, musicTrackId, ...(mediaAllowed && photo.mediaId ? { mediaId: photo.mediaId } : {}) }} premium={premium} cards={member.cards} premiumCredits={member.premium} passes={member.passes} reservedKey={reserved && unchangedSincePurchase() ? reserved.key : null} monthsAhead={member.monthsAhead} onEditCard={() => setStep("personalise")} />
+              <SchedulePanel card={{ templateKey, ...fields, musicTrackId, ...(mediaAllowed && photo.mediaId ? { mediaId: photo.mediaId } : {}), ...(share?.ok ? { sharePreview: share.value } : {}) }} ready={choiceReady} premium={premium} cards={member.cards} premiumCredits={member.premium} passes={member.passes} reservedKey={reserved && unchangedSincePurchase() ? reserved.key : null} monthsAhead={member.monthsAhead} onEditCard={() => setStep("personalise")} />
             ) : (
               <div className="mx-auto mt-8 max-w-md rounded-[1.5rem] bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] p-5 text-left ring-1 ring-midnight/5">
                 <p className="text-xs font-semibold uppercase tracking-[0.2em]" style={{ color: ink }}>Schedule for later</p>
@@ -434,7 +471,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
               </div>
             )
           ) : premium ? (
-            <PremiumPublish member={member} paidForThisCard={!!reserved && unchangedSincePurchase()} buy={purchaseEnabled && !needPass ? <BuyPremiumPass body={() => ({ purpose: "card", publishKey: (idemKey.current ??= crypto.randomUUID()) })} beforeLeave={() => saveDraft(idemKey.current ?? undefined)} /> : !purchaseEnabled && purchasePaused ? <PurchasesPausedNote /> : null} busy={busy} confirming={confirming} recipient={fields.recipientName} onEdit={() => { setConfirming(false); setStep("personalise"); }} onAsk={() => setConfirming(true)} onCancel={() => setConfirming(false)} onPublish={publish} onSignIn={signInToPublish} />
+            <PremiumPublish member={member} paidForThisCard={!!reserved && unchangedSincePurchase()} buy={purchaseEnabled && !needPass ? <BuyPremiumPass body={() => ({ purpose: "card", publishKey: (idemKey.current ??= crypto.randomUUID()) })} beforeLeave={() => saveDraft(idemKey.current ?? undefined)} /> : !purchaseEnabled && purchasePaused ? <PurchasesPausedNote /> : null} busy={busy} confirming={confirming} recipient={fields.recipientName} onEdit={() => { setConfirming(false); setStep("personalise"); }} onAsk={() => { if (choiceReady()) setConfirming(true); }} onCancel={() => setConfirming(false)} onPublish={publish} onSignIn={signInToPublish} />
           ) : (
             <StandardPublish member={member} busy={busy} onEdit={() => setStep("personalise")} onPublish={publish} onSignIn={signInToPublish} />
           )}
@@ -458,9 +495,11 @@ function Field({ label, error, count, max, children }: { label: string; error?: 
   );
 }
 
-export function Published({ slug, url, recipient, premiumRemaining, onAnother }: { slug: string; url: string; recipient: string; premiumRemaining?: number; onAnother: () => void }) {
+export function Published({ slug, url, recipient, premiumRemaining, sharePreviews = false, onAnother }: { slug: string; url: string; recipient: string; premiumRemaining?: number; sharePreviews?: boolean; onAnother: () => void }) {
   const [copied, setCopied] = useState(false);
-  const wa = `https://wa.me/?text=${encodeURIComponent(`I made you a magical card on mawica. ${url}`)}`;
+  const [editing, setEditing] = useState(false);
+  const text = "I made you a magical card on mawica.";
+  const wa = `https://wa.me/?text=${encodeURIComponent(`${text} ${url}`)}`;
 
   async function copy() {
     try {
@@ -486,9 +525,11 @@ export function Published({ slug, url, recipient, premiumRemaining, onAnother }:
       </div>
       <p role="status" className="sr-only">{copied ? "Link copied to clipboard" : ""}</p>
       <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:justify-center">
+        {sharePreviews && <ShareButton url={url} text={text} />}
         <a href={wa} target="_blank" rel="noopener noreferrer" className="inline-flex items-center justify-center rounded-full bg-[#1a7f4b] px-7 py-3.5 font-semibold text-white hover:bg-[#156a3f]">Share on WhatsApp</a>
         <Link href={`/c/${slug}`} className="inline-flex items-center justify-center rounded-full border border-midnight/20 bg-white/60 px-7 py-3.5 font-semibold hover:bg-white">View card</Link>
       </div>
+      {sharePreviews && (editing ? <div className="mx-auto mt-8 max-w-md"><SharePreviewEditor slug={slug} /></div> : <button type="button" onClick={() => setEditing(true)} className="mt-5 min-h-[44px] font-semibold underline underline-offset-4">Change how your link looks</button>)}
       <div className="mx-auto mt-10 w-fit rounded-3xl bg-white p-4 shadow-soft">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={`/c/${slug}/qr.png`} alt={`QR code that opens the card for ${recipient}`} width={220} height={220} className="size-[220px]" />
@@ -668,12 +709,12 @@ function usePhoto(signedIn: boolean) {
   return { ...state, choose, remove, restore };
 }
 
-function PhotoField({ photo, member, onSignIn }: { photo: ReturnType<typeof usePhoto>; member: Member; onSignIn: () => void }) {
+function PhotoField({ photo, member, sharePreviews, onSignIn }: { photo: ReturnType<typeof usePhoto>; member: Member; sharePreviews: boolean; onSignIn: () => void }) {
   const input = useRef<HTMLInputElement>(null);
   return (
     <div className="rounded-[1.5rem] bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] p-5 ring-1 ring-midnight/5">
       <p className="text-xs font-semibold uppercase tracking-[0.2em]" style={{ color: ink }}>Add a photo (optional)</p>
-      <p className="mt-2 text-sm text-midnight">It floats beside Lumi in a golden frame. Your photo stays private until the card is published, and is never shared anywhere else.</p>
+      <p className="mt-2 text-sm text-midnight">It floats beside Lumi in a golden frame. Your photo stays private until the card is published, and {sharePreviews ? "appears in your link\u2019s preview only if you choose that" : "is never shared anywhere else"}.</p>
       {member.state !== "member" ? (
         <p className="mt-3 text-sm text-midnight">{member.state === "unknown" ? "Checking your account…" : <>Sign in to add a photo. <button type="button" onClick={onSignIn} className="font-semibold underline underline-offset-4">Sign in</button></>}</p>
       ) : (

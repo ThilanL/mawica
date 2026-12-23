@@ -183,7 +183,7 @@ describe("permanent PROD_URL vs PROD_SMOKE_TEST_URL; one build kept through doma
     const hits = git("grep", "-l", "process.env.NEXT_PUBLIC_SITE_URL", "--", "src");
     expect(hits).toEqual(["src/lib/site.ts"]);
     const users = git("grep", "-l", "@/lib/site", "--", "src");
-    expect(users).toEqual(["src/app/(card)/layout.tsx", "src/app/(site)/layout.tsx", "src/app/robots.ts", "src/app/sitemap.ts"]);
+    expect(users).toEqual(["src/app/(card)/layout.tsx", "src/app/(site)/layout.tsx", "src/app/robots.ts", "src/app/sitemap.ts", "src/modules/share-preview/metadata.ts"]); // the last: link-preview tags (site name only)
   });
   it("prod.sh carries the runtime site URL forward and only accepts the Azure default host or www", () => {
     expect(sh).toContain("properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0]");
