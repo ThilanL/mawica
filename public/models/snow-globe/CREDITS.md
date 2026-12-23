@@ -21,4 +21,6 @@ Licence: https://creativecommons.org/licenses/by/4.0/
 | snow_02 | Poly Haven | Snow ground and snowman textures |
 | red_brick_03 | Poly Haven | Chimney bricks |
 
+Still pictures of the globe, including the link-preview picture (`public/art/share/snow-globe.webp`), show the same modified models.
+
 The mawica. wordmark on the base is the official brand asset (`public/brand/mawica-mark.png`).

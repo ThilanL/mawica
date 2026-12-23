@@ -3,6 +3,7 @@ import { LegalPage } from "@/components/ui/LegalPage";
 import { Mail, OperatorIdentity } from "@/components/legal/Operator";
 import { company } from "@/content/company";
 import { RegistrationText } from "@/components/legal/RegistrationText";
+import { SharePreviewText } from "@/components/legal/SharePreviewText";
 
 export const metadata: Metadata = {
   title: "Terms and Conditions | mawica.",
@@ -17,7 +18,7 @@ export const metadata: Metadata = {
  */
 export default function TermsPage() {
   return (
-    <LegalPage title="Terms and Conditions" updated="10 December 2026 (draft)">
+    <LegalPage title="Terms and Conditions" updated={<SharePreviewText on="24 December 2026 (draft)" off="10 December 2026 (draft)" />}>
       <section>
         <h2>1. About these terms</h2>
         <OperatorIdentity />
@@ -105,6 +106,11 @@ export default function TermsPage() {
           A published card stays available at its link until it is removed, either by us (see section 9) or because your account is deleted. We
           cannot recall copies, screenshots or downloads that someone has already made.
         </p>
+        <SharePreviewText on={<p>
+          When you share a link, messaging apps show a preview of it. You choose whether the preview shows names, a short wish or a photo. Only
+          choose to show another person&rsquo;s name or photo if you are entitled to and they would be comfortable with it. The apps may keep a
+          preview after you change your choice or the card is removed, and we cannot recall it.
+        </p>} />
       </section>
 
       <section>

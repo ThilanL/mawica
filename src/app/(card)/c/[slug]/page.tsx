@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, ResolvingMetadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArButton } from "@/components/cards/ArButton";
@@ -10,11 +10,13 @@ import { ReportCard } from "@/components/cards/ReportCard";
 import { getPublishedCard } from "@/modules/cards/service";
 import { restoreLockActive } from "@/modules/account/restore-lock";
 import { resolveEffectiveMusic } from "@/modules/music/catalogue";
+import { cardMetadata } from "@/modules/share-preview/metadata";
 import { getTemplate, isAnyTemplateKey, isVideoTemplateKey } from "@/modules/templates/registry";
 
-export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
+// Generic unless the switch is on AND the card's owner chose otherwise (src/modules/share-preview). Read-only: a crawler changes nothing.
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }, parent: ResolvingMetadata): Promise<Metadata> {
   const { slug } = await params;
-  return { alternates: { canonical: `/c/${slug}` } }; // no database lookup, no personal text
+  return cardMetadata(slug, (await parent).openGraph?.images);
 }
 
 // No loading.tsx on purpose: it would stream a spinner first and put the card in a hidden, JS-swapped block,
