@@ -66,6 +66,8 @@
 #   SITE_URL=https://www.mawica.com (only once the domain is bound)   EMAIL_FROM_AUTH=<sender@mail.mawica.com>   EMAIL_DELIVERY=0|1
 #   RESTORE_LOCK=0|1 (OL-30: carried forward from the live app; 1 = no sessions, dispatch or public card content; restore procedure)
 #   SHARE_PREVIEWS=0|1 (personalised sharing previews, MAWICA_SHARE_PREVIEWS; carried forward from the live app, else 0 = generic previews only)
+#   HOLOWISH_PILOT=on|off|absent HOLOWISH_PILOT_UNTIL=<YYYY-MM-DD> HOLOWISH_PILOT_SHARING=on|off (HoloWish private pilot, one account;
+#     carried forward from the live app; docs/holowish/HW8-C-PRIVATE-PRODUCTION-PILOT.md). Emergency stop: prod.sh holowish-kill
 #   MODERATION_NOTIFY_EMAIL=<address> (OL-06 new-report notice, e.g. hello@mawica.com; not a secret; =none turns it off)
 #   OWNER_CIDR=<a.b.c.d/32> (pre-launch access; never committed)   BETA=yes (closed beta: worldwide site, not the official launch; needs the allowlist secret)
 #   PUBLIC=yes is the official launch run (and every web run after it): removes all IP rules (as BETA), needs ALERTS=yes, sets the release
@@ -125,12 +127,18 @@ print(json.dumps({"parameters":{"pgAdminPassword":{"value":pw},"betterAuthSecret
 secrets_json() { local v; v="$(kv)"; [[ -n "$v" ]] || { echo "STOP: no Key Vault in $RG" >&2; exit 1; }
   python3 -I "$STG/kv_secrets.py" list "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.KeyVault/vaults/$v/secrets?api-version=2023-07-01" \
     || { echo "STOP: cannot list Key Vault secret names" >&2; exit 1; }; }
+holowish_until() { # the pilot's last day: a real date, today or later, at most 90 days ahead (as src/modules/holowish/pilot-config.ts)
+  python3 -I -c 'import datetime as d,sys
+try: n=(d.date.fromisoformat(sys.argv[1])-d.datetime.now(d.timezone.utc).date()).days
+except ValueError: n=-1
+sys.exit(0 if len(sys.argv[1])==10 and 0<=n<=90 else 1)' "$1" || { echo "STOP: HOLOWISH_PILOT_UNTIL must be a date YYYY-MM-DD from today to 90 days ahead" >&2; exit 1; }
+}
 app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
   local live dom cert web mig pgi secrets ready tsk ts_ready tsw eoff apps rlock notify   # cidrs, rel and reg stay global: deploy_web checks and reports them
   from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
-  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0], sp: properties.template.containers[0].env[?name=='MAWICA_SHARE_PREVIEWS'].value | [0], te: properties.template.containers[0].env[?name=='TURNSTILE_ENABLED'].value | [0], x: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0], sa: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_ACCOUNT'].value | [0], sp: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_PRICE_IDS'].value | [0], spc: properties.template.containers[0].env[?name=='STRIPE_PORTAL_CONFIGURATION_ID'].value | [0], np: properties.template.containers[0].env[?name=='MAWICA_NEW_PURCHASES'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0], sp: properties.template.containers[0].env[?name=='MAWICA_SHARE_PREVIEWS'].value | [0], hwp: properties.template.containers[0].env[?name=='MAWICA_HOLOWISH_PILOT'].value | [0], hwu: properties.template.containers[0].env[?name=='MAWICA_HOLOWISH_PILOT_UNTIL'].value | [0], hws: properties.template.containers[0].env[?name=='MAWICA_HOLOWISH_PILOT_SHARING'].value | [0], te: properties.template.containers[0].env[?name=='TURNSTILE_ENABLED'].value | [0], x: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0], sa: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_ACCOUNT'].value | [0], lpi: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_PRICE_IDS'].value | [0], spc: properties.template.containers[0].env[?name=='STRIPE_PORTAL_CONFIGURATION_ID'].value | [0], np: properties.template.containers[0].env[?name=='MAWICA_NEW_PURCHASES'].value | [0]}" -o json 2>/dev/null || echo '{}')"
   # OL-30 restore lock (MAWICA_RESTORE_LOCK=1: no sessions, no dispatch, no public card content). Carried forward from the live app unless
   # RESTORE_LOCK=0|1 is set, so no later run can clear it by omission; an unreadable live app needs an explicit value.
   if [[ -z "${RESTORE_LOCK:-}" && "$live" == '{}' ]]; then   # no live settings: fine before the first web deployment, never otherwise
@@ -237,7 +245,7 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
   # (no Stripe setting, secret or grant). STRIPE_LIVE_ACCOUNT=none removes live billing (and with it the purchase switch).
   livejs() { printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1]) or "")' "$1"; }
   if [[ "${STRIPE_LIVE_ACCOUNT:-}" == none ]]; then sacct=""; else sacct="${STRIPE_LIVE_ACCOUNT:-$(livejs sa)}"; fi
-  if [[ "${STRIPE_LIVE_PRICE_IDS:-}" == none ]]; then sprices=""; else sprices="${STRIPE_LIVE_PRICE_IDS:-$(livejs sp)}"; fi
+  if [[ "${STRIPE_LIVE_PRICE_IDS:-}" == none ]]; then sprices=""; else sprices="${STRIPE_LIVE_PRICE_IDS:-$(livejs lpi)}"; fi
   if [[ "${STRIPE_PORTAL_CONFIGURATION_ID:-}" == none ]]; then sportal=""; else sportal="${STRIPE_PORTAL_CONFIGURATION_ID:-$(livejs spc)}"; fi
   # Emergency purchase switch (MAWICA_NEW_PURCHASES): PURCHASES=open|closed, else the live value, else closed. Only an explicit "open"
   # in the live app carries forward as open.
@@ -247,6 +255,19 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
     *) echo "STOP: PURCHASES must be open or closed" >&2; exit 1 ;;
   esac
   has_secret() { printf '%s' "$secrets" | python3 -I -c 'import json,sys; sys.exit(0 if sys.argv[1] in json.load(sys.stdin) else 1)' "$1"; }
+  # HoloWish private pilot (TEMPORARY): carried forward from the live app unless set, and "absent" (no HoloWish setting at all) before the
+  # first run that sets it. Turning it on needs the one-account secret and an end date; sharing with other people is its own switch.
+  hwp="${HOLOWISH_PILOT:-$(livejs hwp)}"; hwp="${hwp:-absent}"
+  hwu="${HOLOWISH_PILOT_UNTIL:-$(livejs hwu)}"; [[ "$hwu" != none ]] || hwu=""
+  hws="${HOLOWISH_PILOT_SHARING:-$(livejs hws)}"; hws="${hws:-off}"
+  [[ "$hwp" == on || "$hwp" == off || "$hwp" == absent ]] || { echo "STOP: HOLOWISH_PILOT must be on, off or absent" >&2; exit 1; }
+  [[ "$hws" == on || "$hws" == off ]] || { echo "STOP: HOLOWISH_PILOT_SHARING must be on or off" >&2; exit 1; }
+  [[ "$hws" == off || "$(livejs hws)" == on || "${HOLOWISH_SHARING_APPROVED:-}" == yes ]] || { echo "STOP: HOLOWISH_PILOT_SHARING=on lets other people watch pilot cards and needs its own owner approval (HOLOWISH_SHARING_APPROVED=yes)" >&2; exit 1; }
+  if [[ "$hwp" != absent ]]; then
+    has_secret holowish-pilot-account || { echo "STOP: HOLOWISH_PILOT=$hwp needs the one-account secret first ($0 holowish-pilot-account)" >&2; exit 1; }
+    [[ "$hwp" == off ]] || holowish_until "$hwu"
+    echo "HoloWish private pilot: $hwp (ends ${hwu:-never set}; playback by other people: $hws)."
+  fi
   if [[ -n "$sacct" ]]; then
     [[ "$sacct" =~ $ACCT_RE ]] || { echo "STOP: STRIPE_LIVE_ACCOUNT must be the live account id acct_... (16-32 letters or digits), or none" >&2; exit 1; }
     printf '%s' "$sprices" | python3 -I -c '
@@ -304,7 +325,8 @@ if ("plus_month" in codes) != ("plus_year" in codes): sys.exit("STOP: Plus needs
     siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}" moderationNotifyEmail="$notify"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$secrets" ingressAllowCidrs="$cidrs"
     betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" turnstileEnabled="$tsw" disableExternalEmail="$eoff" restoreLock="$rlock" sharePreviews="$share" alertEmail="${ALERT_EMAIL:-}"
-    stripeLiveAccount="$sacct" stripeLivePriceIds="$sprices" stripePortalConfigurationId="$sportal" newPurchases="$npur")
+    stripeLiveAccount="$sacct" stripeLivePriceIds="$sprices" stripePortalConfigurationId="$sportal" newPurchases="$npur"
+    holowishPilot="$hwp" holowishPilotUntil="$hwu" holowishPilotSharing="$hws")
   # Revision safety (9 Dec 2026): the app runs in Multiple revision mode with 100% pinned to a named revision. A deployment keeps that
   # revision at 100% and every earlier revision active (rollback); the new revision starts at 0% until `promote`. Without this the
   # template's Single mode deactivated every other revision. Empty only before the first web deployment.
@@ -582,6 +604,89 @@ PY
       --query properties.provisioningState -o tsv || { rm -f "$tmp"; exit 1; }
     rm -f "$tmp"
     echo "stored beta-tester-allowlist (the addresses were not printed). The next APPROVED web deployment wires it. BETA=yes is a separate later run." ;;
+  holowish-pilot-account)
+    # HoloWish private pilot (TEMPORARY): stores the ONE account, "<user id>:<email>". Personal data: hidden prompts, never printed, never on
+    # a command line or in a file. The user id is "user.id" at https://www.mawica.com/api/auth/get-session while signed in to that account.
+    [[ -t 0 || "${HOLOWISH_PILOT_STDIN:-}" == yes ]] || { echo "STOP: run interactively (the account is asked for)" >&2; exit 1; }
+    [[ -n "$(kv)" ]] || { echo "STOP: no Key Vault in $RG (create first)" >&2; exit 1; }
+    read -r -s -p "Pilot account email (hidden): " pe; echo; read -r -s -p "Pilot account user id (hidden): " pi; echo
+    k="$(printf '%s\n%s\n' "$pi" "$pe" | python3 -I -c '
+import re, sys
+i, e = (x.strip().lower() for x in sys.stdin.read().split("\n")[:2])
+if not re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", i) or not re.fullmatch(r"[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,190}\.[a-z]{2,24}", e):
+    sys.exit("STOP: that is not one user id and one plain email address. Nothing was stored.")
+print(f"{i}:{e}", end="")')" || exit 1
+    unset pe pi
+    az deployment group create -g "$RG" -n mawica-production-holowish-pilot-account --template-file "$HERE/holowish-pilot-account.json" \
+      --parameters "@"<(printf '%s' "$k" | python3 -I -c 'import json,sys; print(json.dumps({"parameters":{"pilotAccount":{"value":sys.stdin.read()}}}))') \
+      --query properties.provisioningState -o tsv
+    unset k
+    echo "stored holowish-pilot-account (not printed). Nothing is open until an APPROVED web run with HOLOWISH_PILOT=on." ;;
+  holowish-worker-what-if|holowish-worker-deploy)
+    # The isolated HoloWish worker and private video storage (infra/holowish/worker.json with the production parameters). Defaults: processing
+    # off, no schedules. PILOT=on PROCESSING=on SCHEDULES=yes HOLOWISH_PILOT_UNTIL=<date> start it for the pilot account.
+    need_tag
+    hsub="$(az network vnet subnet show -g "$RG" --vnet-name vnet-mawica-prd -n snet-aca --query id -o tsv | tr -d '\r')"
+    hweb="$(az identity show -g "$RG" -n id-mawica-prd-app --query principalId -o tsv | tr -d '\r')"
+    [[ "$hsub" == */subnets/snet-aca && "$hweb" =~ ^[0-9a-f-]{36}$ ]] || { echo "STOP: could not read the web app's subnet or identity" >&2; exit 1; }
+    [[ "$(az network vnet subnet show -g "$RG" --vnet-name vnet-mawica-prd -n snet-aca --query "length(serviceEndpoints[?service=='Microsoft.Storage'] || \`[]\`)" -o tsv | tr -d '\r')" -ge 1 ]] \
+      || { echo "STOP: snet-aca has no Microsoft.Storage service endpoint, so the web app could not reach the private video storage (ops-deploy adds it)" >&2; exit 1; }
+    hp="${PILOT:-off}"; hx="${PROCESSING:-off}"; hu="none"
+    [[ "$hp" =~ ^(on|off)$ && "$hx" =~ ^(on|off)$ ]] || { echo "STOP: PILOT and PROCESSING must be on or off" >&2; exit 1; }
+    if [[ "$hp" == on ]]; then
+      holowish_until "${HOLOWISH_PILOT_UNTIL:-}"; hu="$HOLOWISH_PILOT_UNTIL"
+      printf '%s' "$(secrets_json)" | python3 -I -c 'import json,sys; sys.exit(0 if "holowish-pilot-account" in json.load(sys.stdin) else 1)' || { echo "STOP: PILOT=on needs the one-account secret first ($0 holowish-pilot-account)" >&2; exit 1; }
+    fi
+    HOLO_ARGS=(--template-file "$HERE/../holowish/worker.json" --parameters "@$HERE/../holowish/worker.production.parameters.json"
+      --parameters workerImage="$(digest_ref mawica/holowish-worker "$TAG")" webPrincipalId="$hweb" webSubnetId="$hsub" pilot="$hp" pilotUntil="$hu" processing="$hx"
+      enableSchedules="$([[ "${SCHEDULES:-}" == yes ]] && echo true || echo false)")
+    if [[ "$MODE" == holowish-worker-what-if ]]; then
+      az deployment group validate -g "$RG" -n mawica-production-holowish "${HOLO_ARGS[@]}" -o none || { echo "STOP: ARM template validation failed" >&2; exit 1; }
+      echo "ARM template validation: passed (worker.json, production; pilot=$hp processing=$hx schedules=${SCHEDULES:-no})"
+      az deployment group what-if -g "$RG" -n mawica-production-holowish "${HOLO_ARGS[@]}" --no-pretty-print -o json | python3 -I "$STG/whatif-summary.py"
+    else
+      [[ "${APPROVED:-}" == yes ]] || { echo "STOP: re-run with APPROVED=yes once the owner has approved the HoloWish resources (holowish-worker-what-if reviewed)" >&2; exit 1; }
+      rc=0; DEPLOY_ERR="$(az deployment group create -g "$RG" -n mawica-production-holowish "${HOLO_ARGS[@]}" -o none 2>&1 >/dev/null)" || rc=$?
+      [[ "$rc" == 0 ]] || { echo "STOP: the HoloWish deployment failed. Azure said:" >&2; printf '%s\n' "$DEPLOY_ERR" | tail -c 2000 >&2
+        echo "On the first run new role assignments can take a few minutes to apply (image pull or secret access denied); re-running the same command is safe." >&2; exit 1; }
+      echo "HoloWish worker deployed (pilot=$hp processing=$hx schedules=${SCHEDULES:-no})."
+    fi ;;
+  holowish-monitoring-what-if|holowish-monitoring-deploy)
+    # Failure and rejection alerts plus the monthly HoloWish cost budget (infra/holowish/monitoring.json). Needs the worker resources first.
+    ask_email "Alert email address"
+    [[ "${BUDGET_AUD:-50}" =~ ^[1-9][0-9]{0,3}$ ]] || { echo "STOP: BUDGET_AUD must be a whole number of AUD per month" >&2; exit 1; }
+    MON_ARGS=(--template-file "$HERE/../holowish/monitoring.json" --parameters environmentName=production alertEmail="$ALERT_EMAIL" budgetAmountAud="${BUDGET_AUD:-50}" budgetStartDate="$(date -u +%Y-%m-01)")
+    if [[ "$MODE" == holowish-monitoring-what-if ]]; then
+      az deployment group what-if -g "$RG" -n mawica-production-holowish-monitoring "${MON_ARGS[@]}" --no-pretty-print -o json | python3 -I "$STG/whatif-summary.py"
+    else
+      [[ "${APPROVED:-}" == yes ]] || { echo "STOP: re-run with APPROVED=yes once the owner has approved the HoloWish alerts and budget" >&2; exit 1; }
+      az deployment group create -g "$RG" -n mawica-production-holowish-monitoring "${MON_ARGS[@]}" --query properties.provisioningState -o tsv
+    fi
+    unset ALERT_EMAIL ;;
+  holowish-kill)
+    # EMERGENCY: closes the HoloWish pilot (creation, upload, processing). No image change, no other setting change; every other card and page
+    # keeps working. Worker first (seconds), then the web switch: a new revision of the SAME image, given traffic once it is ready.
+    failed=0; HJOB=caj-mawica-prd-holo-worker
+    if az containerapp job show -g "$RG" -n "$HJOB" -o none 2>/dev/null; then
+      az containerapp job update -g "$RG" -n "$HJOB" --set-env-vars MAWICA_HOLOWISH_PROCESSING=off MAWICA_HOLOWISH_PILOT=off -o none && echo "worker: processing off" || { failed=1; echo "worker: could NOT switch processing off" >&2; }
+      az containerapp job stop -g "$RG" -n "$HJOB" -o none && echo "worker: running jobs stopped" || { failed=1; echo "worker: could NOT stop the running jobs" >&2; }
+    else echo "worker: not found or not readable (nothing to stop if it was never deployed)"; fi
+    cur="$(az containerapp show -g "$RG" -n "$APP" --query "(properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName) || properties.latestReadyRevisionName" -o tsv | tr -d '\r')"
+    [[ "$cur" =~ ^${APP}--[a-z0-9-]{1,40}$ ]] || { echo "STOP: could not identify the live web revision; the web switch was NOT changed" >&2; exit 1; }
+    # Copied from the LIVE revision, so an unpromoted newer revision can never be released by the kill switch.
+    sfx="hwoff$(date -u +%m%d%H%M%S)"
+    az containerapp revision copy -g "$RG" -n "$APP" --from-revision "$cur" --revision-suffix "$sfx" --set-env-vars MAWICA_HOLOWISH_PILOT=off MAWICA_HOLOWISH_UPLOADS=off -o none
+    new="$APP--$sfx"; state=""
+    for _ in $(seq 1 60); do
+      state="$(az containerapp revision show -g "$RG" -n "$APP" --revision "$new" --query properties.healthState -o tsv 2>/dev/null | tr -d '\r' || true)"
+      [[ "$state" == Healthy ]] && break; sleep 5
+    done
+    [[ "$state" == Healthy ]] || { echo "STOP: $new is not healthy after 5 minutes; $cur still serves WITH the pilot open" >&2; exit 1; }
+    az containerapp ingress traffic set -g "$RG" -n "$APP" --revision-weight "$new=100" -o none
+    now="$(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName" -o tsv | tr -d '\r')"
+    [[ "$now" == "$new" ]] || { echo "STOP: traffic did not move to $new (now: ${now:-?})" >&2; exit 1; }
+    echo "web: HoloWish pilot OFF on $new, serving 100% (previous: $cur)."
+    [[ "$failed" == 0 ]] || { echo "STOP: the worker step above failed; run this again" >&2; exit 1; } ;;
   promote)
     # Moves 100% of traffic to ONE ready, healthy revision (the new one after `web`, or the previous one to roll back). Every other
     # revision stays active at 0% (deactivating one is a separate, approved step).
@@ -738,5 +843,5 @@ PY
     rc=0; run_ops "$@" || rc=$?; exit "$rc" ;;
   status)
     az containerapp show -g "$RG" -n "$APP" --query "{revision:properties.latestRevisionName, release:properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], url:properties.configuration.ingress.fqdn, ipRules:length(properties.configuration.ingress.ipSecurityRestrictions || \`[]\`), domain:properties.configuration.ingress.customDomains[0].name}" -o table ;;
-  *) echo "usage: $0 preflight|what-if|create|email-secret|turnstile-secret|stripe-secret|stripe-webhook-secret|purchase-allowlist|beta-allowlist|app-what-if|promote <revision>|retire <revision>|reactivate <revision>|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy|billing-what-if|billing-deploy [tag] | ops|billing [tag] -- <args>" >&2; exit 2 ;;
+  *) echo "usage: $0 preflight|what-if|create|email-secret|turnstile-secret|stripe-secret|stripe-webhook-secret|purchase-allowlist|beta-allowlist|holowish-pilot-account|holowish-worker-what-if|holowish-worker-deploy|holowish-monitoring-what-if|holowish-monitoring-deploy|holowish-kill|app-what-if|promote <revision>|retire <revision>|reactivate <revision>|roles|roles-resume|migrate|web|status|ops-what-if|ops-deploy|billing-what-if|billing-deploy [tag] | ops|billing [tag] -- <args>" >&2; exit 2 ;;
 esac

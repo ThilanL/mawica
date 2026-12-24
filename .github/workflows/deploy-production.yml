@@ -27,6 +27,10 @@ on:
         description: "run prisma migrate deploy (migration job inside the VNet) before updating the app (expand-only migrations)"
         type: boolean
         default: false
+      holowish_worker:
+        description: "also build, self-test and push the isolated HoloWish worker image (never deployed by this workflow: infra/production/prod.sh holowish-worker-deploy)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -110,6 +114,15 @@ jobs:
           for p in "4242 4242" "Sandbox Mode" "Test-payment guide" "staging.mawica.com" "acct_1Uenar" "pk_test" "sk_test" "rk_test" "whsec_"; do
             if grep -rqF -- "$p" /tmp/static; then echo "browser bundle contains '$p'"; exit 1; fi
           done
+      - name: HoloWish worker image (native Linux amd64; media self-test with the real model, no network, before the push)
+        if: inputs.holowish_worker
+        run: |
+          tag="${GITHUB_SHA::12}"; img="$ACR_LOGIN/mawica/holowish-worker:$tag"
+          docker build --platform linux/amd64 -f Dockerfile.holowish-worker -t "$img" .
+          [ "$(docker image inspect "$img" --format '{{.Os}}/{{.Architecture}}')" = "linux/amd64" ]
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,size=512m "$img" node_modules/.bin/tsx --conditions=react-server scripts/holowish-worker.mts selftest
+          docker push "$img"
+          echo "- holowish-worker: \`$(docker inspect --format '{{index .RepoDigests 0}}' "$img")\` (tag $tag, not deployed)" >> "$GITHUB_STEP_SUMMARY"
       - name: Sign out of the registry
         if: always()
         run: docker logout "$ACR_LOGIN" || true
@@ -149,6 +162,8 @@ jobs:
           [ "$(curl -s -o /dev/null -w '%{http_code}' "$url/c/doesnotexist1")" = "404" ]
           [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$url/api/billing/checkout/premium-pass")" = "404" ]
           [ "$(curl -s -o /dev/null -w '%{http_code}' "$url/api/billing/subscription")" = "404" ]
+          # HoloWish: never open to the public (closed, or the one-account pilot, which answers strangers exactly like a missing route)
+          [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Origin: ${{ vars.PROD_URL }}" "$url/api/holowish/uploads")" = "404" ]
           h="$(curl -sI "$url/")"
           echo "$h" | grep -qi "strict-transport-security: max-age=31536000"
           echo "$h" | grep -qi "content-security-policy: default-src 'self'"

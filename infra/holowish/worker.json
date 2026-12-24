@@ -2,7 +2,7 @@
  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
  "contentVersion": "1.0.0.0",
  "metadata": {
-  "description": "Mawica HoloWish media storage and isolated processing worker (HW4-B3). PREPARED, NOT DEPLOYED: deployment, the target environment and every parameter need separate owner approval (HW4-B8). Creates: a private storage account with no shared-key access and no public blob access (three private containers, soft delete, safety-net lifecycle rules, no expiry for published media); a dedicated internal Container Apps environment on its own subnet whose NSG denies Internet egress and allows only Azure Storage, PostgreSQL inside the VNet, Entra ID, Azure Monitor, Key Vault and the container registries; two user-assigned identities with container-scoped data roles (worker: read quarantine, write processing and published; maintenance: delete in all three); three Container Apps jobs (worker drain every minute, maintenance routine every 10 minutes, reconcile hourly) created with a Manual trigger and processing OFF unless the parameters say otherwise."
+  "description": "Mawica HoloWish media storage and isolated processing worker (HW4-B3). PREPARED, NOT DEPLOYED: deployment, the target environment and every parameter need separate owner approval (HW4-B8). Creates: a private storage account with no shared-key access and no public blob access (three private containers, soft delete, safety-net lifecycle rules, no expiry for published media); a dedicated internal Container Apps environment on its own subnet whose NSG denies Internet egress and allows only Azure Storage, PostgreSQL inside the VNet, Entra ID, Azure Monitor, Key Vault and the container registries; two user-assigned identities with container-scoped data roles (worker: read quarantine, write processing and published; maintenance: delete in all three); three Container Apps jobs (worker drain every minute, maintenance routine every 10 minutes, reconcile hourly) created with a Manual trigger and processing OFF unless the parameters say otherwise. HW8-C pilot: pilot, pilotUntil and workerCron (production pilot, one account)."
  },
  "parameters": {
   "location": {
@@ -75,6 +75,31 @@
    "metadata": {
     "description": "Subnet of the web app, allowed through the storage firewall (service endpoint). Empty: worker subnet only."
    }
+  },
+  "pilot": {
+   "type": "string",
+   "defaultValue": "off",
+   "allowedValues": [
+    "off",
+    "on"
+   ],
+   "metadata": {
+    "description": "HoloWish private production pilot (HW8-C, temporary): MAWICA_HOLOWISH_PILOT on the worker. In production the worker claims jobs only while this is on AND processing is on, and only the jobs of the ONE account in the Key Vault secret holowish-pilot-account (which must exist first: infra/production/prod.sh holowish-pilot-account). Ignored on staging."
+   }
+  },
+  "pilotUntil": {
+   "type": "string",
+   "defaultValue": "none",
+   "metadata": {
+    "description": "Last day of the pilot, YYYY-MM-DD (UTC). none: the pilot is closed."
+   }
+  },
+  "workerCron": {
+   "type": "string",
+   "defaultValue": "* * * * *",
+   "metadata": {
+    "description": "How often the worker looks for videos when enableSchedules is true. Every start is billed (2 vCPU), also when nothing is waiting, so the one-account pilot uses every 5 minutes."
+   }
   }
  },
  "variables": {
@@ -103,7 +128,8 @@
   "tsx": [
    "node_modules/.bin/tsx",
    "--conditions=react-server"
-  ]
+  ],
+  "pilotWired": "[and(equals(parameters('environmentName'), 'production'), equals(parameters('pilot'), 'on'))]"
  },
  "resources": [
   {
@@ -620,6 +646,21 @@
    }
   },
   {
+   "condition": "[variables('pilotWired')]",
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/holowish-pilot-account')]",
+   "name": "[guid(concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/holowish-pilot-account'), variables('workerId'), '4633458b-17de-408a-b874-0445c86b69e6')]",
+   "dependsOn": [
+    "[variables('workerId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]",
+    "principalId": "[reference(variables('workerId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
    "type": "Microsoft.Authorization/roleAssignments",
    "apiVersion": "2022-04-01",
    "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
@@ -680,7 +721,7 @@
    "properties": {
     "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
     "workloadProfileName": "Consumption",
-    "configuration": "[union(createObject('registries', createArray(createObject('server', concat(variables('acrName'), '.azurecr.io'), 'identity', variables('workerId'))), 'secrets', createArray(createObject('name', 'database-app-url', 'keyVaultUrl', concat(variables('kvUri'), 'database-app-url'), 'identity', variables('workerId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('workerId'))), 'replicaTimeout', 1800, 'replicaRetryLimit', 0), if(parameters('enableSchedules'), createObject('triggerType', 'Schedule', 'scheduleTriggerConfig', createObject('cronExpression', '* * * * *', 'parallelism', 1, 'replicaCompletionCount', 1)), createObject('triggerType', 'Manual', 'manualTriggerConfig', createObject('parallelism', 1, 'replicaCompletionCount', 1))))]",
+    "configuration": "[union(createObject('registries', createArray(createObject('server', concat(variables('acrName'), '.azurecr.io'), 'identity', variables('workerId'))), 'secrets', createArray(createObject('name', 'database-app-url', 'keyVaultUrl', concat(variables('kvUri'), 'database-app-url'), 'identity', variables('workerId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('workerId')), if(variables('pilotWired'), createObject('name', 'holowish-pilot-account', 'keyVaultUrl', concat(variables('kvUri'), 'holowish-pilot-account'), 'identity', variables('workerId')), createObject('name', 'holowish-pilot-account', 'value', 'none'))), 'replicaTimeout', 1800, 'replicaRetryLimit', 0), if(parameters('enableSchedules'), createObject('triggerType', 'Schedule', 'scheduleTriggerConfig', createObject('cronExpression', parameters('workerCron'), 'parallelism', 1, 'replicaCompletionCount', 1)), createObject('triggerType', 'Manual', 'manualTriggerConfig', createObject('parallelism', 1, 'replicaCompletionCount', 1))))]",
     "template": {
      "containers": [
       {
@@ -737,6 +778,22 @@
         {
          "name": "MAWICA_HOLOWISH_MODELS",
          "value": "/models"
+        },
+        {
+         "name": "NEXT_PUBLIC_SITE_URL",
+         "value": "[if(equals(parameters('environmentName'), 'production'), 'https://www.mawica.com', 'https://staging.mawica.com')]"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_PILOT",
+         "value": "[parameters('pilot')]"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_PILOT_ACCOUNT",
+         "secretRef": "holowish-pilot-account"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_PILOT_UNTIL",
+         "value": "[parameters('pilotUntil')]"
         }
        ],
        "volumeMounts": [
@@ -784,7 +841,8 @@
        "command": "[variables('tsx')]",
        "args": [
         "scripts/holowish-maintenance.mts",
-        "routine"
+        "routine",
+        "--allow-production"
        ],
        "resources": {
         "cpu": 0.25,
@@ -869,7 +927,8 @@
        "command": "[variables('tsx')]",
        "args": [
         "scripts/holowish-maintenance.mts",
-        "reconcile"
+        "reconcile",
+        "--allow-production"
        ],
        "resources": {
         "cpu": 0.25,
