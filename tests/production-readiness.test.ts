@@ -107,7 +107,8 @@ describe("prod.sh and deploy-production.yml", () => {
 
   it("the workflow is manual, main-only, behind the production environment, OIDC only, and checks the free-only invariants", () => {
     expect(wf).toMatch(/on:\n {2}workflow_dispatch:/);
-    expect(wf).toContain("if: github.ref == 'refs/heads/main'");
+    expect(wf).toContain("if: github.ref == 'refs/heads/release/share-previews-1f60d2c'"); // release branch copy: this exact branch, nothing else
+    expect(wf).not.toContain("refs/heads/main");
     expect(wf).toContain("environment: production");
     expect(wf).not.toMatch(/secrets\./);
     const code = wf.split("\n").filter((l) => !l.trimStart().startsWith("#")).join("\n");

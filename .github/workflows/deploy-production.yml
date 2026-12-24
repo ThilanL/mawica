@@ -1,3 +1,4 @@
+# RELEASE BRANCH COPY: this file deploys release/share-previews-1f60d2c only (sharing previews on the live version 1f60d2c). main's copy is unchanged.
 # Build and deploy Mawica PRODUCTION (free-only soft launch). Manual only: Actions -> deploy-production -> Run workflow, branch main.
 # Nothing runs until the owner approves the "production" GitHub environment (required reviewer; deployment branch: main only).
 # First-time setup (foundation, database roles, the web app, custom domain) is done once by the owner with infra/production/prod.sh.
@@ -43,7 +44,7 @@ env:
 
 jobs:
   deploy:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/release/share-previews-1f60d2c'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: production          # required reviewer: the owner; main branch only
