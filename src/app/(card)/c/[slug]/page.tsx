@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, ResolvingMetadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArButton } from "@/components/cards/ArButton";
@@ -14,10 +14,12 @@ import { getTemplate, holowishTemplates, isAnyTemplateKey, isHoloWishTemplateKey
 import { HoloWishExperience } from "@/components/cards/holowish/HoloWishExperience";
 import { holoPlaybackInfo } from "@/modules/holowish/playback";
 import { holowishPlaybackOpen } from "@/modules/holowish/flags";
+import { cardMetadata } from "@/modules/share-preview/metadata";
 
-export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
+// Generic unless the switch is on AND the card's owner chose otherwise (src/modules/share-preview). Read-only: a crawler changes nothing.
+export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }, parent: ResolvingMetadata): Promise<Metadata> {
   const { slug } = await params;
-  return { alternates: { canonical: `/c/${slug}` } }; // no database lookup, no personal text
+  return cardMetadata(slug, (await parent).openGraph?.images);
 }
 
 // No loading.tsx on purpose: it would stream a spinner first and put the card in a hidden, JS-swapped block,

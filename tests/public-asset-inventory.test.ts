@@ -60,7 +60,7 @@ describe("public asset inventory", () => {
     // Held video cards keep their catalogue entries (with checksums) but, by design, not their media: it is kept outside the
     // repository and never published (docs/standard-video-cards). Those exact paths must be ABSENT; every other path must exist.
     const heldMedia = new Set(Object.values(videoCardData).filter((v) => v.status === "held")
-      .flatMap((v) => [v.asset.video.src, v.asset.poster.src, ...(v.asset.light ? [v.asset.light.src] : [])]));
+      .flatMap((v) => [v.asset.video.src, v.asset.poster.src, ...(v.asset.light ? [v.asset.light.src] : []), ...(v.asset.share ? [v.asset.share.src] : [])]));
     expect(heldMedia.size).toBe(6);
     for (const p of heldMedia) expect(existsSync(path.join(root, "public", p)), p).toBe(false);
     const missing = [...literal.keys()].filter((p) => !heldMedia.has(p) && !existsSync(path.join(root, "public", p)));

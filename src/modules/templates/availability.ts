@@ -92,7 +92,7 @@ export function assertTemplatePublishable(key: string, ctx: AvailabilityContext 
 export const VIDEO_MEDIA_PREFIX = "/art/cards/video/";
 
 /**
- * Media files (video, light rendition, poster) a build may SERVE. Narrower than "selectable": archived and out-of-season cards keep
+ * Media files (video, light rendition, poster, link-preview picture) a build may SERVE. Narrower than "selectable": archived and out-of-season cards keep
  * their files, so cards already sent go on playing. Held cards are never served in any build (nothing can publish them), and
  * rights-unverified cards are not served in public builds. Only paths the current catalogue references are listed, so stray, old
  * or guessed files under the prefix are never served either. Clock-free (used by the proxy and by the image build).
@@ -105,6 +105,7 @@ export function servableVideoMediaPaths(allowUnverified: boolean = allowsUnverif
     out.add(v.asset.video.src);
     out.add(v.asset.poster.src);
     if (v.asset.light) out.add(v.asset.light.src);
+    if (v.asset.share) out.add(v.asset.share.src);
   }
   return out;
 }

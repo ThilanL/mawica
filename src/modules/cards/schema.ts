@@ -1,14 +1,15 @@
+import { removeInvisible } from "@/lib/clean-text";
 import { z } from "zod";
 import { MUSIC_TRACK_IDS } from "@/modules/music/catalogue";
+import { sharePreviewSchema } from "@/modules/share-preview/schema";
 import { CARD_TEMPLATE_KEYS } from "@/modules/templates/registry";
 
 export const LIMITS = { name: 40, message: 500 } as const;
 
 // Strip control chars (keeps \n in messages), collapse odd whitespace, trim.
 const clean = (multiline: boolean) => (s: string) =>
-  s
-    .normalize("NFC")
-    .replace(multiline ? /[\u0000-\u0009\u000B-\u001F\u007F-\u009F​-‏‪-‮⁦-⁩]/g : /[\u0000-\u001F\u007F-\u009F​-‏‪-‮⁦-⁩]/g, "")
+  removeInvisible(s.normalize("NFC"))
+    .replace(multiline ? /[\u0000-\u0009\u000B-\u001F\u007F-\u009F]/g : /[\u0000-\u001F\u007F-\u009F]/g, "")
     .replace(multiline ? /\n{3,}/g : /\s+/g, multiline ? "\n\n" : " ")
     .trim();
 
@@ -30,6 +31,8 @@ export const createCardSchema = z.object({
    * historical null fallback. External URLs are rejected by the enum.
    */
   musicTrackId: z.enum(MUSIC_TRACK_IDS, { error: "Choose background music" }),
+  /** How the link looks when shared (SP4). Absent: the generic preview. Never part of the publish fingerprint or the credit rules. */
+  sharePreview: sharePreviewSchema.optional(),
   /** Honeypot: real users never fill this */
   website: z.string().max(200).optional().default(""),
 });

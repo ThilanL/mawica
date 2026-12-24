@@ -1,6 +1,7 @@
 import { getRequestUser } from "@/modules/auth/session";
 import { hashFor } from "@/modules/security/client-hash";
 import { hit } from "@/modules/security/rate-limit";
+import { sharePreviewsEnabled } from "@/modules/share-preview/flags";
 import { walletActivity } from "@/modules/wallet/wallet";
 
 const headers = { "Cache-Control": "no-store" };
@@ -19,7 +20,7 @@ export async function GET(request: Request) {
   const before = beforeRaw === null ? undefined : new Date(beforeRaw);
   if (!Number.isInteger(limit) || limit < 1 || limit > 50 || (before && Number.isNaN(before.getTime()))) return Response.json({ error: "Invalid parameters" }, { status: 400, headers });
   try {
-    return Response.json(await walletActivity(user.id, { limit, before }), { headers });
+    return Response.json({ ...(await walletActivity(user.id, { limit, before })), ...(sharePreviewsEnabled() ? { sharePreviews: true } : {}) }, { headers });
   } catch {
     console.error("wallet activity failed");
     return Response.json({ error: "We couldn't load your activity. Please try again." }, { status: 500, headers });

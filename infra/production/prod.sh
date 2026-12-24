@@ -65,6 +65,7 @@
 # Settings for app-what-if / web (environment variables; carried forward from the live app when unset):
 #   SITE_URL=https://www.mawica.com (only once the domain is bound)   EMAIL_FROM_AUTH=<sender@mail.mawica.com>   EMAIL_DELIVERY=0|1
 #   RESTORE_LOCK=0|1 (OL-30: carried forward from the live app; 1 = no sessions, dispatch or public card content; restore procedure)
+#   SHARE_PREVIEWS=0|1 (personalised sharing previews, MAWICA_SHARE_PREVIEWS; carried forward from the live app, else 0 = generic previews only)
 #   MODERATION_NOTIFY_EMAIL=<address> (OL-06 new-report notice, e.g. hello@mawica.com; not a secret; =none turns it off)
 #   OWNER_CIDR=<a.b.c.d/32> (pre-launch access; never committed)   BETA=yes (closed beta: worldwide site, not the official launch; needs the allowlist secret)
 #   PUBLIC=yes is the official launch run (and every web run after it): removes all IP rules (as BETA), needs ALERTS=yes, sets the release
@@ -129,7 +130,7 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
   from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
-  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0], te: properties.template.containers[0].env[?name=='TURNSTILE_ENABLED'].value | [0], x: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0], sa: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_ACCOUNT'].value | [0], sp: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_PRICE_IDS'].value | [0], spc: properties.template.containers[0].env[?name=='STRIPE_PORTAL_CONFIGURATION_ID'].value | [0], np: properties.template.containers[0].env[?name=='MAWICA_NEW_PURCHASES'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0], sp: properties.template.containers[0].env[?name=='MAWICA_SHARE_PREVIEWS'].value | [0], te: properties.template.containers[0].env[?name=='TURNSTILE_ENABLED'].value | [0], x: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0], sa: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_ACCOUNT'].value | [0], sp: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_PRICE_IDS'].value | [0], spc: properties.template.containers[0].env[?name=='STRIPE_PORTAL_CONFIGURATION_ID'].value | [0], np: properties.template.containers[0].env[?name=='MAWICA_NEW_PURCHASES'].value | [0]}" -o json 2>/dev/null || echo '{}')"
   # OL-30 restore lock (MAWICA_RESTORE_LOCK=1: no sessions, no dispatch, no public card content). Carried forward from the live app unless
   # RESTORE_LOCK=0|1 is set, so no later run can clear it by omission; an unreadable live app needs an explicit value.
   if [[ -z "${RESTORE_LOCK:-}" && "$live" == '{}' ]]; then   # no live settings: fine before the first web deployment, never otherwise
@@ -139,6 +140,9 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
   rlock="${RESTORE_LOCK:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("l") or "0")')}"
   [[ "$rlock" == 0 || "$rlock" == 1 ]] || { echo "STOP: RESTORE_LOCK must be 0 or 1" >&2; exit 1; }
   [[ "$rlock" == 0 ]] || echo "restore lock ON: sessions, dispatch and public card content stay off (clear it only as the restore procedure says: RESTORE_LOCK=0)"
+  # Personalised sharing previews: carried forward from the live app unless SHARE_PREVIEWS=0|1 is set. Anything unreadable means off.
+  share="${SHARE_PREVIEWS:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print("1" if json.load(sys.stdin).get("sp") == "1" else "0")')}"
+  [[ "$share" == 0 || "$share" == 1 ]] || { echo "STOP: SHARE_PREVIEWS must be 0 or 1" >&2; exit 1; }
   # Runtime site URL (auth base URL, cookies, CSRF origins, share links, QR codes). Carried forward from the live app unless SITE_URL is
   # set, so a later `web` run can never silently move a launched site back to the Azure default host. The Azure default host is
   # represented by an empty value (app.json derives it). SEO URLs are fixed at build time from PROD_URL (src/lib/site.ts).
@@ -299,7 +303,7 @@ if ("plus_month" in codes) != ("plus_year" in codes): sys.exit("STOP: Plus needs
     rolesSqlB64="$(base64 < "$STG/sql/roles.sql" | tr -d '\n')" pgRootCasB64="$(base64 < "$STG/sql/azure-pg-roots.crt" | tr -d '\n')"
     siteUrl="$site" emailFromAuth="$from" emailDeliveryEnabled="${EMAIL_DELIVERY:-0}" moderationNotifyEmail="$notify"
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$secrets" ingressAllowCidrs="$cidrs"
-    betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" turnstileEnabled="$tsw" disableExternalEmail="$eoff" restoreLock="$rlock" alertEmail="${ALERT_EMAIL:-}"
+    betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" turnstileEnabled="$tsw" disableExternalEmail="$eoff" restoreLock="$rlock" sharePreviews="$share" alertEmail="${ALERT_EMAIL:-}"
     stripeLiveAccount="$sacct" stripeLivePriceIds="$sprices" stripePortalConfigurationId="$sportal" newPurchases="$npur")
   # Revision safety (9 Dec 2026): the app runs in Multiple revision mode with 100% pinned to a named revision. A deployment keeps that
   # revision at 100% and every earlier revision active (rollback); the new revision starts at 0% until `promote`. Without this the

@@ -5,6 +5,7 @@
  *   npm run video-cards -- apply  --source <dir> --intake <intake.json>   new versions (original + light file + poster), upsert the catalogue
  *   npm run video-cards -- verify                                          check every catalogued asset on disk (no ffmpeg needed for
  *                                                                          the checksum part; ffprobe is used when available)
+ *   npm run video-cards -- share                                           adds the 1200x630 link-preview picture to cards without one
  *
  * Provenance (import-core.ts): the full-quality file is the unmodified original with its Leonardo C2PA content credentials; the light
  * file and poster carry them forward as their parent ingredient. apply needs c2patool on PATH and MAWICA_C2PA_CERT (certificate chain)
@@ -20,7 +21,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import sharp from "sharp";
-import { C2PA_SIGNERS, ENCODE_PROFILE, LIGHT, LIGHT_PROFILE, POSTER, assetDir, derivedManifest, embeddedC2pa, lightEncodeArgs, metadataFromIntake, planImport, renderCatalogueModule, validateOriginal, validateProbe, type Intake, type Probe } from "../src/modules/video-cards/import-core";
+import { C2PA_SIGNERS, ENCODE_PROFILE, LIGHT, LIGHT_PROFILE, POSTER, SHARE, assetDir, derivedManifest, embeddedC2pa, lightEncodeArgs, metadataFromIntake, planImport, renderCatalogueModule, validateOriginal, validateProbe, type Intake, type Probe } from "../src/modules/video-cards/import-core";
 import { videoCardData } from "../src/modules/templates/video-catalogue.data";
 import { PREMIUM_TEMPLATE_KEYS, TEMPLATE_KEYS } from "../src/modules/templates/registry";
 import type { VideoCardData } from "../src/modules/templates/video-types";
@@ -88,7 +89,7 @@ let work: string | null = null;
 const workDir = () => (work ??= mkdtempSync(join(tmpdir(), "mawica-video-cards-")));
 
 /** Signs `input` (a derived file) with the original `parent` as its parent ingredient, writing the result to `output`. */
-function c2paSign(input: string, parent: string, output: string, kind: "light" | "poster") {
+function c2paSign(input: string, parent: string, output: string, kind: "light" | "poster" | "share") {
   const cert = process.env.MAWICA_C2PA_CERT, key = process.env.MAWICA_C2PA_KEY;
   if (!cert || !key || !existsSync(cert) || !existsSync(key)) throw new Error("MAWICA_C2PA_CERT and MAWICA_C2PA_KEY must name the signing certificate chain and key (kept outside the repository)");
   const manifest = join(workDir(), `${kind}-manifest.json`);
@@ -179,6 +180,48 @@ async function apply() {
   else { writeFileSync(DATA_FILE, text); console.log(`Catalogue written: ${Object.keys(next).length} video cards → ${DATA_FILE.replace(`${ROOT}/`, "")}`); }
 }
 
+/** The official mark's own shape in ivory, for dark pictures. */
+async function ivoryMark(): Promise<Buffer> {
+  const { data, info } = await sharp(join(PUBLIC, "brand/mawica-mark.png")).resize({ width: 170 }).ensureAlpha().extractChannel(3).raw().toBuffer({ resolveWithObject: true });
+  return sharp({ create: { width: info.width, height: info.height, channels: 3, background: "#fff8f0" } }).joinChannel(data, { raw: { width: info.width, height: info.height, channels: 1 } }).png().toBuffer();
+}
+
+/**
+ * Link-preview pictures: the poster's moment, whole and centred (so a square crop keeps the greeting), over a blurred copy of itself.
+ * Made from the original in the repository, signed with it as parent, and never drawn on again: names go in the preview's title only.
+ */
+async function share() {
+  const next: Record<string, VideoCardData> = { ...videoCardData };
+  const logo = await ivoryMark();
+  let made = 0;
+  for (const v of Object.values(videoCardData) as VideoCardData[]) {
+    if (v.status === "held" || v.asset.share) continue;
+    const src = join(PUBLIC, v.asset.video.src), out = `${assetDir(v.key, v.asset.version)}/share.jpg`, file = join(PUBLIC, out);
+    if (sha256File(src) !== v.asset.video.sha256) throw new Error(`${v.key}: the video is not the catalogued original (run git lfs pull)`);
+    const png = execFileSync("ffmpeg", ["-v", "error", "-ss", v.asset.poster.atSec.toFixed(3), "-i", src, "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "-"], { maxBuffer: 64 * 1024 * 1024 });
+    const front = await sharp(png).resize({ height: SHARE.height }).toBuffer({ resolveWithObject: true });
+    const plain = join(workDir(), "share.jpg"), signed = join(workDir(), "share-signed.jpg");
+    const picture = sharp(await sharp(png).resize(SHARE.width, SHARE.height, { fit: "cover" }).blur(38).modulate({ brightness: 0.55 }).toBuffer())
+      .composite([{ input: front.data, left: Math.round((SHARE.width - front.info.width) / 2), top: 0 }, { input: logo, left: 64, top: 540 }]).removeAlpha();
+    let bytes: Buffer | null = null;
+    for (const quality of [84, 78, 72]) {
+      writeFileSync(plain, await picture.clone().jpeg({ quality, mozjpeg: true }).toBuffer());
+      rmSync(signed, { force: true });
+      c2paSign(plain, src, signed, "share");
+      bytes = readFileSync(signed);
+      if (bytes.length <= SHARE.maxBytes) break;
+      bytes = null;
+    }
+    if (!bytes) throw new Error(`${v.key}: link-preview picture over ${SHARE.maxBytes} bytes at every quality step`);
+    writeFileSync(file, bytes);
+    next[v.key] = { ...v, asset: { ...v.asset, share: { src: out, bytes: bytes.length, sha256: sha256Buf(bytes), width: SHARE.width, height: SHARE.height } } };
+    made++;
+  }
+  if (work) rmSync(work, { recursive: true, force: true });
+  if (made) writeFileSync(DATA_FILE, renderCatalogueModule(Object.values(next)));
+  console.log(`Link-preview pictures: ${made} made.`);
+}
+
 /** Full C2PA validation of a served file: signatures and hashes valid; for a derived file, a Leonardo-signed parent ingredient. */
 function c2paValidate(file: string, kind: "original" | "derived"): string | null {
   type Manifest = { signature_info?: { common_name?: string }; ingredients?: { relationship?: string; active_manifest?: string }[] };
@@ -197,7 +240,7 @@ function verify() {
   const hasC2pa = (() => { try { execFileSync("c2patool", ["--version"], { stdio: "ignore" }); return true; } catch { return false; } })();
   for (const e of Object.values(videoCardData) as VideoCardData[]) {
     const problems: string[] = [];
-    const files = [e.asset.video, e.asset.poster, ...(e.asset.light ? [e.asset.light] : [])];
+    const files = [e.asset.video, e.asset.poster, ...(e.asset.light ? [e.asset.light] : []), ...(e.asset.share ? [e.asset.share] : [])];
     if (e.status === "held") {
       // Held media is kept outside the repository (its checksums stay in the catalogue): it must never be committed or published.
       for (const f of files) if (existsSync(join(PUBLIC, f.src))) problems.push(`held card media must not be in the repository: ${f.src}`);
@@ -245,5 +288,6 @@ function verify() {
 
 if (cmd === "plan") { const r = plan(); report(r); if (r.errors.length) process.exit(1); }
 else if (cmd === "apply") await apply();
+else if (cmd === "share") await share();
 else if (cmd === "verify") verify();
-else { console.log("Usage: npm run video-cards -- plan|apply --source <dir> --intake <intake.json>  |  npm run video-cards -- verify"); process.exit(2); }
+else { console.log("Usage: npm run video-cards -- plan|apply --source <dir> --intake <intake.json>  |  npm run video-cards -- share|verify"); process.exit(2); }

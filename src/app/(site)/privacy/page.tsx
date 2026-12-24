@@ -3,6 +3,7 @@ import { LegalPage } from "@/components/ui/LegalPage";
 import { Mail, OperatorIdentity } from "@/components/legal/Operator";
 import { company } from "@/content/company";
 import { RegistrationText } from "@/components/legal/RegistrationText";
+import { SharePreviewText } from "@/components/legal/SharePreviewText";
 
 export const metadata: Metadata = {
   title: "Privacy Policy | mawica.",
@@ -13,12 +14,12 @@ export const metadata: Metadata = {
 /**
  * Free-only public launch. Sources for each statement: prisma/schema.prisma (User, Session, Profile, AuthRateLimit, AuditLog, Card, CardMedia,
  * Report, RateLimit, WelcomeGrantTombstone), src/lib/auth.ts (email OTP, cookie, 14-day rolling session), src/modules/media/process.ts
- * (re-encode, metadata stripped), src/modules/account/deletion.ts (removePersonalData), next.config.ts (CSP, HSTS),
+ * (re-encode, metadata stripped), src/modules/share-preview (link previews, shown only while MAWICA_SHARE_PREVIEWS is on), src/modules/account/deletion.ts (removePersonalData), next.config.ts (CSP, HSTS),
  * infra/production/main.json (Australia East, private database network, 35-day backups, 30-day Log Analytics retention).
  */
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Privacy Policy" updated="10 December 2026 (draft)">
+    <LegalPage title="Privacy Policy" updated={<SharePreviewText on="24 December 2026 (draft)" off="10 December 2026 (draft)" />}>
       <section>
         <h2>1. Who we are</h2>
         <OperatorIdentity />
@@ -34,6 +35,7 @@ export default function PrivacyPage() {
         <ul>
           <li><RegistrationText open="Accounts are for adults aged 18 or over." invite="This is a private beta for invited adults aged 18 or over." /> You can preview cards without an account. Publishing needs <RegistrationText open="an" invite="an invited" /> account.</li>
           <li>A published card can be opened by anyone who has its link or QR code.</li>
+          <SharePreviewText on={<li>When you share a card&rsquo;s link, messaging apps show a preview of it. You choose whether that preview shows names. Those apps may keep it even after the card is removed.</li>} />
           <li>We use one cookie, only to keep you signed in. We have no advertising, no analytics and no third-party tracking scripts.</li>
           <li>Our website, database and logs are hosted by Microsoft Azure in Australia. Sign-in code emails are sent by Resend, a provider based in the United States.</li>
           <li>We do not sell personal information.</li>
@@ -61,6 +63,8 @@ export default function PrivacyPage() {
         <p>We do not set cookies for people who are not signed in, including people viewing a card.</p>
 
         <p><strong>Your cards.</strong> When you publish a card we store the design you chose, the recipient&rsquo;s name and the sender name you typed, your message, the music you chose (or no music), the card&rsquo;s link code, when it was published and whether it is still live. We do not ask for the recipient&rsquo;s email address, phone number or other contact details: you share the card yourself.</p>
+
+        <SharePreviewText on={<p><strong>Your link&rsquo;s preview.</strong> When you choose how a card&rsquo;s link looks in messaging apps, we store your choice (Personalised, Surprise or Private), the short wish you add, whether to show your name or photo, and, if the preview shows any of these, when you agreed to that and which wording you saw. We never copy your private message into the preview. We draw the preview picture when it is requested and may hold it in our server&rsquo;s memory for a while; we do not save it to our database.</p>} />
 
         <p><strong>Photos.</strong> Some premium designs let you add a photo. When you upload one we decode it and save a new, smaller copy (at most 1280 pixels on its longest side). This removes the original file&rsquo;s hidden metadata, such as camera details, dates and location. We store the photo, its size and a checksum in our database. Until the card is published only you can see it; once the card is published, anyone with the card&rsquo;s link can see it while the card is live. A photo you upload but do not use can be removed by you before publishing, and we delete unused uploads when we run our clean-up process.</p>
 
@@ -107,6 +111,23 @@ export default function PrivacyPage() {
           message, music and photo, and can pass the link on. Please do not put sensitive information in a card. When a card is removed or your
           account is deleted, the link stops working, but we cannot recall copies or screenshots someone has already made.
         </p>
+        <SharePreviewText on={<>
+          <p>
+            <strong>Link previews.</strong> When a link is shared, the app it is shared in (for example WhatsApp, Messages or Facebook) usually
+            fetches a preview from us: a picture, a title and a short description. Anyone who sees the link in that app can see the preview
+            without opening the card. What it shows depends on the sender&rsquo;s choice:
+          </p>
+          <ul>
+            <li><strong>Personalised:</strong> the names of the recipient and sender, the card&rsquo;s artwork, and the short wish and photo if the sender added them.</li>
+            <li><strong>Surprise:</strong> a gift picture, and the sender&rsquo;s name only if they chose to show it.</li>
+            <li><strong>Private:</strong> an envelope picture and no names. A card whose owner has made no choice shows a general {company.name} preview with no names.</li>
+          </ul>
+          <p>
+            Card owners can change this in their wallet at any time. The apps are run by other companies, which may keep a copy of a preview
+            under their own privacy policies, in any country. If you change your choice, remove a card or delete your account, we stop
+            providing the old preview, but we cannot delete copies those apps already hold.
+          </p>
+        </>} />
         <p>
           If you use &ldquo;View in AR&rdquo;, the 3D scene is prepared in your browser and opened by your device&rsquo;s own AR tools (for
           example, Apple AR Quick Look). We do not receive camera images from AR.
@@ -128,7 +149,7 @@ export default function PrivacyPage() {
         <h2>7. Information sent outside Australia</h2>
         <p>
           Resend is based in the United States, so your email address and sign-in emails are handled there when we send you a code. Our hosting,
-          database, backups and logs are in Australia. People you share a card with may open it from any country.
+          database, backups and logs are in Australia. People you share a card with may open it from any country.<SharePreviewText on=" Messaging apps that fetch a link preview may also handle it in other countries (see section 5)." />
         </p>
       </section>
 
@@ -164,7 +185,7 @@ export default function PrivacyPage() {
         <h2>10. Deleting your account</h2>
         <p>
           You can ask us to delete your account by email. See <a href="/account/delete">Delete your account</a> for how. When we delete an
-          account, its published card links stop working; the names, messages and photos in its cards are erased; and the account, profile,
+          account, its published card links stop working; the names, messages and photos in its cards<SharePreviewText on=", and its link preview settings and wishes," /> are erased; and the account, profile,
           settings and sessions are deleted. We keep the welcome credit record, a record that each card existed (its design, link code,
           music choice and dates, without names, messages or photos), your allowance history linked only to an internal number, a
           deletion record with counts only, account activity records no longer linked to you, and anything the law requires us to keep.

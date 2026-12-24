@@ -50,9 +50,40 @@ model Card {
   musicTrackId  String?    @db.VarChar(40)
   scheduledDelivery ScheduledDelivery?
   media         CardMedia?
+  sharePreview  CardSharePreview?
 
   @@index([status, createdAt])
   @@index([ownerId])
+}
+
+enum SharePreviewMode {
+  /// Card artwork, recipient name, sender name and an optional sender-written wish.
+  PERSONALISED
+  /// Wrapped gift: artwork hidden, sender name only if chosen.
+  SURPRISE
+  /// Sealed envelope, nothing personal (the same text as a card with no row).
+  PRIVATE
+}
+
+/// What a card's link shows in messaging apps (SP2, src/modules/share-preview). NO ROW = the generic preview: every card published before
+/// this table existed keeps it until its owner opts in. Names are read from the card, never copied here. Erased with the account.
+model CardSharePreview {
+  cardId         String           @id @db.Uuid
+  card           Card             @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  mode           SharePreviewMode
+  /// SURPRISE only: the sender chose to show their name. Always true for PERSONALISED, always false for PRIVATE (CHECK).
+  showSender     Boolean          @default(false)
+  /// PERSONALISED only: a short wish written for the preview. Never copied from the private message.
+  wish           String?          @db.VarChar(120)
+  /// PERSONALISED only: separate consent to show the card's own photo.
+  includePhoto   Boolean          @default(false)
+  /// The disclosure text the sender accepted, and when. Required whenever anything personal is shown (CHECK).
+  consentVersion String?          @db.VarChar(20)
+  consentAt      DateTime?        @db.Timestamptz(3)
+  /// Raised on every change, so the preview image gets a new address (platforms cache images by address).
+  version        Int              @default(1)
+  createdAt      DateTime         @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime         @updatedAt @db.Timestamptz(3)
 }
 
 model Report {

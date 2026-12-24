@@ -1,5 +1,6 @@
 import "server-only";
 import { assertNotSuspended } from "@/modules/account/suspension";
+import { applySharePreview } from "@/modules/share-preview/service";
 import { attachMedia } from "@/modules/media/service";
 import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
@@ -148,6 +149,7 @@ export async function createSchedule(
         const existing = await tx.scheduledDelivery.findUnique({ where: { ownerId_idempotencyKey: { ownerId: user.id, idempotencyKey: opts.idempotencyKey } }, include });
         if (existing) {
           if (existing.requestHash !== hash) throw new IdempotencyKeyReuseError();
+          await applySharePreview(tx, existing.cardId, input.sharePreview, now); // a retry keeps the sender's latest privacy choice
           return { schedule: toDto(existing), replay: true };
         }
         await assertNotSuspended(tx, user.id); // B12: a suspended account never schedules (operator moderation)
@@ -165,6 +167,7 @@ export async function createSchedule(
           // Same key + same request already reserved (a concurrent twin committed first): return its schedule.
           const row = await tx.scheduledDelivery.findUnique({ where: { reservationId: res.reservationId }, include });
           if (!row) throw new IdempotencyKeyReuseError(); // the key was used by a publish, not a schedule
+          await applySharePreview(tx, row.cardId, input.sharePreview, now);
           return { schedule: toDto(row), replay: true };
         }
 
@@ -188,6 +191,7 @@ export async function createSchedule(
           select: { id: true },
         });
         if (input.mediaId) await attachMedia(tx, { mediaId: input.mediaId, ownerId: user.id, cardId: card.id, templateKey: input.templateKey, now }); // same transaction as the reservation: all or nothing
+        await applySharePreview(tx, card.id, input.sharePreview, now);
         // Link the held reservation to its card (allowed while HELD) so the wallet can show it.
         await tx.$executeRaw`UPDATE "CreditReservation" SET "cardId" = ${card.id}::uuid WHERE id = ${res.reservationId}::uuid AND status = 'HELD'`;
         const row = await tx.scheduledDelivery.create({

@@ -95,7 +95,7 @@ describe("video card assets", () => {
   });
 
   it("no stray or unreferenced files under public/art/cards/video", () => {
-    const referenced = new Set(all.flatMap((v) => [v.asset.video.src, v.asset.poster.src, ...(v.asset.light ? [v.asset.light.src] : [])]));
+    const referenced = new Set(all.flatMap((v) => [v.asset.video.src, v.asset.poster.src, ...(v.asset.light ? [v.asset.light.src] : []), ...(v.asset.share ? [v.asset.share.src] : [])]));
     const walk = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? walk(join(d, f)) : [join(d, f)]));
     const files = walk(join(PUBLIC, "art/cards/video")).map((f) => f.slice(PUBLIC.length));
     expect(files.sort()).toEqual([...referenced].sort());

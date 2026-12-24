@@ -17,6 +17,8 @@ export const ENCODE_PROFILE = "leonardo-original-unmodified-c2pa-v1";
 /** Largest original accepted as the full-quality file (the Leonardo originals are 10.2–13.4 MB). */
 export const ORIGINAL_MAX_BYTES = 14 * 1024 * 1024;
 export const POSTER = { width: 480, height: 840, maxBytes: 150 * 1024 } as const;
+/** The link-preview picture: 1200x630, the size messaging apps ask for. */
+export const SHARE = { width: 1200, height: 630, maxBytes: 300 * 1024 } as const;
 /** The light rendition (slow connections, Save-Data, catalogue previews). A changed profile is a new asset version. */
 export const LIGHT_PROFILE = "h264-main-480x840-crf24-max900k-aac96-faststart-c2pa-parent-v1";
 export const LIGHT = { width: 480, height: 840, maxBytes: 1_300_000 } as const;
@@ -237,6 +239,26 @@ function topLevelBoxes(b: Uint8Array): { type: string; start: number; size: numb
 const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 const containsAscii = (b: Uint8Array, text: string) => Buffer.from(b.buffer, b.byteOffset, b.byteLength).includes(text, 0, "latin1");
 
+/** The JUMBF data of a JPEG: its APP11 segments ("JP"), joined in file order. Null when there is none. */
+function jpegC2pa(b: Uint8Array): Uint8Array | null {
+  const parts: Uint8Array[] = [];
+  for (let i = 2; i + 4 <= b.length && b[i] === 0xff && b[i + 1] !== 0xda;) {
+    const size = (b[i + 2]! << 8) | b[i + 3]!;
+    if (size < 2) break;
+    if (b[i + 1] === 0xeb && b[i + 4] === 0x4a && b[i + 5] === 0x50) {
+      // CI (2), instance (2), packet number (4); every packet after the first repeats the 8-byte box header
+      const packet = (b[i + 8]! << 24) | (b[i + 9]! << 16) | (b[i + 10]! << 8) | b[i + 11]!;
+      parts.push(b.subarray(i + 12 + (packet > 1 ? 8 : 0), i + 2 + size));
+    }
+    i += 2 + size;
+  }
+  if (!parts.length) return null;
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return containsAscii(out, "c2pa") ? out : null;
+}
+
 /**
  * Embedded C2PA content credentials, read structurally (no signature check: `npm run video-cards -- verify` validates them fully
  * with c2patool). Returns the manifest store's bytes (MP4 C2PA `uuid` box or WebP `C2PA` chunk) and which signers it names.
@@ -259,6 +281,7 @@ export function embeddedC2pa(b: Uint8Array): { store: boolean; leonardo: boolean
     const u = boxes.find((x) => x.type === "uuid" && hex(b.subarray(x.start + 8, x.start + 24)) === C2PA_BMFF_UUID);
     if (u) store = b.subarray(u.start, u.start + u.size);
   }
+  if (!store && b[0] === 0xff && b[1] === 0xd8) store = jpegC2pa(b);
   return { store: !!store, leonardo: !!store && containsAscii(store, C2PA_SIGNERS.leonardo), mawica: !!store && containsAscii(store, C2PA_SIGNERS.mawica), fastStart };
 }
 
@@ -275,10 +298,10 @@ export function validateOriginal(key: string, pr: Probe, file: Uint8Array): stri
 }
 
 /**
- * c2patool manifest definition for a derived file (light rendition or poster). The original is passed as `--parent`, so its signed
+ * c2patool manifest definition for a derived file (light rendition, poster or link-preview picture). The original is passed as `--parent`, so its signed
  * manifest becomes this file's parent ingredient. Paths are to the signing key and certificate chain, kept outside the repository.
  */
-export function derivedManifest(certChainPath: string, privateKeyPath: string, kind: "light" | "poster"): Record<string, unknown> {
+export function derivedManifest(certChainPath: string, privateKeyPath: string, kind: "light" | "poster" | "share"): Record<string, unknown> {
   return {
     alg: "es256",
     private_key: privateKeyPath,
@@ -288,7 +311,9 @@ export function derivedManifest(certChainPath: string, privateKeyPath: string, k
       label: "c2pa.actions.v2",
       data: { actions: [kind === "light"
         ? { action: "c2pa.transcoded", softwareAgent: { name: "FFmpeg" }, description: "Smaller rendition of the original for slow connections" }
-        : { action: "c2pa.edited", softwareAgent: { name: "FFmpeg" }, description: "Still frame of the original, resized, for the card poster" }] },
+        : kind === "share"
+          ? { action: "c2pa.edited", softwareAgent: { name: "FFmpeg" }, description: "Still frame of the original on a blurred copy of itself, with the Mawica logo, for link previews" }
+          : { action: "c2pa.edited", softwareAgent: { name: "FFmpeg" }, description: "Still frame of the original, resized, for the card poster" }] },
     }],
   };
 }

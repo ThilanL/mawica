@@ -9,6 +9,7 @@ import { assertTemplatePublishable, availabilityContext } from "@/modules/templa
 import { MUSIC_NONE } from "@/modules/music/catalogue";
 import { expireGrants, reserveCredits, settleReservation, balances } from "./engine";
 import { ensureWallet } from "./wallet";
+import { applySharePreview } from "@/modules/share-preview/service";
 import { assertNotSuspended } from "@/modules/account/suspension";
 
 export type PublishOwnedResult = { slug: string; replay: boolean; remaining: number; premiumRemaining: number };
@@ -23,7 +24,7 @@ export const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
  * the original card instead of creating a second one; the same key with a different request throws IdempotencyKeyReuseError.
  */
 export async function publishOwnedCard(
-  input: Pick<CreateCardInput, "templateKey" | "recipientName" | "senderName" | "message" | "musicTrackId"> & { mediaId?: string },
+  input: Pick<CreateCardInput, "templateKey" | "recipientName" | "senderName" | "message" | "musicTrackId" | "sharePreview"> & { mediaId?: string },
   user: { id: string; email: string; emailVerified: boolean },
   opts: { idempotencyKey: string; now?: Date; slugFn?: () => string },
 ): Promise<PublishOwnedResult> {
@@ -55,6 +56,7 @@ export async function publishOwnedCard(
         if (r.replay) {
           const card = r.cardId ? await tx.card.findUnique({ where: { id: r.cardId }, select: { slug: true } }) : null;
           if (!card) throw new Error("Original publish is still pending"); // cannot happen: reserve+commit are one transaction
+          await applySharePreview(tx, r.cardId!, input.sharePreview, now); // no credit, no new card: only the latest privacy choice
           const b = await balances(tx, account.id, now);
           return { slug: card.slug, replay: true, remaining: b.total, premiumRemaining: b.premium };
         }
@@ -73,6 +75,7 @@ export async function publishOwnedCard(
         });
         // The photo is claimed in the same transaction as the credit spend: if it is not the caller's, or already used, everything rolls back.
         if (input.mediaId) await attachMedia(tx, { mediaId: input.mediaId, ownerId: user.id, cardId: card.id, templateKey: input.templateKey, now });
+        await applySharePreview(tx, card.id, input.sharePreview, now); // after the photo: the preview may show it
         await settleReservation(tx, account.id, r.reservationId, "COMMIT", { now, cardId: card.id });
         const b = await balances(tx, account.id, now);
         return { slug: card.slug, replay: false, remaining: b.total, premiumRemaining: b.premium };

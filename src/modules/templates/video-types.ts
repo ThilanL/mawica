@@ -63,6 +63,8 @@ export type VideoCardAsset = {
    */
   light: { src: string; bytes: number; sha256: string; width: number; height: number; profile: string } | null;
   poster: { src: string; bytes: number; sha256: string; width: number; height: number; atSec: number };
+  /** 1200x630 JPEG for link previews, signed with the original as its parent. Absent until generated (`npm run video-cards -- share`). */
+  share?: { src: string; bytes: number; sha256: string; width: number; height: number };
   durationSec: number;
   width: number;
   height: number;

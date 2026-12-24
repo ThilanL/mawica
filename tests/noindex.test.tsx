@@ -7,7 +7,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { NextRequest } from "next/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import nextConfig from "../next.config";
-import robots from "@/app/robots";
+import robots, { PREVIEW_CRAWLERS } from "@/app/robots";
 import sitemap from "@/app/sitemap";
 import { isNoindex } from "@/lib/site";
 import { ReleaseBadge } from "@/components/layout/ReleaseBadge";
@@ -98,7 +98,12 @@ describe("public release (MAWICA_RELEASE=public)", () => {
   it("robots.txt allows the marketing pages, disallows cards, account, sign-in, the lab and the API, and advertises the sitemap", async () => {
     vi.stubEnv("MAWICA_RELEASE", "public");
     const r = await robots();
-    expect(r.rules).toEqual([{ userAgent: "*", allow: "/", disallow: ["/c/", "/account", "/sign-in", "/lab", "/api"] }]);
+    // Search engines stay out of card pages; only link-preview crawlers may read them (SP2), and never the other private paths.
+    expect(r.rules).toEqual([
+      { userAgent: "*", allow: "/", disallow: ["/c/", "/account", "/sign-in", "/lab", "/api"] },
+      { userAgent: PREVIEW_CRAWLERS, allow: ["/", "/c/"], disallow: ["/account", "/sign-in", "/lab", "/api"] },
+    ]);
+    expect(PREVIEW_CRAWLERS.join(" ")).not.toMatch(/google|bing|duckduck|yandex|baidu|applebot|gptbot|claudebot|externalagent|\*/i);
     expect(r.sitemap).toMatch(/\/sitemap\.xml$/);
   });
 

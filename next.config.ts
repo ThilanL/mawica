@@ -1,4 +1,5 @@
 import type { NextConfig } from "next";
+import { HTML_LIMITED_BOT_UA_RE } from "next/dist/shared/lib/router/utils/html-bots";
 import { NOINDEX_HEADER, PRIVATE_PATHS } from "./src/modules/release";
 
 const CSP = [
@@ -24,6 +25,11 @@ const nextConfig: NextConfig = {
   // Self-contained server bundle (node .next/standalone/server.js): runs in the staging container on Azure Container Apps.
   output: "standalone",
   poweredByHeader: false,
+  // Link-preview fetchers read only the first HTML, so their metadata must be in <head>. This setting REPLACES Next's list, hence the merge;
+  // the last words catch crawlers nobody has listed. A false match only means that visitor's metadata is not streamed.
+  htmlLimitedBots: new RegExp(`${HTML_LIMITED_BOT_UA_RE.source}|Viber|Snapchat|Iframely|Embedly|bot\\b|crawler|spider|preview`, "i"),
+  // Fonts for names on link-preview pictures (src/modules/share-preview/fonts.ts), with their licences: read at runtime, so not found by tracing.
+  outputFileTracingIncludes: { "/c/[slug]/preview/[file]": ["./assets/share-fonts/*"] },
   async headers() {
     return [
       {

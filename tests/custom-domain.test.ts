@@ -13,7 +13,7 @@ type Live = { exists: boolean; customDomains?: { name: string; certificateId?: s
 let SECRETS: string[] = [];
 const EMAIL_OFF = { emailProvider: "none", emailFromAuth: "", emailAllowlistRequired: "1", disableExternalEmail: "1" };
 // Staging readiness I-2–I-4: billing wiring off, purchasing closed, ingress public unless set (carried forward like the domain).
-const BILLING_OFF = { stripeSandbox: false, stagingSandboxPayments: "0", stagingGates: "", stripePortalConfigurationId: "", newPurchases: "closed", ingressAllowCidrs: [] };
+const BILLING_OFF = { stripeSandbox: false, stagingSandboxPayments: "0", stagingGates: "", stripePortalConfigurationId: "", newPurchases: "closed", ingressAllowCidrs: [], sharePreviews: "0" };
 const decide = (live: Live, request: Record<string, string> = {}) => {
   const r = spawnSync("python3", ["-I", join("infra/staging/web_params.py")], {
     input: JSON.stringify({ envId: ENV_ID, azureDefaultUrl: AZ, live, request, secrets: SECRETS }), encoding: "utf8", cwd: ROOT,
@@ -129,7 +129,7 @@ describe("app.json: custom-domain support without changing the running app", () 
 
   it("environment variables, Key Vault references and database settings are unchanged", () => {
     const names = [...c.env.matchAll(/createObject\('name', '([A-Z_]+)'/g)].map((m: RegExpMatchArray) => m[1]);
-    expect(names).toEqual(["NODE_ENV", "HOSTNAME", "PORT", "DATABASE_URL", "DATABASE_POOL_MAX", "BETTER_AUTH_SECRET", "WELCOME_PEPPER", "RATE_LIMIT_SALT", "NEXT_PUBLIC_SITE_URL", "BETTER_AUTH_URL", "MAWICA_DEPLOY_ENV", "TRUSTED_PROXY_HOPS", "EMAIL_PROVIDER", "MAWICA_DISABLE_EXTERNAL_EMAIL", "EMAIL_DELIVERY_ENABLED", "EMAIL_FROM_AUTH", "MAWICA_EMAIL_ALLOWLIST_REQUIRED", "RESEND_API_KEY", "EMAIL_RECIPIENT_ALLOWLIST", "AUTH_TRUSTED_ORIGINS",
+    expect(names).toEqual(["NODE_ENV", "HOSTNAME", "PORT", "DATABASE_URL", "DATABASE_POOL_MAX", "BETTER_AUTH_SECRET", "WELCOME_PEPPER", "RATE_LIMIT_SALT", "NEXT_PUBLIC_SITE_URL", "BETTER_AUTH_URL", "MAWICA_DEPLOY_ENV", "TRUSTED_PROXY_HOPS", "EMAIL_PROVIDER", "MAWICA_DISABLE_EXTERNAL_EMAIL", "EMAIL_DELIVERY_ENABLED", "MAWICA_SHARE_PREVIEWS", "EMAIL_FROM_AUTH", "MAWICA_EMAIL_ALLOWLIST_REQUIRED", "RESEND_API_KEY", "EMAIL_RECIPIENT_ALLOWLIST", "AUTH_TRUSTED_ORIGINS",
       "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "MAWICA_STAGING_PURCHASE_ALLOWLIST", "MAWICA_STAGING_SANDBOX_PAYMENTS", "MAWICA_STAGING_GATES", "MAWICA_NEW_PURCHASES", "STRIPE_PORTAL_CONFIGURATION_ID"]);
     // Staging readiness: the deployment always identifies itself as staging (I-1); Stripe is wired only with stripeSandbox (I-2/I-3),
     // purchasing stays closed by default (switch 0, no gates) and the portal id only when set.

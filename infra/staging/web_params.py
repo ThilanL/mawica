@@ -10,11 +10,11 @@ stdin JSON:
    "live": {"exists": bool, "customDomains": [{"name", "certificateId", "bindingType"}], "env": {"NEXT_PUBLIC_SITE_URL", "AUTH_TRUSTED_ORIGINS"}},
    "request": {"SITE_URL", "AUTH_TRUSTED_ORIGINS", "CUSTOM_DOMAIN", "CUSTOM_DOMAIN_CERT_ID", "REPLACE_DOMAIN",
                "EMAIL_PROVIDER", "EMAIL_FROM_AUTH", "MAWICA_DISABLE_EXTERNAL_EMAIL", "MAWICA_EMAIL_ALLOWLIST_REQUIRED",
-               "STRIPE_SANDBOX", "STAGING_SANDBOX_PAYMENTS", "STAGING_GATES", "STRIPE_PORTAL_CONFIGURATION_ID", "NEW_PURCHASES", "INGRESS_RULES"}}
+               "STRIPE_SANDBOX", "STAGING_SANDBOX_PAYMENTS", "STAGING_GATES", "STRIPE_PORTAL_CONFIGURATION_ID", "NEW_PURCHASES", "INGRESS_RULES", "SHARE_PREVIEWS"}}
                (empty = not requested; live also carries "ipSecurityRestrictions" and the billing env values)
   "secrets": [Key Vault secret NAMES] (for the resend precondition; values are never read)
 stdout JSON: {"siteUrl", "authTrustedOrigins", "customDomainName", "customDomainCertificateId", email..., "stripeSandbox",
-              "stagingSandboxPayments", "stagingGates", "stripePortalConfigurationId", "newPurchases", "ingressAllowCidrs"}; exit 1 with "STOP: ..." on stderr.
+              "stagingSandboxPayments", "stagingGates", "stripePortalConfigurationId", "newPurchases", "ingressAllowCidrs", "sharePreviews"}; exit 1 with "STOP: ..." on stderr.
 
 Rules:
   - siteUrl "" means the Azure default (the template computes it), so the default deployment stays byte-identical.
@@ -93,6 +93,10 @@ def decide(d):
     out = {"siteUrl": site_param, "authTrustedOrigins": trusted, "customDomainName": name, "customDomainCertificateId": cert if name else ""}
     out.update(email(req, live_env, set(d.get("secrets") or [])))
     out.update(billing(req, live if live.get("exists") else {}, live_env, set(d.get("secrets") or []), site))
+    share = req.get("SHARE_PREVIEWS") or ("1" if live_env.get("MAWICA_SHARE_PREVIEWS") == "1" else "0")
+    if share not in ("0", "1"):
+        raise Stop("SHARE_PREVIEWS must be 0 or 1")
+    out["sharePreviews"] = share
     return out
 
 
