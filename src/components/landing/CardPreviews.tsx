@@ -1,6 +1,7 @@
 import { cardPreviews, type CardPreview } from "@/content/site";
 import { Reveal } from "@/components/ui/Reveal";
 import { CardArt } from "./CardArt";
+import { HoloWishPilotTile } from "./HoloWishPilotTile";
 import { SectionHeading } from "./SectionHeading";
 
 function CardTile({ card, i }: { card: CardPreview; i: number }) {
@@ -26,6 +27,7 @@ export function CardPreviews() {
       <Reveal>
         <SectionHeading id="cards-title" eyebrow="The collection" title="Six cards, ready to be made yours" body="Four for Christmas and two to welcome the new year. Preview images here are illustrative; open any card in the creator to see the real animation." />
       </Reveal>
+      <HoloWishPilotTile />
       <div id="christmas" className="mt-16 scroll-mt-24">
         <h3 className="mb-6 font-display text-3xl">Christmas Cards</h3>
         <ul className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">

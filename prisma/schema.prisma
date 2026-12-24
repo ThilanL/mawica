@@ -141,6 +141,7 @@ model User {
   scheduledDeliveries ScheduledDelivery[]
   reminderPreference ReminderPreference?
   cardMedia     CardMedia[]
+  holoPilotUses HoloPilotUse[]
   billingCustomers BillingCustomer[]
   suspension    AccountSuspension?
 
@@ -671,6 +672,25 @@ model CardMedia {
   @@unique([ownerId, initKey])
   @@index([ownerId, createdAt])
   @@index([kind, expiresAt])
+}
+
+/// Private production pilot usage (HW8-C pilot, temporary): one append-only row per upload started and per card published by the pilot account.
+/// It is the pilot's own entitlement record: no payment, pass, credit, reservation or ledger entry is ever created for a pilot card.
+/// mediaId and cardId are plain ids on purpose: removing the media or card keeps the usage (and the limit) on record.
+model HoloPilotUse {
+  id          BigInt   @id @default(autoincrement())
+  userId      String   @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// UPLOAD or CARD (CHECK).
+  kind        String   @db.VarChar(10)
+  mediaId     String   @db.Uuid
+  cardId      String?  @db.Uuid
+  requestKey  String   @db.VarChar(64)
+  requestHash String   @db.VarChar(64)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([userId, kind, requestKey])
+  @@index([userId, kind, createdAt])
 }
 
 /// One received 4 MiB chunk of a HoloWish upload (HW4-B2). Immutable; insertable only while the media is UPLOADING, with exactly the expected

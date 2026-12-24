@@ -13,7 +13,7 @@ import { resolveEffectiveMusic } from "@/modules/music/catalogue";
 import { getTemplate, holowishTemplates, isAnyTemplateKey, isHoloWishTemplateKey, isVideoTemplateKey } from "@/modules/templates/registry";
 import { HoloWishExperience } from "@/components/cards/holowish/HoloWishExperience";
 import { holoPlaybackInfo } from "@/modules/holowish/playback";
-import { holowishPlaybackOpen } from "@/modules/holowish/flags";
+import { holoCardVisible } from "@/modules/holowish/access";
 import { cardMetadata } from "@/modules/share-preview/metadata";
 
 // Generic unless the switch is on AND the card's owner chose otherwise (src/modules/share-preview). Read-only: a crawler changes nothing.
@@ -34,8 +34,9 @@ export default async function CardPage({ params }: { params: Promise<{ slug: str
   // Uncached lookup before any Suspense boundary: removed cards give a real 404, never a stale page.
   const card = await getPublishedCard(slug);
   if (card && isHoloWishTemplateKey(card.templateKey)) {
-    // HoloWish (HW4-B6): the HoloDock recipient experience. Needs its verified video and open playback, otherwise a real 404.
-    if (!holowishPlaybackOpen() || card.media?.kind !== "HOLO_VIDEO") notFound();
+    // HoloWish (HW4-B6): the HoloDock recipient experience. Needs its verified video and a viewer who may watch it
+    // (anyone with the link; in the private production pilot only the pilot account), otherwise a real 404 (also answered in src/proxy.ts).
+    if (card.media?.kind !== "HOLO_VIDEO" || !(await holoCardVisible(slug))) notFound();
     const playback = await holoPlaybackInfo(card.media.id);
     if (!playback) notFound();
     const t = holowishTemplates[card.templateKey];

@@ -40,7 +40,9 @@ const ink = "#6c4fb5";
  * HoloWish inside the existing card creator (HW4-B5): details (names, message, video, consent, upload and processing) -> preview of the
  * VERIFIED result -> publish through the existing /api/cards wallet transaction -> the existing share link and QR code (onPublished).
  */
-export function HoloWishCreator({ templateKey, member, initial, onExit, onPublished, onSignIn, buy = null }: {
+export function HoloWishCreator({ templateKey, member, initial, onExit, onPublished, onSignIn, buy = null, pilot = null }: {
+  /** Private production pilot (temporary): no payment or credit is used; `left` is today's remaining cards. */
+  pilot?: { left: number | null } | null;
   templateKey: HoloWishTemplateKey;
   /** HW7: the EXISTING Premium pass purchase (or the paused note), supplied by the wizard only when its release gates allow it. */
   buy?: React.ReactNode;
@@ -126,7 +128,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
         idemKey.current = null;
         setErrors({ form: "That card changed since you tried to publish it. Please press Publish again." });
       } else if (res.status === 429) {
-        setErrors({ form: "You've made a lot of cards. Please try again later." });
+        setErrors({ form: data.code === "HOLOWISH_PILOT_LIMIT" ? data.error : "You've made a lot of cards. Please try again later." });
       } else {
         setErrors({ form: "Something went wrong and nothing was charged. Please try again." });
       }
@@ -141,7 +143,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
 
   return (
     <div className="mx-auto max-w-xl px-5 py-10 sm:px-8 lg:py-16">
-      <p className="text-center text-xs font-semibold uppercase tracking-[0.25em]" style={{ color: ink }}><span aria-hidden>★</span> {t.title} · Premium · Local test</p>
+      <p className="text-center text-xs font-semibold uppercase tracking-[0.25em]" style={{ color: ink }}><span aria-hidden>★</span> {t.title} · {pilot ? "Private pilot" : "Premium · Local test"}</p>
       {errorList.length > 0 && (
         <div role="alert" className="mx-auto mt-6 rounded-2xl border border-[#a3254f]/30 bg-[#fdecf1] px-5 py-4 text-[#7a1738]">
           <ul className="list-inside list-disc">{errorList.map((m) => <li key={m}>{m}</li>)}</ul>
@@ -152,7 +154,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
         <form onSubmit={toPreview} noValidate aria-labelledby="holo-h">
           <h1 id="holo-h" className="mt-3 text-center font-display text-4xl sm:text-5xl">Make your HoloWish</h1>
           <p className="mx-auto mt-4 max-w-md rounded-2xl bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] px-4 py-3 text-center text-sm text-midnight">
-            HoloWish is Premium. Publishing uses 1 card and 1 Premium credit from a paid membership, or 1 Premium pass. The free welcome credit can&rsquo;t be used for HoloWish. A video that can&rsquo;t be used never costs anything.
+            {pilot ? <>Private pilot: publishing is free for your account and uses no credits or passes.{pilot.left !== null && <> You can publish {pilot.left} more today.</>} Only you can open the finished card for now.</> : <>HoloWish is Premium. Publishing uses 1 card and 1 Premium credit from a paid membership, or 1 Premium pass. The free welcome credit can&rsquo;t be used for HoloWish. A video that can&rsquo;t be used never costs anything.</>}
           </p>
           <div className="mt-8 space-y-6">
             <TextField id="hw-to" label="Recipient's name" value={fields.recipientName} onChange={set("recipientName")} max={LIMITS.name} error={errors.recipientName} placeholder="Ava" />
@@ -186,7 +188,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
           <div className="mx-auto mt-6 max-w-md">
             {member.state === "member" ? (
               <>
-                <p className="text-sm text-ink-soft">Publishing uses <strong>1 card</strong>{premium && <> and <strong>1 paid Premium membership credit</strong>, or <strong>1 Premium pass</strong></>}. {premium ? "The free welcome credit isn't used for HoloWish." : null}</p>
+                {pilot ? <p className="text-sm text-ink-soft">Private pilot: nothing is charged and no credit is used.</p> : <p className="text-sm text-ink-soft">Publishing uses <strong>1 card</strong>{premium && <> and <strong>1 paid Premium membership credit</strong>, or <strong>1 Premium pass</strong></>}. {premium ? "The free welcome credit isn't used for HoloWish." : null}</p>}
                 {needsEntitlement && buy && <div className="mt-4 flex justify-center">{buy}</div>}
                 <div className="mt-4 flex flex-wrap justify-center gap-3">
                   <Button variant="secondary" onClick={() => setStep("details")} disabled={busy}>Edit</Button>

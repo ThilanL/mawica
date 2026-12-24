@@ -7,6 +7,7 @@ import { deliveryOverview } from "@/modules/scheduling/service";
 import { SCHEDULING_GATES } from "@/modules/scheduling/flags";
 import { db } from "@/lib/db";
 import { getSessionUser } from "@/modules/auth/session";
+import { isPilotAccount } from "@/modules/holowish/pilot-config";
 import { prepareStagingSandbox, stagingUserAllowed, subscriptionManagementOpen } from "@/modules/billing/purchase-gate";
 
 export const metadata: Metadata = { title: "Your account | mawica.", robots: { index: false } };
@@ -55,6 +56,15 @@ export default async function AccountPage() {
             <span>
               <span className="block text-sm font-semibold uppercase tracking-[0.18em] text-ink-soft">Scheduled cards</span>
               <span className="mt-1 block font-display text-2xl">Cards waiting to be delivered</span>
+            </span>
+            <span aria-hidden className="text-2xl">&rarr;</span>
+          </Link>
+        )}
+        {isPilotAccount(user) && (
+          <Link href="/account/holowish" className="mt-4 flex items-center justify-between gap-4 rounded-[1.75rem] bg-white/80 p-6 shadow-soft ring-1 ring-midnight/5 transition hover:-translate-y-0.5 focus-visible:outline-offset-4">
+            <span>
+              <span className="block text-sm font-semibold uppercase tracking-[0.18em] text-ink-soft">HoloWish private pilot</span>
+              <span className="mt-1 block font-display text-2xl">Your HoloWish cards</span>
             </span>
             <span aria-hidden className="text-2xl">&rarr;</span>
           </Link>

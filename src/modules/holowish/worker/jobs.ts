@@ -73,7 +73,7 @@ export type ClaimResult = { kind: "claimed"; job: ClaimedJob } | { kind: "exhaus
  * Claims the next due job, or fails one that exhausted its attempts. null when nothing is due. With render: true (the worker has verified
  * model weights configured) jobs at stage NORMALISED are claimable too, for matting and renditions; otherwise they wait.
  */
-export async function claimNext(workerId: string, policy: WorkerPolicy = WORKER_POLICY, opts: { mediaId?: string; render?: boolean } = {}): Promise<ClaimResult> {
+export async function claimNext(workerId: string, policy: WorkerPolicy = WORKER_POLICY, opts: { mediaId?: string; render?: boolean; /** Claim only this account's jobs (production pilot, flags.ts holowishProcessingOwner). */ ownerId?: string | null } = {}): Promise<ClaimResult> {
   const render = opts.render === true;
   if (!WORKER_ID_RE.test(workerId)) throw new Error("invalid worker id");
   const candidates = await db.$queryRaw<Candidate[]>`
@@ -83,6 +83,7 @@ export async function claimNext(workerId: string, policy: WorkerPolicy = WORKER_
        AND (j."leaseExpiresAt" IS NULL OR j."leaseExpiresAt" <= clock_timestamp())
        AND m."holoStatus" IN ('QUARANTINED', 'PROCESSING')
        AND (${opts.mediaId ?? null}::uuid IS NULL OR j."mediaId" = ${opts.mediaId ?? null}::uuid)
+       AND (${opts.ownerId ?? null}::uuid IS NULL OR m."ownerId" = ${opts.ownerId ?? null}::uuid)
      ORDER BY j."nextAttemptAt", j."createdAt" LIMIT 16`;
   for (const c of candidates) {
     const r = await db.$transaction(async (tx): Promise<ClaimResult | "skip"> => {

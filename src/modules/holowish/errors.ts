@@ -19,7 +19,8 @@ export type HoloErrorCode =
   | "ATTACHED"
   | "STORAGE_UNAVAILABLE"
   | "TIER_RETIRED"
-  | "ENTITLEMENT_REQUIRED";
+  | "ENTITLEMENT_REQUIRED"
+  | "PILOT_LIMIT";
 
 /** Customer-safe error: message and code only. Never carries file names, storage URLs, tokens or tool output. */
 export class HoloError extends Error {

@@ -3,16 +3,16 @@
 import { useEffect, useState } from "react";
 import { ButtonLink } from "@/components/ui/Button";
 
-type SessionInfo = { signedIn: boolean; initial?: string };
+type SessionInfo = { signedIn: boolean; initial?: string; holowishPilot?: boolean };
 
 // One request shared by every instance on the page. Anonymous visitors are answered without a database query.
 let pending: Promise<SessionInfo> | null = null;
-const load = () => (pending ??= fetch("/api/account/session", { cache: "no-store", credentials: "same-origin" }).then((r) => (r.ok ? r.json() : { signedIn: false })).catch(() => ({ signedIn: false })));
+export const loadSessionInfo = (): Promise<SessionInfo> => (pending ??= fetch("/api/account/session", { cache: "no-store", credentials: "same-origin" }).then((r) => (r.ok ? r.json() : { signedIn: false })).catch(() => ({ signedIn: false })));
 
 /** Header slot: "Sign In" until the session check says otherwise. Deliberately tiny: no auth client library on public pages. */
 export function AccountNav({ mobile = false, outlined = false, onNavigate }: { mobile?: boolean; outlined?: boolean; onNavigate?: () => void }) {
   const [info, setInfo] = useState<SessionInfo>({ signedIn: false });
-  useEffect(() => { let live = true; load().then((i) => live && setInfo(i)); return () => { live = false; }; }, []);
+  useEffect(() => { let live = true; loadSessionInfo().then((i) => live && setInfo(i)); return () => { live = false; }; }, []);
 
   if (info.signedIn) {
     return mobile ? (

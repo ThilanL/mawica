@@ -17,9 +17,10 @@ export const metadata: Metadata = { title: "Create a card | mawica.", descriptio
 const videoKeys = () => offeredVideoKeys();
 /**
  * HW4-B5 / HW8-B: HoloWish is offered only where uploads AND publishing are open (explicitly enabled local test environments, and staging
- * for allowlisted testers only; never production).
+ * for allowlisted testers only; never production: the private pilot account is told by its own session answer instead). Publishing is asked
+ * first: it is always closed in production, so this prerendered page never reaches the pilot's end-date clock.
  */
-const holowish = () => holowishUploadsOpen() && holowishPublishingOpen();
+const holowish = () => holowishPublishingOpen() && holowishUploadsOpen();
 
 export default function CreatePage() {
   // E2B: false in committed code (gates off), so the wizard never offers a purchase. Outside staging the page stays prerendered.

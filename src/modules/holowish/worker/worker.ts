@@ -4,7 +4,7 @@ import { mkdtemp, open, rm } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { HoloStorageError } from "../errors";
-import { holowishProcessingOpen, type HoloEnv } from "../flags";
+import { holowishProcessingOpen, holowishProcessingOwner, type HoloEnv } from "../flags";
 import { attemptPrefix, processingKey, publishedKey, quarantineKey } from "../paths";
 import type { HoloStore } from "../store";
 import { claimNext, finaliseNormalised, finaliseRendered, heartbeat, LeaseLost, rejectMedia, retryOrFail, WORKER_POLICY, type ClaimedJob, type WorkerPolicy } from "./jobs";
@@ -66,7 +66,7 @@ export async function processNext(ctx: WorkerContext): Promise<Outcome | null> {
   const policy = ctx.policy ?? WORKER_POLICY;
   const workerId = ctx.workerId ?? newWorkerId();
   const modelsDir = ctx.modelsDir && path.isAbsolute(ctx.modelsDir) ? ctx.modelsDir : undefined;
-  const claim = await claimNext(workerId, policy, { mediaId: ctx.mediaId, render: !!modelsDir });
+  const claim = await claimNext(workerId, policy, { mediaId: ctx.mediaId, render: !!modelsDir, ownerId: holowishProcessingOwner(ctx.env) });
   if (!claim) return null;
   if (claim.kind === "exhausted") {
     ctx.log?.({ outcome: "exhausted" });

@@ -2,7 +2,8 @@ import "server-only";
 import { db } from "@/lib/db";
 import { isHoloWishTemplateKey } from "@/modules/templates/registry";
 import { HoloStorageError } from "./errors";
-import { holowishPlaybackOpen } from "./flags";
+import { holowishViewerAllowed } from "./flags";
+import type { PilotUser } from "./pilot-config";
 import { isRenditionName, verifyManifest, type RenditionName, type VerifiedRendition } from "./manifest";
 import { UUID_RE } from "./paths";
 import type { ByteRange, HoloStore } from "./store";
@@ -15,13 +16,13 @@ import type { ByteRange, HoloStore } from "./store";
  *   - media that is not a READY HoloWish video, or whose manifest does not verify, does not exist as far as the caller can tell (404);
  *   - unattached media (the creator's preview): its owner only, until its unattached-media expiry;
  *   - attached media: only while its card is PUBLISHED, is a HoloWish card, and recipient playback is open. Then anyone with the link may
- *     watch, as with every Mawica card. Scheduled, cancelled and removed cards expose nothing, to anyone, including the owner;
+ *     watch, as with every Mawica card (production pilot: only the pilot account, until recipient sharing is separately switched on). Scheduled, cancelled and removed cards expose nothing, to anyone, including the owner;
  *   - deleted media (cancelled, expired, account deleted) has no row: 404.
  * Every refusal is the same 404, so a stranger learns nothing about whether an id exists.
  */
 export type RenditionAccess = { rendition: VerifiedRendition; etag: string; audience: "owner-preview" | "published" };
 
-export async function authoriseRendition(mediaId: string, name: string, viewer: { id: string } | null, now: Date = new Date()): Promise<RenditionAccess | null> {
+export async function authoriseRendition(mediaId: string, name: string, viewer: (PilotUser & { id: string }) | null, now: Date = new Date()): Promise<RenditionAccess | null> {
   if (!UUID_RE.test(mediaId) || !isRenditionName(name)) return null;
   const m = await db.cardMedia.findUnique({
     where: { id: mediaId },
@@ -37,7 +38,7 @@ export async function authoriseRendition(mediaId: string, name: string, viewer: 
     if (m.expiresAt && m.expiresAt.getTime() <= now.getTime()) return null;
     audience = "owner-preview";
   } else {
-    if (m.card.status !== "PUBLISHED" || !isHoloWishTemplateKey(m.card.templateKey) || !holowishPlaybackOpen()) return null;
+    if (m.card.status !== "PUBLISHED" || !isHoloWishTemplateKey(m.card.templateKey) || !holowishViewerAllowed(viewer, m.ownerId)) return null;
     audience = "published";
   }
   const manifest = verifyManifest(m);

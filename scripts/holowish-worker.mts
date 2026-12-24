@@ -4,8 +4,9 @@
 //   npx tsx --conditions=react-server scripts/holowish-worker.mts loop     keep polling; SIGINT/SIGTERM stop claiming, the in-flight job finishes
 //   npx tsx --conditions=react-server scripts/holowish-worker.mts selftest media sandbox self-test on synthetic media (no database, no storage)
 // Options: --max-jobs N  --idle-ms N
-// Runs only while MAWICA_HOLOWISH_PROCESSING=on in a non-production environment (the same fail-closed gate as the web app: an unknown or
-// missing MAWICA_DEPLOY_ENV in a production build counts as production), and needs a configured store. Logs outcome codes and timings only.
+// Runs only while MAWICA_HOLOWISH_PROCESSING=on (the same fail-closed gate as the web app: an unknown or missing MAWICA_DEPLOY_ENV in a
+// production build counts as production). In production it also needs the open private pilot and claims that one account's jobs only
+// (src/modules/holowish/pilot-config.ts). It needs a configured store. Logs outcome codes and timings only.
 try { process.loadEnvFile(".env.local"); } catch { /* real environment */ }
 process.env.MAWICA_PROCESS_KIND ??= "worker";
 const args = process.argv.slice(2);

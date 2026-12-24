@@ -15,6 +15,7 @@ import { chunkCountFor, expectedChunkLength, HOLO_LIMITS, type HoloContentType, 
 import { verifyManifest, type RenditionName } from "./manifest";
 import { notifyJob, type HoloJobNotifier } from "./notify";
 import { quarantineKey, UUID_RE } from "./paths";
+import { recordPilotUpload } from "./pilot";
 import type { HoloStore } from "./store";
 
 /**
@@ -145,7 +146,7 @@ const notFound = () => new HoloError("NOT_FOUND", "Not found", 404);
 export async function initiateUpload(
   user: HoloUser,
   body: unknown,
-  ctx: { idempotencyKey: string | null; ip: string; now?: Date },
+  ctx: { idempotencyKey: string | null; ip: string; now?: Date; /** Server-decided (flags.ts holowishPilotAllowed), never from the request. */ pilot?: boolean },
 ): Promise<UploadView & { replay: boolean }> {
   const now = ctx.now ?? new Date();
   if (!ctx.idempotencyKey || !HOLO_IDEMPOTENCY_KEY_RE.test(ctx.idempotencyKey)) throw new HoloError("IDEMPOTENCY_KEY_REQUIRED", "A valid Idempotency-Key header is required.", 400);
@@ -181,7 +182,8 @@ export async function initiateUpload(
       // HW7: read-only check, BEFORE any quota is spent or server-side processing can start. Nothing is reserved or consumed here: the
       // credit or pass is taken only when the card is published (wallet engine, PAID_PREMIUM policy). Unpaid accounts (welcome gift only,
       // Standard allowance only) cannot start AI processing at all; eligible accounts stay under the existing per-account/IP/global quotas.
-      if (!(await holoWishEligibility(tx, user.id, now)).eligible) throw new HoloError("ENTITLEMENT_REQUIRED", HOLOWISH_ENTITLEMENT_MESSAGE, 402);
+      // HW8-C pilot: the private pilot account uses its own upload total instead (pilot.ts); no wallet is read.
+      if (!ctx.pilot && !(await holoWishEligibility(tx, user.id, now)).eligible) throw new HoloError("ENTITLEMENT_REQUIRED", HOLOWISH_ENTITLEMENT_MESSAGE, 402);
       const pending = await tx.cardMedia.count({ where: { ownerId: user.id, kind: "HOLO_VIDEO", cardId: null, holoStatus: { in: ["UPLOADING", "QUARANTINED", "PROCESSING", "READY"] } } });
       if (pending >= HOLO_LIMITS.maxPendingPerUser) throw new HoloError("TOO_MANY_PENDING", "You have videos waiting. Finish or remove one first.", 409);
       // Counted under the per-account lock and on this transaction: concurrent duplicates of one request spend quota once (the losers
@@ -214,6 +216,7 @@ export async function initiateUpload(
         },
         select: VIEW_SELECT,
       });
+      if (ctx.pilot) await recordPilotUpload(tx, { userId: user.id, mediaId: row.id, requestHash: hash, now });
       await audit(tx, user.id, "holowish.upload_initiated", row.id, ctx.ip);
       return { ...toView(row), replay: false };
     });

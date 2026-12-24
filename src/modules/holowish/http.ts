@@ -1,10 +1,9 @@
 import "server-only";
 import { allowedOrigins } from "@/lib/auth";
 import { isAllowedOrigin } from "@/modules/auth/request";
-import { getRequestUser } from "@/modules/auth/session";
+import { getRequestUser, type SessionUser } from "@/modules/auth/session";
 import { HoloError } from "./errors";
-import { holowishTesterAllowed } from "./flags";
-import type { HoloUser } from "./upload";
+import { holowishEnvironment, holowishTesterAllowed } from "./flags";
 
 /** Shared response and request helpers for the /api/holowish routes. Every response is no-store; errors are code + safe message only. */
 export const NO_STORE = { "Cache-Control": "no-store" } as const;
@@ -26,11 +25,12 @@ export function holoErrorResponse(e: unknown): Response {
  * CSRF (exact Origin) for mutations, then the signed-in user. Returns a Response to send instead when either check fails. `tester: true`
  * (the gated upload routes) also requires holowishTesterAllowed; owner-only status and cancellation never pass it, so they stay open.
  */
-export async function requireUser(request: Request, opts: { mutation: boolean; tester?: boolean }): Promise<HoloUser | Response> {
+export async function requireUser(request: Request, opts: { mutation: boolean; tester?: boolean }): Promise<SessionUser | Response> {
   if (opts.mutation && !isAllowedOrigin(request.headers, allowedOrigins)) return holoJson({ error: "Forbidden" }, 403);
   const user = await getRequestUser(request).catch(() => null); // fail closed: an unreadable session is no session
+  if (!user && opts.tester && holowishEnvironment() === "production") return featureClosed(); // the pilot is not advertised to strangers
   if (!user) return holoJson({ error: "Sign in to continue.", code: "SIGN_IN_REQUIRED" }, 401);
-  // HW8-B: on staging only allowlisted testers reach HoloWish; anyone else gets the same answer as a closed feature.
+  // HW8-B: on staging only allowlisted testers reach HoloWish, and in production only the private pilot account (HW8-C pilot); anyone else gets the same answer as a closed feature.
   if (opts.tester && !holowishTesterAllowed(user)) return featureClosed();
   return user;
 }
