@@ -65,6 +65,13 @@ export async function POST(request: Request) {
     return signInRequired();
   }
   if (!user) return signInRequired();
+  // HW8-B / HW8-C pilot: on staging HoloWish publishing is for allowlisted testers only, in production for the private pilot account only;
+  // anyone else gets exactly the gated-template answer.
+  const { isHoloWishTemplateKey } = await import("@/modules/templates/registry");
+  if (isHoloWishTemplateKey(parsed.data.templateKey)) {
+    const { holowishTesterAllowed } = await import("@/modules/holowish/flags");
+    if (!holowishTesterAllowed(user)) return NextResponse.json({ errors: { templateKey: "This card isn't available. Please choose another card." }, code: "GATED" }, { status: 400, headers: noStore });
+  }
 
   return publishSignedIn(request, user, parsed.data);
 }
@@ -84,10 +91,20 @@ async function publishSignedIn(request: Request, user: { id: string; email: stri
   const [perUser, global] = await Promise.all([hit(hashFor("publish-user", user.id), 120, 3600), hit("publish:global", GLOBAL.limit, GLOBAL.windowSeconds)]);
   const blocked = [perUser, global].find((r) => !r.allowed);
   if (blocked) return tooMany(blocked.retryAfterSeconds);
+  const { isHoloWishTemplateKey } = await import("@/modules/templates/registry");
+  if (isHoloWishTemplateKey(data.templateKey)) {
+    const { holowishPilotAllowed } = await import("@/modules/holowish/flags");
+    if (holowishPilotAllowed(user)) return publishPilot(request, user, data, headerKey);
+  }
   try {
     const out = await publishOwnedCard(data as Parameters<typeof publishOwnedCard>[0], user, { idempotencyKey: headerKey });
     return NextResponse.json({ slug: out.slug, url: `${env.NEXT_PUBLIC_SITE_URL}/c/${out.slug}`, owned: true, remaining: out.remaining, premiumRemaining: out.premiumRemaining }, { status: out.replay ? 200 : 201, headers: noStore });
   } catch (e) {
+    if (e instanceof InsufficientCreditsError && e.policy === "PAID_PREMIUM") {
+      // HW7: HoloWish accepts paid entitlements only. Nothing was reserved or consumed (the transaction rolled back).
+      const { HOLOWISH_ENTITLEMENT_MESSAGE } = await import("@/modules/holowish/copy");
+      return NextResponse.json({ error: HOLOWISH_ENTITLEMENT_MESSAGE, code: "HOLOWISH_PREMIUM_REQUIRED" }, { status: 402, headers: noStore });
+    }
     if (e instanceof InsufficientCreditsError) {
       let resetsAt: string | null = null;
       try { const { walletSummary } = await import("@/modules/wallet/wallet"); resetsAt = (await walletSummary(user)).period.nextReset; } catch { /* message still works without the date */ }
@@ -100,5 +117,26 @@ async function publishSignedIn(request: Request, user: { id: string; email: stri
     if (e instanceof AccountSuspendedError) return NextResponse.json({ error: "This account is suspended.", code: e.code }, { status: 403, headers: noStore });
     console.error("signed-in publish failed"); // generic on purpose
     return NextResponse.json({ error: "Something went wrong. Please try again." }, { status: 500 });
+  }
+}
+
+/**
+ * HoloWish private production pilot (HW8-C, temporary): the one pilot account publishes without a payment. Its own module and record
+ * (src/modules/holowish/pilot.ts); the wallet, credits, passes and billing are never read or written.
+ */
+async function publishPilot(request: Request, user: { id: string; email: string; emailVerified: boolean }, data: { templateKey: string; recipientName: string; senderName: string; message: string; mediaId?: string }, idempotencyKey: string) {
+  const { publishPilotCard, PilotClosedError, PilotKeyReuseError, PilotLimitError } = await import("@/modules/holowish/pilot");
+  const { AccountSuspendedError } = await import("@/modules/account/suspension");
+  try {
+    const out = await publishPilotCard(data, user, { idempotencyKey, ipHash: hashFor("audit", clientIp(request.headers)) });
+    return NextResponse.json({ slug: out.slug, url: `${env.NEXT_PUBLIC_SITE_URL}/c/${out.slug}`, owned: true }, { status: out.replay ? 200 : 201, headers: noStore });
+  } catch (e) {
+    if (e instanceof PilotLimitError) return NextResponse.json({ error: e.message, code: "HOLOWISH_PILOT_LIMIT" }, { status: 429, headers: noStore });
+    if (e instanceof PilotKeyReuseError) return NextResponse.json({ error: "That request key was already used for a different card.", code: "IDEMPOTENCY_KEY_REUSED" }, { status: 422, headers: noStore });
+    if (e instanceof PilotClosedError) return NextResponse.json({ errors: { templateKey: "This card isn't available. Please choose another card." }, code: "GATED" }, { status: 400, headers: noStore });
+    if (e instanceof MediaError) return NextResponse.json({ error: e.message, code: e.code }, { status: e.status, headers: noStore });
+    if (e instanceof AccountSuspendedError) return NextResponse.json({ error: "This account is suspended.", code: e.code }, { status: 403, headers: noStore });
+    console.error("holowish pilot publish failed"); // generic on purpose
+    return NextResponse.json({ error: "Something went wrong. Please try again." }, { status: 500, headers: noStore });
   }
 }

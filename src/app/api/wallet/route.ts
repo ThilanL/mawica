@@ -1,4 +1,6 @@
 import { getRequestUser } from "@/modules/auth/session";
+import { holowishPilotAllowed } from "@/modules/holowish/flags";
+import { pilotSummary } from "@/modules/holowish/pilot";
 import { hashFor } from "@/modules/security/client-hash";
 import { hit } from "@/modules/security/rate-limit";
 import { walletSummary } from "@/modules/wallet/wallet";
@@ -15,7 +17,9 @@ export async function GET(request: Request) {
   const rl = await hit(hashFor("wallet", user.id), 120, 3600);
   if (!rl.allowed) return Response.json({ error: "Too many requests. Please try again shortly." }, { status: 429, headers: { ...headers, "Retry-After": String(rl.retryAfterSeconds) } });
   try {
-    return Response.json({ wallet: await walletSummary(user) }, { headers });
+    // HW8-C pilot: only the private pilot account's own response carries its remaining pilot allowance (separate from the wallet).
+    const pilot = holowishPilotAllowed(user) ? { holowishPilot: await pilotSummary(user.id) } : {};
+    return Response.json({ wallet: await walletSummary(user), ...pilot }, { headers });
   } catch {
     console.error("wallet summary failed"); // generic: no identifiers in logs
     return Response.json({ error: "We couldn't load your wallet. Please try again." }, { status: 500, headers });

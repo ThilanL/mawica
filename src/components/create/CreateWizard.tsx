@@ -19,7 +19,8 @@ import { NO_CHOICE, readChoice, toSharePreview, type ShareChoice } from "@/modul
 import { hasTemporaryArtwork } from "@/content/artwork";
 import { SCHEDULING_GATES } from "@/modules/scheduling/flags";
 import { defaultMusicForTemplate, isMusicTrackId, type MusicTrackId } from "@/modules/music/catalogue";
-import { ALL_TEMPLATE_KEYS, TEMPLATE_KEYS, getTemplate, isAnyTemplateKey, isPremiumTemplateKey, isTemplateKey, isVideoTemplateKey, premiumTemplates, templateAllowsMedia, templates, type AnyTemplateKey, type PremiumTemplateKey } from "@/modules/templates/registry";
+import { HoloWishCreator, readHoloDraft, type HoloDraft } from "@/components/create/holowish/HoloWishCreator";
+import { ALL_TEMPLATE_KEYS, HOLOWISH_OFFERED_KEYS, TEMPLATE_KEYS, getTemplate, holowishTemplates, type HoloWishTemplateKey, isAnyTemplateKey, isPremiumTemplateKey, isTemplateKey, isVideoTemplateKey, premiumTemplates, templateAllowsMedia, templates, type AnyTemplateKey, type PremiumTemplateKey } from "@/modules/templates/registry";
 
 // Scheduling UI (time-zone engine + form) is only needed after "Schedule for later" is chosen: keep it out of the first /create bundle.
 const SchedulePanel = dynamic(() => import("@/components/schedule/SchedulePanel").then((m) => m.SchedulePanel), {
@@ -52,7 +53,7 @@ const STEPS: { id: Exclude<Step, "published">; label: string }[] = [
 
 /** What the wizard knows about the visitor's wallet. Display only: the server enforces everything on publish. */
 /** `passes`: bought premium passes usable for ANY card (not set aside for another one). A pass publishes a premium card on its own. */
-type Member = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; passes: number; monthsAhead: number };
+type Member = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; passes: number; monthsAhead: number; holowish?: boolean };
 const DRAFT_KEY = "mawica.draft";
 type Reserved = { key: string; templateKey: AnyTemplateKey; fields: Fields; musicTrackId: MusicTrackId; mediaId: string | null };
 
@@ -80,7 +81,11 @@ const inputCls = "mt-2 block w-full rounded-2xl border border-midnight/25 bg-whi
  * gate are decided there, and again on publish). Empty in public builds until the media rights are verified: the creator then
  * renders exactly as before.
  */
-export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, videoKeys = [] }: { purchaseEnabled?: boolean; purchasePaused?: boolean; videoKeys?: readonly string[] } = {}) {
+/**
+ * `holowish` (HW4-B5): offer HoloWish cards. True only where the server's HoloWish upload AND publishing gates are both open (explicitly
+ * enabled local test environments); false in staging and production builds, where the creator renders exactly as before.
+ */
+export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, videoKeys = [], holowish: holowishOffered = false }: { purchaseEnabled?: boolean; purchasePaused?: boolean; videoKeys?: readonly string[]; holowish?: boolean } = {}) {
   const router = useRouter();
   const [step, setStep] = useState<Step>("choose");
   const [templateKey, setTemplateKey] = useState<AnyTemplateKey>("snow-globe");
@@ -88,7 +93,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
   const [musicTrackId, setMusicTrackId] = useState<MusicTrackId>(() => defaultMusicForTemplate("snow-globe"));
   const [errors, setErrors] = useState<Errors>({});
   const [busy, setBusy] = useState(false);
-  const [published, setPublished] = useState<{ slug: string; url: string; premiumRemaining?: number } | null>(null);
+  const [published, setPublished] = useState<{ slug: string; url: string; premiumRemaining?: number; holowish?: boolean } | null>(null);
   const [member, setMember] = useState<Member>({ state: "unknown" });
   const [confirming, setConfirming] = useState(false);
   // SP4: how the link looks when shared. Off until the server says the feature is on; then the sender must choose before publishing.
@@ -120,7 +125,22 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
   const [needPass, setNeedPass] = useState<string | null>(null);
   // E2B: the exact version of this card a PAID card-specific pass was bought for (restored from the draft after Checkout). Publishing
   // that version with its original key uses the pass (engine rule 1). Editing needs a new key, so the person is told what happens.
+  /** HoloWish private pilot: set only from the pilot account's own session answer, so this prerendered page is the same for everyone else. */
+  const [pilot, setPilot] = useState(false);
+  const [pilotLeft, setPilotLeft] = useState<number | null>(null);
+  const holowish = holowishOffered || pilot;
   const [reserved, setReserved] = useState<Reserved | null>(null);
+  // HoloWish (HW4-B5): the chosen HoloWish card, and a draft from an interrupted session of this tab (restored once on mount).
+  const [holoKey, setHoloKey] = useState<HoloWishTemplateKey | null>(null);
+  const [holoInitial, setHoloInitial] = useState<HoloDraft | null>(null);
+  useEffect(() => {
+    if (!holowish) return;
+    const t = window.setTimeout(() => {
+      const d = readHoloDraft();
+      if (d) { setHoloInitial(d); setHoloKey(d.templateKey); }
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [holowish]);
 
   // Switching template swaps in that template's default message only if the user has not edited the current one.
   // Music resets to the catalogue default for the new template (Christmas → Snowlight; otherwise none).
@@ -139,11 +159,13 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
       try {
         const s = await (await fetch("/api/account/session", { cache: "no-store", credentials: "same-origin" })).json();
         if (live && s.sharePreviews === true) setSharePreviews(true);
+        if (live && s.holowishPilot === true) setPilot(true);
         if (!s.signedIn) return live && setMember({ state: "guest" });
         const w = await fetch("/api/wallet", { cache: "no-store", credentials: "same-origin" });
         if (!w.ok) return;
         const j = await w.json();
-        if (live) setMember({ state: "member", cards: j.wallet.sends.remaining, premium: j.wallet.premium.remaining, passes: j.wallet.premium.passesForAnyCard ?? 0, monthsAhead: j.wallet.schedulingMonthsAhead ?? 1 });
+        if (live && j.holowishPilot) setPilotLeft(j.holowishPilot.cardsRemainingToday);
+        if (live) setMember({ state: "member", cards: j.wallet.sends.remaining, premium: j.wallet.premium.remaining, passes: j.wallet.premium.passesForAnyCard ?? 0, monthsAhead: j.wallet.schedulingMonthsAhead ?? 1, holowish: j.wallet.holowishEligible === true || !!j.holowishPilot });
       } catch { /* hints are optional: the server decides */ }
     })();
     return () => { live = false; };
@@ -323,7 +345,25 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
     }
   }
 
-  if (step === "published" && published) return <Published slug={published.slug} url={published.url} recipient={fields.recipientName} premiumRemaining={published.premiumRemaining} sharePreviews={sharePreviews} onAnother={() => { setPublished(null); setChoice(NO_CHOICE); setStep("choose"); setMusicTrackId(defaultMusicForTemplate(templateKey)); setFields({ recipientName: "", senderName: fields.senderName, message: getTemplate(templateKey).defaultMessage }); }} />;
+  if (holoKey && step !== "published") {
+    return (
+      <HoloWishCreator
+        key={holoKey}
+        templateKey={holoKey}
+        member={member}
+        pilot={pilot ? { left: pilotLeft } : null}
+        initial={holoInitial?.templateKey === holoKey ? holoInitial : null}
+        onExit={() => { setHoloKey(null); setHoloInitial(null); setStep("choose"); }}
+        onSignIn={() => router.push("/sign-in?next=/create")}
+        onPublished={(p, recipient) => { setHoloKey(null); setHoloInitial(null); setFields((f) => ({ ...f, recipientName: recipient })); setPublished({ ...p, holowish: true }); setStep("published"); }}
+        // HW7: the existing Premium pass purchase, unchanged (a general pass, consumed only when the card is published), only where the
+        // existing release gates open it. The HoloWish draft is already kept in this tab, so the customer returns to it after checkout.
+        buy={purchaseEnabled ? <BuyPremiumPass body={{ purpose: "general" }} /> : purchasePaused ? <PurchasesPausedNote /> : null}
+      />
+    );
+  }
+
+  if (step === "published" && published) return <Published slug={published.slug} url={published.url} recipient={fields.recipientName} premiumRemaining={published.premiumRemaining} sharePreviews={sharePreviews && !published.holowish /* HoloWish links always show the generic preview */} onAnother={() => { setPublished(null); setChoice(NO_CHOICE); setStep("choose"); setMusicTrackId(defaultMusicForTemplate(templateKey)); setFields({ recipientName: "", senderName: fields.senderName, message: getTemplate(templateKey).defaultMessage }); }} />;
 
   const idx = STEPS.findIndex((s) => s.id === step);
   const errorSummary = Object.values(errors).filter(Boolean);
@@ -375,6 +415,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
             <PremiumChoice tkey="lumis-wish-cinema" selected={templateKey === "lumis-wish-cinema"} onChoose={() => chooseTemplate("lumis-wish-cinema")} member={member} badge="3D · New" />
             <PremiumChoice tkey="lumis-wish" selected={templateKey === "lumis-wish"} onChoose={() => chooseTemplate("lumis-wish")} member={member} />
           </div>
+          {holowish && <HoloWishChoices onChoose={setHoloKey} pilot={pilot} />}
           <div className="mt-10 flex justify-center"><Button onClick={() => setStep("personalise")}>{premium ? `Continue with ${premiumTemplates[templateKey as PremiumTemplateKey].title}` : "Continue"}</Button></div>
         </section>
       )}
@@ -413,6 +454,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
               </>
             )}
           </div>
+          {holowish && <HoloWishChoices onChoose={setHoloKey} pilot={pilot} />}
           <div className="sticky bottom-4 z-10 mt-10 flex justify-center"><Button onClick={() => setStep("personalise")}>{premium ? `Continue with ${premiumTemplates[templateKey as PremiumTemplateKey].title}` : `Continue with ${getTemplate(templateKey).title}`}</Button></div>
         </section>
       )}
@@ -478,6 +520,25 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
         </section>
       )}
     </div>
+  );
+}
+
+/** HoloWish entry (HW4-B5, test environments and the private pilot account only): its own buttons, outside the template radio group, opening the HoloWish steps. */
+function HoloWishChoices({ onChoose, pilot }: { onChoose: (k: HoloWishTemplateKey) => void; pilot: boolean }) {
+  return (
+    <section aria-labelledby="holo-choose-h" className="mt-14">
+      <h2 id="holo-choose-h" className="font-display text-2xl sm:text-3xl">HoloWish <span className="align-middle text-xs font-semibold uppercase tracking-[0.2em]" style={{ color: ink }}>{pilot ? "Private pilot" : "Local test"}</span></h2>
+      <p className="mt-1 text-sm text-ink-soft">Record your own video wish and we&rsquo;ll turn you into a glowing hologram greeting.</p>
+      <div className="mt-6 grid gap-5 sm:grid-cols-2">
+        {HOLOWISH_OFFERED_KEYS.map((k) => { const t = holowishTemplates[k]; return ( /* HW7: Standard HoloWish is retired */
+          <button key={k} type="button" onClick={() => onChoose(k)} className="rounded-[1.5rem] bg-[linear-gradient(160deg,#1d1530,#2a1b3d_55%,#3b2a5a)] p-6 text-left text-ivory shadow-soft ring-2 ring-transparent transition hover:ring-gold/60">
+            <p className="text-xs font-semibold uppercase tracking-[0.2em] text-gold"><span aria-hidden>★</span> Premium · up to {t.mediaTier === "PREMIUM" ? 30 : 15} s</p>
+            <p className="mt-2 font-display text-2xl">{t.title}</p>
+            <p className="mt-1 text-sm text-ivory/80">{t.description}</p>
+          </button>
+        ); })}
+      </div>
+    </section>
   );
 }
 

@@ -27,4 +27,8 @@ regexes = [
   '''4633458b-17de-408a-b874-0445c86b69e6''',
   # docs/launch/commercial/RC-INFRA-COMMANDS.md: the purchase-audience setting's public value "everyone" (a mode, not a credential).
   '''PURCHASE_AUDIENCE=everyone''',
+  # tests/holowish-gates-storage.test.ts: the fake managed-identity token returned by a mocked identity endpoint.
+  '''tok-SECRET-123''',
+  # tests/holowish-upload.test.ts: a fixed Idempotency-Key used by a concurrency test.
+  '''race-key-0123456789''',
 ]

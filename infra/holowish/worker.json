@@ -1,0 +1,999 @@
+{
+ "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+ "contentVersion": "1.0.0.0",
+ "metadata": {
+  "description": "Mawica HoloWish media storage and isolated processing worker (HW4-B3). PREPARED, NOT DEPLOYED: deployment, the target environment and every parameter need separate owner approval (HW4-B8). Creates: a private storage account with no shared-key access and no public blob access (three private containers, soft delete, safety-net lifecycle rules, no expiry for published media); a dedicated internal Container Apps environment on its own subnet whose NSG denies Internet egress and allows only Azure Storage, PostgreSQL inside the VNet, Entra ID, Azure Monitor, Key Vault and the container registries; two user-assigned identities with container-scoped data roles (worker: read quarantine, write processing and published; maintenance: delete in all three); three Container Apps jobs (worker drain every minute, maintenance routine every 10 minutes, reconcile hourly) created with a Manual trigger and processing OFF unless the parameters say otherwise. HW8-C pilot: pilot, pilotUntil and workerCron (production pilot, one account)."
+ },
+ "parameters": {
+  "location": {
+   "type": "string",
+   "defaultValue": "australiaeast"
+  },
+  "environmentName": {
+   "type": "string",
+   "defaultValue": "staging",
+   "allowedValues": [
+    "staging",
+    "production"
+   ],
+   "metadata": {
+    "description": "staging (rg-mawica-staging-aue) or production (rg-mawica-prod-aue). Names derive from it (stg or prd). HW8-C: production values are in infra/holowish/worker.production.parameters.json; deploying to production needs separate owner approval, and the application still refuses HoloWish in production in code (src/modules/holowish/flags.ts) until a separately approved activation change."
+   }
+  },
+  "workerImage": {
+   "type": "string",
+   "metadata": {
+    "description": "<acr>.azurecr.io/mawica/holowish-worker@sha256:<digest> (Dockerfile.holowish-worker, deployed by digest)."
+   }
+  },
+  "enableSchedules": {
+   "type": "bool",
+   "defaultValue": false,
+   "metadata": {
+    "description": "false: jobs are created with a Manual trigger."
+   }
+  },
+  "processing": {
+   "type": "string",
+   "defaultValue": "off",
+   "allowedValues": [
+    "off",
+    "on"
+   ],
+   "metadata": {
+    "description": "MAWICA_HOLOWISH_PROCESSING on the worker job."
+   }
+  },
+  "webPrincipalId": {
+   "type": "string",
+   "defaultValue": "",
+   "metadata": {
+    "description": "Principal id of the web app's identity: granted Storage Blob Data Contributor on holo-quarantine (uploads) and Storage Blob Data Reader on holo-published (HW4-B5 authorised rendition delivery). No other container. Empty: no grant."
+   }
+  },
+  "vnetName": {
+   "type": "string",
+   "defaultValue": "vnet-mawica-stg"
+  },
+  "workerSubnetPrefix": {
+   "type": "string",
+   "defaultValue": "10.40.8.0/27",
+   "metadata": {
+    "description": "Dedicated, delegated subnet for the worker environment (/27 minimum for workload profiles)."
+   }
+  },
+  "postgresPrefix": {
+   "type": "string",
+   "defaultValue": "10.40.2.0/24",
+   "metadata": {
+    "description": "Address range of the PostgreSQL private endpoint / delegated subnet (TCP 5432 egress allowed only there)."
+   }
+  },
+  "webSubnetId": {
+   "type": "string",
+   "defaultValue": "",
+   "metadata": {
+    "description": "Subnet of the web app, allowed through the storage firewall (service endpoint). Empty: worker subnet only."
+   }
+  },
+  "pilot": {
+   "type": "string",
+   "defaultValue": "off",
+   "allowedValues": [
+    "off",
+    "on"
+   ],
+   "metadata": {
+    "description": "HoloWish private production pilot (HW8-C, temporary): MAWICA_HOLOWISH_PILOT on the worker. In production the worker claims jobs only while this is on AND processing is on, and only the jobs of the ONE account in the Key Vault secret holowish-pilot-account (which must exist first: infra/production/prod.sh holowish-pilot-account). Ignored on staging."
+   }
+  },
+  "pilotUntil": {
+   "type": "string",
+   "defaultValue": "none",
+   "metadata": {
+    "description": "Last day of the pilot, YYYY-MM-DD (UTC). none: the pilot is closed."
+   }
+  },
+  "workerCron": {
+   "type": "string",
+   "defaultValue": "* * * * *",
+   "metadata": {
+    "description": "How often the worker looks for videos when enableSchedules is true. Every start is billed (2 vCPU), also when nothing is waiting, so the one-account pilot uses every 5 minutes."
+   }
+  }
+ },
+ "variables": {
+  "suffix": "[take(uniqueString(resourceGroup().id), 5)]",
+  "short": "[if(equals(parameters('environmentName'), 'production'), 'prd', 'stg')]",
+  "tags": {
+   "app": "mawica",
+   "env": "[parameters('environmentName')]",
+   "component": "holowish",
+   "managedBy": "infra/holowish/worker.json"
+  },
+  "stName": "[concat('stholo', variables('short'), variables('suffix'))]",
+  "acrName": "[concat('acrmawica', variables('short'), variables('suffix'))]",
+  "kvName": "[concat('kv-mawica-', variables('short'), '-', variables('suffix'))]",
+  "lawName": "[concat('log-mawica-', variables('short'))]",
+  "envName": "[concat('cae-mawica-', variables('short'), '-holo')]",
+  "nsgName": "[concat('nsg-mawica-', variables('short'), '-holo-worker')]",
+  "subnetName": "snet-holo-worker",
+  "workerIdName": "[concat('id-mawica-', variables('short'), '-holo-worker')]",
+  "maintIdName": "[concat('id-mawica-', variables('short'), '-holo-maint')]",
+  "subnetId": "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName'))]",
+  "workerId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('workerIdName'))]",
+  "maintId": "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('maintIdName'))]",
+  "stId": "[resourceId('Microsoft.Storage/storageAccounts', variables('stName'))]",
+  "kvUri": "[concat('https://', variables('kvName'), '.vault.azure.net/secrets/')]",
+  "tsx": [
+   "node_modules/.bin/tsx",
+   "--conditions=react-server"
+  ],
+  "pilotWired": "[and(equals(parameters('environmentName'), 'production'), equals(parameters('pilot'), 'on'))]"
+ },
+ "resources": [
+  {
+   "type": "Microsoft.Network/networkSecurityGroups",
+   "apiVersion": "2023-11-01",
+   "name": "[variables('nsgName')]",
+   "location": "[parameters('location')]",
+   "tags": "[variables('tags')]",
+   "properties": {
+    "securityRules": [
+     {
+      "name": "allow-storage",
+      "properties": {
+       "priority": 100,
+       "direction": "Outbound",
+       "access": "Allow",
+       "protocol": "Tcp",
+       "sourceAddressPrefix": "VirtualNetwork",
+       "sourcePortRange": "*",
+       "destinationAddressPrefix": "[concat('Storage.', parameters('location'))]",
+       "destinationPortRange": "443"
+      }
+     },
+     {
+      "name": "allow-postgres",
+      "properties": {
+       "priority": 110,
+       "direction": "Outbound",
+       "access": "Allow",
+       "protocol": "Tcp",
+       "sourceAddressPrefix": "VirtualNetwork",
+       "sourcePortRange": "*",
+       "destinationAddressPrefix": "[parameters('postgresPrefix')]",
+       "destinationPortRange": "5432"
+      }
+     },
+     {
+      "name": "allow-entra",
+      "properties": {
+       "priority": 120,
+       "direction": "Outbound",
+       "access": "Allow",
+       "protocol": "Tcp",
+       "sourceAddressPrefix": "VirtualNetwork",
+       "sourcePortRange": "*",
+       "destinationAddressPrefix": "AzureActiveDirectory",
+       "destinationPortRange": "443"
+      }
+     },
+     {
+      "name": "allow-monitor",
+      "properties": {
+       "priority": 130,
+       "direction": "Outbound",
+       "access": "Allow",
+       "protocol": "Tcp",
+       "sourceAddressPrefix": "VirtualNetwork",
+       "sourcePortRange": "*",
+       "destinationAddressPrefix": "AzureMonitor",
+       "destinationPortRange": "443"
+      }
+     },
+     {
+      "name": "allow-keyvault",
+      "properties": {
+       "priority": 140,
+       "direction": "Outbound",
+       "access": "Allow",
+       "protocol": "Tcp",
+       "sourceAddressPrefix": "VirtualNetwork",
+       "sourcePortRange": "*",
+       "destinationAddressPrefix": "AzureKeyVault",
+       "destinationPortRange": "443"
+      }
+     },
+     {
+      "name": "allow-acr",
+      "properties": {
+       "priority": 150,
+       "direction": "Outbound",
+       "access": "Allow",
+       "protocol": "Tcp",
+       "sourceAddressPrefix": "VirtualNetwork",
+       "sourcePortRange": "*",
+       "destinationAddressPrefix": "AzureContainerRegistry",
+       "destinationPortRange": "443"
+      }
+     },
+     {
+      "name": "allow-mcr",
+      "properties": {
+       "priority": 160,
+       "direction": "Outbound",
+       "access": "Allow",
+       "protocol": "Tcp",
+       "sourceAddressPrefix": "VirtualNetwork",
+       "sourcePortRange": "*",
+       "destinationAddressPrefix": "MicrosoftContainerRegistry",
+       "destinationPortRange": "443"
+      }
+     },
+     {
+      "name": "allow-afd-first-party",
+      "properties": {
+       "priority": 170,
+       "direction": "Outbound",
+       "access": "Allow",
+       "protocol": "Tcp",
+       "sourceAddressPrefix": "VirtualNetwork",
+       "sourcePortRange": "*",
+       "destinationAddressPrefix": "AzureFrontDoor.FirstParty",
+       "destinationPortRange": "443"
+      }
+     },
+     {
+      "name": "deny-internet",
+      "properties": {
+       "priority": 4000,
+       "direction": "Outbound",
+       "access": "Deny",
+       "protocol": "*",
+       "sourceAddressPrefix": "VirtualNetwork",
+       "sourcePortRange": "*",
+       "destinationAddressPrefix": "Internet",
+       "destinationPortRange": "*"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "type": "Microsoft.Network/virtualNetworks/subnets",
+   "apiVersion": "2023-11-01",
+   "name": "[concat(parameters('vnetName'), '/', variables('subnetName'))]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]"
+   ],
+   "properties": {
+    "addressPrefix": "[parameters('workerSubnetPrefix')]",
+    "networkSecurityGroup": {
+     "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName'))]"
+    },
+    "serviceEndpoints": [
+     {
+      "service": "Microsoft.Storage"
+     }
+    ],
+    "delegations": [
+     {
+      "name": "containerapps",
+      "properties": {
+       "serviceName": "Microsoft.App/environments"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "type": "Microsoft.App/managedEnvironments",
+   "apiVersion": "2024-03-01",
+   "name": "[variables('envName')]",
+   "location": "[parameters('location')]",
+   "tags": "[variables('tags')]",
+   "dependsOn": [
+    "[variables('subnetId')]"
+   ],
+   "properties": {
+    "vnetConfiguration": {
+     "infrastructureSubnetId": "[variables('subnetId')]",
+     "internal": true
+    },
+    "workloadProfiles": [
+     {
+      "name": "Consumption",
+      "workloadProfileType": "Consumption"
+     }
+    ],
+    "appLogsConfiguration": {
+     "destination": "log-analytics",
+     "logAnalyticsConfiguration": {
+      "customerId": "[reference(resourceId('Microsoft.OperationalInsights/workspaces', variables('lawName')), '2023-09-01').customerId]",
+      "sharedKey": "[listKeys(resourceId('Microsoft.OperationalInsights/workspaces', variables('lawName')), '2023-09-01').primarySharedKey]"
+     }
+    }
+   }
+  },
+  {
+   "type": "Microsoft.Storage/storageAccounts",
+   "apiVersion": "2023-05-01",
+   "name": "[variables('stName')]",
+   "location": "[parameters('location')]",
+   "tags": "[variables('tags')]",
+   "kind": "StorageV2",
+   "sku": {
+    "name": "Standard_ZRS"
+   },
+   "dependsOn": [
+    "[variables('subnetId')]"
+   ],
+   "properties": {
+    "allowSharedKeyAccess": false,
+    "defaultToOAuthAuthentication": true,
+    "allowBlobPublicAccess": false,
+    "allowCrossTenantReplication": false,
+    "minimumTlsVersion": "TLS1_2",
+    "supportsHttpsTrafficOnly": true,
+    "publicNetworkAccess": "Enabled",
+    "accessTier": "Hot",
+    "networkAcls": {
+     "defaultAction": "Deny",
+     "bypass": "None",
+     "virtualNetworkRules": "[concat(createArray(createObject('id', variables('subnetId'), 'action', 'Allow')), if(empty(parameters('webSubnetId')), createArray(), createArray(createObject('id', parameters('webSubnetId'), 'action', 'Allow'))))]",
+     "ipRules": []
+    },
+    "encryption": {
+     "keySource": "Microsoft.Storage",
+     "requireInfrastructureEncryption": true,
+     "services": {
+      "blob": {
+       "enabled": true,
+       "keyType": "Account"
+      }
+     }
+    }
+   }
+  },
+  {
+   "type": "Microsoft.Storage/storageAccounts/blobServices",
+   "apiVersion": "2023-05-01",
+   "name": "[concat(variables('stName'), '/default')]",
+   "dependsOn": [
+    "[variables('stId')]"
+   ],
+   "properties": {
+    "deleteRetentionPolicy": {
+     "enabled": true,
+     "days": 7
+    },
+    "containerDeleteRetentionPolicy": {
+     "enabled": true,
+     "days": 7
+    },
+    "isVersioningEnabled": false,
+    "changeFeed": {
+     "enabled": false
+    }
+   }
+  },
+  {
+   "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+   "apiVersion": "2023-05-01",
+   "name": "[concat(variables('stName'), '/default/holo-quarantine')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('stName'), 'default')]"
+   ],
+   "properties": {
+    "publicAccess": "None"
+   }
+  },
+  {
+   "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+   "apiVersion": "2023-05-01",
+   "name": "[concat(variables('stName'), '/default/holo-processing')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('stName'), 'default')]"
+   ],
+   "properties": {
+    "publicAccess": "None"
+   }
+  },
+  {
+   "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+   "apiVersion": "2023-05-01",
+   "name": "[concat(variables('stName'), '/default/holo-published')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices', variables('stName'), 'default')]"
+   ],
+   "properties": {
+    "publicAccess": "None"
+   }
+  },
+  {
+   "type": "Microsoft.Storage/storageAccounts/managementPolicies",
+   "apiVersion": "2023-05-01",
+   "name": "[concat(variables('stName'), '/default')]",
+   "dependsOn": [
+    "[variables('stId')]"
+   ],
+   "properties": {
+    "policy": {
+     "rules": [
+      {
+       "name": "quarantine-safety-net",
+       "enabled": true,
+       "type": "Lifecycle",
+       "definition": {
+        "filters": {
+         "blobTypes": [
+          "blockBlob"
+         ],
+         "prefixMatch": [
+          "holo-quarantine/"
+         ]
+        },
+        "actions": {
+         "baseBlob": {
+          "delete": {
+           "daysAfterModificationGreaterThan": 30
+          }
+         }
+        }
+       }
+      },
+      {
+       "name": "processing-safety-net",
+       "enabled": true,
+       "type": "Lifecycle",
+       "definition": {
+        "filters": {
+         "blobTypes": [
+          "blockBlob"
+         ],
+         "prefixMatch": [
+          "holo-processing/"
+         ]
+        },
+        "actions": {
+         "baseBlob": {
+          "delete": {
+           "daysAfterModificationGreaterThan": 30
+          }
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+   "apiVersion": "2023-01-31",
+   "name": "[variables('workerIdName')]",
+   "location": "[parameters('location')]",
+   "tags": "[variables('tags')]"
+  },
+  {
+   "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+   "apiVersion": "2023-01-31",
+   "name": "[variables('maintIdName')]",
+   "location": "[parameters('location')]",
+   "tags": "[variables('tags')]"
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-quarantine')]",
+   "name": "[guid(concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-quarantine'), variables('workerId'), '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('stName'), 'default', 'holo-quarantine')]",
+    "[variables('workerId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1')]",
+    "principalId": "[reference(variables('workerId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-processing')]",
+   "name": "[guid(concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-processing'), variables('workerId'), 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('stName'), 'default', 'holo-processing')]",
+    "[variables('workerId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+    "principalId": "[reference(variables('workerId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-published')]",
+   "name": "[guid(concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-published'), variables('workerId'), 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('stName'), 'default', 'holo-published')]",
+    "[variables('workerId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+    "principalId": "[reference(variables('workerId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-quarantine')]",
+   "name": "[guid(concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-quarantine'), variables('maintId'), 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('stName'), 'default', 'holo-quarantine')]",
+    "[variables('maintId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+    "principalId": "[reference(variables('maintId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-processing')]",
+   "name": "[guid(concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-processing'), variables('maintId'), 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('stName'), 'default', 'holo-processing')]",
+    "[variables('maintId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+    "principalId": "[reference(variables('maintId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-published')]",
+   "name": "[guid(concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-published'), variables('maintId'), 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('stName'), 'default', 'holo-published')]",
+    "[variables('maintId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+    "principalId": "[reference(variables('maintId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-quarantine')]",
+   "name": "[guid(concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-quarantine'), parameters('webPrincipalId'), 'web-quarantine')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('stName'), 'default', 'holo-quarantine')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]",
+    "principalId": "[parameters('webPrincipalId')]",
+    "principalType": "ServicePrincipal"
+   },
+   "condition": "[not(empty(parameters('webPrincipalId')))]"
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-published')]",
+   "name": "[guid(concat('Microsoft.Storage/storageAccounts/', variables('stName'), '/blobServices/default/containers/holo-published'), parameters('webPrincipalId'), 'web-published-read')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', variables('stName'), 'default', 'holo-published')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1')]",
+    "principalId": "[parameters('webPrincipalId')]",
+    "principalType": "ServicePrincipal"
+   },
+   "condition": "[not(empty(parameters('webPrincipalId')))]"
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
+   "name": "[guid(concat('Microsoft.ContainerRegistry/registries/', variables('acrName')), variables('workerId'), '7f951dda-4ed3-4680-a7ca-43fe172d538d')]",
+   "dependsOn": [
+    "[variables('workerId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')]",
+    "principalId": "[reference(variables('workerId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/database-app-url')]",
+   "name": "[guid(concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/database-app-url'), variables('workerId'), '4633458b-17de-408a-b874-0445c86b69e6')]",
+   "dependsOn": [
+    "[variables('workerId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]",
+    "principalId": "[reference(variables('workerId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/rate-limit-salt')]",
+   "name": "[guid(concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/rate-limit-salt'), variables('workerId'), '4633458b-17de-408a-b874-0445c86b69e6')]",
+   "dependsOn": [
+    "[variables('workerId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]",
+    "principalId": "[reference(variables('workerId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "condition": "[variables('pilotWired')]",
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/holowish-pilot-account')]",
+   "name": "[guid(concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/holowish-pilot-account'), variables('workerId'), '4633458b-17de-408a-b874-0445c86b69e6')]",
+   "dependsOn": [
+    "[variables('workerId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]",
+    "principalId": "[reference(variables('workerId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.ContainerRegistry/registries/', variables('acrName'))]",
+   "name": "[guid(concat('Microsoft.ContainerRegistry/registries/', variables('acrName')), variables('maintId'), '7f951dda-4ed3-4680-a7ca-43fe172d538d')]",
+   "dependsOn": [
+    "[variables('maintId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '7f951dda-4ed3-4680-a7ca-43fe172d538d')]",
+    "principalId": "[reference(variables('maintId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/database-app-url')]",
+   "name": "[guid(concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/database-app-url'), variables('maintId'), '4633458b-17de-408a-b874-0445c86b69e6')]",
+   "dependsOn": [
+    "[variables('maintId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]",
+    "principalId": "[reference(variables('maintId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.Authorization/roleAssignments",
+   "apiVersion": "2022-04-01",
+   "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/rate-limit-salt')]",
+   "name": "[guid(concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/rate-limit-salt'), variables('maintId'), '4633458b-17de-408a-b874-0445c86b69e6')]",
+   "dependsOn": [
+    "[variables('maintId')]"
+   ],
+   "properties": {
+    "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')]",
+    "principalId": "[reference(variables('maintId'), '2023-01-31').principalId]",
+    "principalType": "ServicePrincipal"
+   }
+  },
+  {
+   "type": "Microsoft.App/jobs",
+   "apiVersion": "2024-03-01",
+   "name": "[concat('caj-mawica-', variables('short'), '-holo-worker')]",
+   "location": "[parameters('location')]",
+   "tags": "[variables('tags')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
+    "[variables('workerId')]"
+   ],
+   "identity": {
+    "type": "UserAssigned",
+    "userAssignedIdentities": {
+     "[variables('workerId')]": {}
+    }
+   },
+   "properties": {
+    "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
+    "workloadProfileName": "Consumption",
+    "configuration": "[union(createObject('registries', createArray(createObject('server', concat(variables('acrName'), '.azurecr.io'), 'identity', variables('workerId'))), 'secrets', createArray(createObject('name', 'database-app-url', 'keyVaultUrl', concat(variables('kvUri'), 'database-app-url'), 'identity', variables('workerId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('workerId')), if(variables('pilotWired'), createObject('name', 'holowish-pilot-account', 'keyVaultUrl', concat(variables('kvUri'), 'holowish-pilot-account'), 'identity', variables('workerId')), createObject('name', 'holowish-pilot-account', 'value', 'none'))), 'replicaTimeout', 1800, 'replicaRetryLimit', 0), if(parameters('enableSchedules'), createObject('triggerType', 'Schedule', 'scheduleTriggerConfig', createObject('cronExpression', parameters('workerCron'), 'parallelism', 1, 'replicaCompletionCount', 1)), createObject('triggerType', 'Manual', 'manualTriggerConfig', createObject('parallelism', 1, 'replicaCompletionCount', 1))))]",
+    "template": {
+     "containers": [
+      {
+       "name": "job",
+       "image": "[parameters('workerImage')]",
+       "command": "[variables('tsx')]",
+       "args": [
+        "scripts/holowish-worker.mts",
+        "drain",
+        "--max-jobs",
+        "2"
+       ],
+       "resources": {
+        "cpu": 2.0,
+        "memory": "4Gi"
+       },
+       "env": [
+        {
+         "name": "NODE_ENV",
+         "value": "production"
+        },
+        {
+         "name": "MAWICA_DEPLOY_ENV",
+         "value": "[parameters('environmentName')]"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_STORAGE_ACCOUNT",
+         "value": "[variables('stName')]"
+        },
+        {
+         "name": "AZURE_CLIENT_ID",
+         "value": "[reference(variables('workerId'), '2023-01-31').clientId]"
+        },
+        {
+         "name": "DATABASE_URL",
+         "secretRef": "database-app-url"
+        },
+        {
+         "name": "DATABASE_POOL_MAX",
+         "value": "2"
+        },
+        {
+         "name": "RATE_LIMIT_SALT",
+         "secretRef": "rate-limit-salt"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_TMP",
+         "value": "/tmp"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_PROCESSING",
+         "value": "[parameters('processing')]"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_MODELS",
+         "value": "/models"
+        },
+        {
+         "name": "NEXT_PUBLIC_SITE_URL",
+         "value": "[if(equals(parameters('environmentName'), 'production'), 'https://www.mawica.com', 'https://staging.mawica.com')]"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_PILOT",
+         "value": "[parameters('pilot')]"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_PILOT_ACCOUNT",
+         "secretRef": "holowish-pilot-account"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_PILOT_UNTIL",
+         "value": "[parameters('pilotUntil')]"
+        }
+       ],
+       "volumeMounts": [
+        {
+         "volumeName": "scratch",
+         "mountPath": "/tmp"
+        }
+       ]
+      }
+     ],
+     "volumes": [
+      {
+       "name": "scratch",
+       "storageType": "EmptyDir"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "Microsoft.App/jobs",
+   "apiVersion": "2024-03-01",
+   "name": "[concat('caj-mawica-', variables('short'), '-holo-maint')]",
+   "location": "[parameters('location')]",
+   "tags": "[variables('tags')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
+    "[variables('maintId')]"
+   ],
+   "identity": {
+    "type": "UserAssigned",
+    "userAssignedIdentities": {
+     "[variables('maintId')]": {}
+    }
+   },
+   "properties": {
+    "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
+    "workloadProfileName": "Consumption",
+    "configuration": "[union(createObject('registries', createArray(createObject('server', concat(variables('acrName'), '.azurecr.io'), 'identity', variables('maintId'))), 'secrets', createArray(createObject('name', 'database-app-url', 'keyVaultUrl', concat(variables('kvUri'), 'database-app-url'), 'identity', variables('maintId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('maintId'))), 'replicaTimeout', 900, 'replicaRetryLimit', 0), if(parameters('enableSchedules'), createObject('triggerType', 'Schedule', 'scheduleTriggerConfig', createObject('cronExpression', '*/10 * * * *', 'parallelism', 1, 'replicaCompletionCount', 1)), createObject('triggerType', 'Manual', 'manualTriggerConfig', createObject('parallelism', 1, 'replicaCompletionCount', 1))))]",
+    "template": {
+     "containers": [
+      {
+       "name": "job",
+       "image": "[parameters('workerImage')]",
+       "command": "[variables('tsx')]",
+       "args": [
+        "scripts/holowish-maintenance.mts",
+        "routine",
+        "--allow-production"
+       ],
+       "resources": {
+        "cpu": 0.25,
+        "memory": "0.5Gi"
+       },
+       "env": [
+        {
+         "name": "NODE_ENV",
+         "value": "production"
+        },
+        {
+         "name": "MAWICA_DEPLOY_ENV",
+         "value": "[parameters('environmentName')]"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_STORAGE_ACCOUNT",
+         "value": "[variables('stName')]"
+        },
+        {
+         "name": "AZURE_CLIENT_ID",
+         "value": "[reference(variables('maintId'), '2023-01-31').clientId]"
+        },
+        {
+         "name": "DATABASE_URL",
+         "secretRef": "database-app-url"
+        },
+        {
+         "name": "DATABASE_POOL_MAX",
+         "value": "2"
+        },
+        {
+         "name": "RATE_LIMIT_SALT",
+         "secretRef": "rate-limit-salt"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_TMP",
+         "value": "/tmp"
+        }
+       ],
+       "volumeMounts": [
+        {
+         "volumeName": "scratch",
+         "mountPath": "/tmp"
+        }
+       ]
+      }
+     ],
+     "volumes": [
+      {
+       "name": "scratch",
+       "storageType": "EmptyDir"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "type": "Microsoft.App/jobs",
+   "apiVersion": "2024-03-01",
+   "name": "[concat('caj-mawica-', variables('short'), '-holo-reconcile')]",
+   "location": "[parameters('location')]",
+   "tags": "[variables('tags')]",
+   "dependsOn": [
+    "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
+    "[variables('maintId')]"
+   ],
+   "identity": {
+    "type": "UserAssigned",
+    "userAssignedIdentities": {
+     "[variables('maintId')]": {}
+    }
+   },
+   "properties": {
+    "environmentId": "[resourceId('Microsoft.App/managedEnvironments', variables('envName'))]",
+    "workloadProfileName": "Consumption",
+    "configuration": "[union(createObject('registries', createArray(createObject('server', concat(variables('acrName'), '.azurecr.io'), 'identity', variables('maintId'))), 'secrets', createArray(createObject('name', 'database-app-url', 'keyVaultUrl', concat(variables('kvUri'), 'database-app-url'), 'identity', variables('maintId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('maintId'))), 'replicaTimeout', 1800, 'replicaRetryLimit', 0), if(parameters('enableSchedules'), createObject('triggerType', 'Schedule', 'scheduleTriggerConfig', createObject('cronExpression', '17 * * * *', 'parallelism', 1, 'replicaCompletionCount', 1)), createObject('triggerType', 'Manual', 'manualTriggerConfig', createObject('parallelism', 1, 'replicaCompletionCount', 1))))]",
+    "template": {
+     "containers": [
+      {
+       "name": "job",
+       "image": "[parameters('workerImage')]",
+       "command": "[variables('tsx')]",
+       "args": [
+        "scripts/holowish-maintenance.mts",
+        "reconcile",
+        "--allow-production"
+       ],
+       "resources": {
+        "cpu": 0.25,
+        "memory": "0.5Gi"
+       },
+       "env": [
+        {
+         "name": "NODE_ENV",
+         "value": "production"
+        },
+        {
+         "name": "MAWICA_DEPLOY_ENV",
+         "value": "[parameters('environmentName')]"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_STORAGE_ACCOUNT",
+         "value": "[variables('stName')]"
+        },
+        {
+         "name": "AZURE_CLIENT_ID",
+         "value": "[reference(variables('maintId'), '2023-01-31').clientId]"
+        },
+        {
+         "name": "DATABASE_URL",
+         "secretRef": "database-app-url"
+        },
+        {
+         "name": "DATABASE_POOL_MAX",
+         "value": "2"
+        },
+        {
+         "name": "RATE_LIMIT_SALT",
+         "secretRef": "rate-limit-salt"
+        },
+        {
+         "name": "MAWICA_HOLOWISH_TMP",
+         "value": "/tmp"
+        }
+       ],
+       "volumeMounts": [
+        {
+         "volumeName": "scratch",
+         "mountPath": "/tmp"
+        }
+       ]
+      }
+     ],
+     "volumes": [
+      {
+       "name": "scratch",
+       "storageType": "EmptyDir"
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "outputs": {
+  "storageAccount": {
+   "type": "string",
+   "value": "[variables('stName')]"
+  },
+  "workerPrincipalId": {
+   "type": "string",
+   "value": "[reference(variables('workerId'), '2023-01-31').principalId]"
+  }
+ }
+}

@@ -187,6 +187,23 @@
         "description": "The one release setting (MAWICA_RELEASE, read by the app at request time; src/modules/release). beta: not indexed (robots.txt Disallow, empty sitemap, X-Robots-Tag on every response) and the Beta label. public: marketing pages indexable, sitemap listed, cards/account/sign-in/lab/API noindex, no Beta label. prod.sh sets public only with PUBLIC=yes."
       }
     },
+    "holowishPilot": {
+      "type": "string",
+      "defaultValue": "absent",
+      "allowedValues": ["absent", "off", "on"],
+      "metadata": { "description": "HoloWish private production pilot (TEMPORARY; src/modules/holowish/pilot-config.ts). absent (default): no HoloWish setting, secret or grant exists. on: the ONE account in the Key Vault secret holowish-pilot-account may create HoloWish cards. off: the kill switch (creation, upload and processing closed; the account can still open and delete its cards)." }
+    },
+    "holowishPilotUntil": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": { "description": "Last day of the pilot, YYYY-MM-DD (UTC), at most 90 days ahead. The app closes the pilot by itself afterwards; empty means closed." }
+    },
+    "holowishPilotSharing": {
+      "type": "string",
+      "defaultValue": "off",
+      "allowedValues": ["off", "on"],
+      "metadata": { "description": "on: anyone with the link may watch the pilot account's published cards. Needs its own owner approval." }
+    },
     "sharePreviews": {
       "type": "string",
       "defaultValue": "0",
@@ -288,6 +305,16 @@
       "pg-migrate-password",
       "database-app-url",
       "database-migrate-url"
+    ],
+    "holowishWired": "[and(not(equals(parameters('holowishPilot'), 'absent')), contains(parameters('existingSecrets'), 'holowish-pilot-account'))]",
+    "holowishSecretGrants": [{ "identity": "id-mawica-prd-app", "secret": "holowish-pilot-account" }],
+    "holowishEnv": [
+      { "name": "MAWICA_HOLOWISH_PILOT", "value": "[parameters('holowishPilot')]" },
+      { "name": "MAWICA_HOLOWISH_PILOT_ACCOUNT", "secretRef": "holowish-pilot-account" },
+      { "name": "MAWICA_HOLOWISH_PILOT_UNTIL", "value": "[if(empty(parameters('holowishPilotUntil')), 'none', parameters('holowishPilotUntil'))]" },
+      { "name": "MAWICA_HOLOWISH_PILOT_SHARING", "value": "[parameters('holowishPilotSharing')]" },
+      { "name": "MAWICA_HOLOWISH_UPLOADS", "value": "[parameters('holowishPilot')]" },
+      { "name": "MAWICA_HOLOWISH_STORAGE_ACCOUNT", "value": "[concat('stholoprd', variables('suffix'))]" }
     ],
     "liveBilling": "[and(not(empty(parameters('stripeLiveAccount'))), contains(parameters('existingSecrets'), 'stripe-secret-key'), contains(parameters('existingSecrets'), 'stripe-webhook-secret'))]",
     "billingSecretGrants": [
@@ -484,6 +511,23 @@
         "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('secretGrants')[copyIndex()].identity), '2023-01-31').principalId]",
         "principalType": "ServicePrincipal",
         "description": "[concat('Read this one secret only (', variables('secretGrants')[copyIndex()].identity, ').')]"
+      }
+    },
+    {
+      "copy": {
+        "name": "holowishSecretGrants",
+        "count": "[length(variables('holowishSecretGrants'))]"
+      },
+      "condition": "[variables('holowishWired')]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), variables('holowishSecretGrants')[copyIndex()].secret), variables('holowishSecretGrants')[copyIndex()].identity, variables('kvSecretsUser'))]",
+      "scope": "[concat('Microsoft.KeyVault/vaults/', variables('kvName'), '/secrets/', variables('holowishSecretGrants')[copyIndex()].secret)]",
+      "properties": {
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('kvSecretsUser'))]",
+        "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', variables('holowishSecretGrants')[copyIndex()].identity), '2023-01-31').principalId]",
+        "principalType": "ServicePrincipal",
+        "description": "[concat('HoloWish pilot: read this one secret only (', variables('holowishSecretGrants')[copyIndex()].identity, ').')]"
       }
     },
     {
@@ -721,6 +765,7 @@
       "dependsOn": [
         "[resourceId('Microsoft.KeyVault/vaults/secrets', variables('kvName'), 'database-app-url')]",
         "secretGrants",
+        "holowishSecretGrants",
         "billingSecretGrants",
         "appAcrPull"
       ],
@@ -736,7 +781,7 @@
           ],
           "activeRevisionsMode": "[if(empty(parameters('liveRevision')), 'Single', 'Multiple')]",
           "ingress": "[union(createObject('external', true(), 'targetPort', 8080, 'transport', 'auto', 'allowInsecure', false()), if(empty(parameters('customDomainName')), createObject(), createObject('customDomains', variables('customDomains'))), if(empty(parameters('ingressAllowCidrs')), createObject(), createObject('ipSecurityRestrictions', variables('ipRules'))), createObject('traffic', if(empty(parameters('liveRevision')), createArray(createObject('latestRevision', true(), 'weight', 100)), createArray(createObject('revisionName', parameters('liveRevision'), 'weight', 100)))))]",
-          "secrets": "[concat(createArray(createObject('name', 'database-app-url', 'keyVaultUrl', variables('kvSecret').app, 'identity', variables('appId')), createObject('name', 'better-auth-secret', 'keyVaultUrl', concat(variables('kvUri'), 'better-auth-secret'), 'identity', variables('appId')), createObject('name', 'welcome-pepper', 'keyVaultUrl', concat(variables('kvUri'), 'welcome-pepper'), 'identity', variables('appId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('appId'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'resend-api-key', 'keyVaultUrl', concat(variables('kvUri'), 'resend-api-key'), 'identity', variables('appId'))), createArray()), if(parameters('betaAllowlistReady'), createArray(createObject('name', 'beta-tester-allowlist', 'keyVaultUrl', concat(variables('kvUri'), 'beta-tester-allowlist'), 'identity', variables('appId'))), createArray()), if(contains(parameters('existingSecrets'), 'turnstile-secret-key'), createArray(createObject('name', 'turnstile-secret-key', 'keyVaultUrl', concat(variables('kvUri'), 'turnstile-secret-key'), 'identity', variables('appId'))), createArray()), if(variables('liveBilling'), createArray(createObject('name', 'stripe-secret-key', 'keyVaultUrl', concat(variables('kvUri'), 'stripe-secret-key'), 'identity', variables('appId')), createObject('name', 'stripe-webhook-secret', 'keyVaultUrl', concat(variables('kvUri'), 'stripe-webhook-secret'), 'identity', variables('appId'))), createArray()), if(and(variables('liveBilling'), contains(parameters('existingSecrets'), 'purchase-allowlist')), createArray(createObject('name', 'purchase-allowlist', 'keyVaultUrl', concat(variables('kvUri'), 'purchase-allowlist'), 'identity', variables('appId'))), createArray()))]"
+          "secrets": "[concat(createArray(createObject('name', 'database-app-url', 'keyVaultUrl', variables('kvSecret').app, 'identity', variables('appId')), createObject('name', 'better-auth-secret', 'keyVaultUrl', concat(variables('kvUri'), 'better-auth-secret'), 'identity', variables('appId')), createObject('name', 'welcome-pepper', 'keyVaultUrl', concat(variables('kvUri'), 'welcome-pepper'), 'identity', variables('appId')), createObject('name', 'rate-limit-salt', 'keyVaultUrl', concat(variables('kvUri'), 'rate-limit-salt'), 'identity', variables('appId'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'resend-api-key', 'keyVaultUrl', concat(variables('kvUri'), 'resend-api-key'), 'identity', variables('appId'))), createArray()), if(parameters('betaAllowlistReady'), createArray(createObject('name', 'beta-tester-allowlist', 'keyVaultUrl', concat(variables('kvUri'), 'beta-tester-allowlist'), 'identity', variables('appId'))), createArray()), if(contains(parameters('existingSecrets'), 'turnstile-secret-key'), createArray(createObject('name', 'turnstile-secret-key', 'keyVaultUrl', concat(variables('kvUri'), 'turnstile-secret-key'), 'identity', variables('appId'))), createArray()), if(variables('liveBilling'), createArray(createObject('name', 'stripe-secret-key', 'keyVaultUrl', concat(variables('kvUri'), 'stripe-secret-key'), 'identity', variables('appId')), createObject('name', 'stripe-webhook-secret', 'keyVaultUrl', concat(variables('kvUri'), 'stripe-webhook-secret'), 'identity', variables('appId'))), createArray()), if(and(variables('liveBilling'), contains(parameters('existingSecrets'), 'purchase-allowlist')), createArray(createObject('name', 'purchase-allowlist', 'keyVaultUrl', concat(variables('kvUri'), 'purchase-allowlist'), 'identity', variables('appId'))), createArray()), if(variables('holowishWired'), createArray(createObject('name', 'holowish-pilot-account', 'keyVaultUrl', concat(variables('kvUri'), 'holowish-pilot-account'), 'identity', variables('appId'))), createArray()))]"
         },
         "template": {
           "containers": [
@@ -747,7 +792,7 @@
                 "cpu": 0.5,
                 "memory": "1Gi"
               },
-              "env": "[concat(createArray(createObject('name', 'NODE_ENV', 'value', 'production'), createObject('name', 'HOSTNAME', 'value', '0.0.0.0'), createObject('name', 'PORT', 'value', '8080'), createObject('name', 'DATABASE_URL', 'secretRef', 'database-app-url'), createObject('name', 'DATABASE_POOL_MAX', 'value', '5'), createObject('name', 'BETTER_AUTH_SECRET', 'secretRef', 'better-auth-secret'), createObject('name', 'WELCOME_PEPPER', 'secretRef', 'welcome-pepper'), createObject('name', 'RATE_LIMIT_SALT', 'secretRef', 'rate-limit-salt')), createArray(createObject('name', 'NEXT_PUBLIC_SITE_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl'))), createObject('name', 'BETTER_AUTH_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl')))), createArray(createObject('name', 'MAWICA_DEPLOY_ENV', 'value', 'production'), createObject('name', 'TRUSTED_PROXY_HOPS', 'value', '1'), createObject('name', 'EMAIL_PROVIDER', 'value', parameters('emailProvider')), createObject('name', 'MAWICA_DISABLE_EXTERNAL_EMAIL', 'value', parameters('disableExternalEmail')), createObject('name', 'EMAIL_DELIVERY_ENABLED', 'value', parameters('emailDeliveryEnabled'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'EMAIL_FROM_AUTH', 'value', parameters('emailFromAuth')), createObject('name', 'RESEND_API_KEY', 'secretRef', 'resend-api-key')), createArray()), if(or(empty(parameters('moderationNotifyEmail')), not(equals(parameters('emailProvider'), 'resend'))), createArray(), createArray(createObject('name', 'MODERATION_NOTIFY_EMAIL', 'value', parameters('moderationNotifyEmail')))), if(empty(parameters('authTrustedOrigins')), createArray(), createArray(createObject('name', 'AUTH_TRUSTED_ORIGINS', 'value', parameters('authTrustedOrigins')))), if(parameters('betaAllowlistReady'), createArray(createObject('name', 'MAWICA_BETA_ALLOWLIST', 'secretRef', 'beta-tester-allowlist')), createArray()), createArray(createObject('name', 'MAWICA_REGISTRATION_MODE', 'value', parameters('registrationMode')), createObject('name', 'MAWICA_RELEASE', 'value', parameters('releaseMode')), createObject('name', 'TURNSTILE_ENABLED', 'value', parameters('turnstileEnabled'))), if(and(contains(parameters('existingSecrets'), 'turnstile-secret-key'), not(empty(parameters('turnstileSiteKey')))), createArray(createObject('name', 'TURNSTILE_SITE_KEY', 'value', parameters('turnstileSiteKey')), createObject('name', 'TURNSTILE_SECRET_KEY', 'secretRef', 'turnstile-secret-key')), createArray()), if(equals(parameters('restoreLock'), '1'), createArray(createObject('name', 'MAWICA_RESTORE_LOCK', 'value', '1')), createArray()), if(equals(parameters('sharePreviews'), '1'), createArray(createObject('name', 'MAWICA_SHARE_PREVIEWS', 'value', '1')), createArray()), if(variables('liveBilling'), createArray(createObject('name', 'STRIPE_SECRET_KEY', 'secretRef', 'stripe-secret-key'), createObject('name', 'STRIPE_WEBHOOK_SECRET', 'secretRef', 'stripe-webhook-secret'), createObject('name', 'MAWICA_STRIPE_LIVE_ACCOUNT', 'value', parameters('stripeLiveAccount')), createObject('name', 'MAWICA_STRIPE_LIVE_PRICE_IDS', 'value', parameters('stripeLivePriceIds')), createObject('name', 'MAWICA_NEW_PURCHASES', 'value', parameters('newPurchases'))), createArray()), if(and(variables('liveBilling'), contains(parameters('existingSecrets'), 'purchase-allowlist')), createArray(createObject('name', 'MAWICA_PURCHASE_ALLOWLIST', 'secretRef', 'purchase-allowlist')), createArray()), if(and(variables('liveBilling'), not(empty(parameters('stripePortalConfigurationId')))), createArray(createObject('name', 'STRIPE_PORTAL_CONFIGURATION_ID', 'value', parameters('stripePortalConfigurationId'))), createArray()))]",
+              "env": "[concat(createArray(createObject('name', 'NODE_ENV', 'value', 'production'), createObject('name', 'HOSTNAME', 'value', '0.0.0.0'), createObject('name', 'PORT', 'value', '8080'), createObject('name', 'DATABASE_URL', 'secretRef', 'database-app-url'), createObject('name', 'DATABASE_POOL_MAX', 'value', '5'), createObject('name', 'BETTER_AUTH_SECRET', 'secretRef', 'better-auth-secret'), createObject('name', 'WELCOME_PEPPER', 'secretRef', 'welcome-pepper'), createObject('name', 'RATE_LIMIT_SALT', 'secretRef', 'rate-limit-salt')), createArray(createObject('name', 'NEXT_PUBLIC_SITE_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl'))), createObject('name', 'BETTER_AUTH_URL', 'value', if(empty(parameters('siteUrl')), concat('https://', variables('appName'), '.', reference(resourceId('Microsoft.App/managedEnvironments', variables('envName')), '2024-03-01').defaultDomain), parameters('siteUrl')))), createArray(createObject('name', 'MAWICA_DEPLOY_ENV', 'value', 'production'), createObject('name', 'TRUSTED_PROXY_HOPS', 'value', '1'), createObject('name', 'EMAIL_PROVIDER', 'value', parameters('emailProvider')), createObject('name', 'MAWICA_DISABLE_EXTERNAL_EMAIL', 'value', parameters('disableExternalEmail')), createObject('name', 'EMAIL_DELIVERY_ENABLED', 'value', parameters('emailDeliveryEnabled'))), if(equals(parameters('emailProvider'), 'resend'), createArray(createObject('name', 'EMAIL_FROM_AUTH', 'value', parameters('emailFromAuth')), createObject('name', 'RESEND_API_KEY', 'secretRef', 'resend-api-key')), createArray()), if(or(empty(parameters('moderationNotifyEmail')), not(equals(parameters('emailProvider'), 'resend'))), createArray(), createArray(createObject('name', 'MODERATION_NOTIFY_EMAIL', 'value', parameters('moderationNotifyEmail')))), if(empty(parameters('authTrustedOrigins')), createArray(), createArray(createObject('name', 'AUTH_TRUSTED_ORIGINS', 'value', parameters('authTrustedOrigins')))), if(parameters('betaAllowlistReady'), createArray(createObject('name', 'MAWICA_BETA_ALLOWLIST', 'secretRef', 'beta-tester-allowlist')), createArray()), createArray(createObject('name', 'MAWICA_REGISTRATION_MODE', 'value', parameters('registrationMode')), createObject('name', 'MAWICA_RELEASE', 'value', parameters('releaseMode')), createObject('name', 'TURNSTILE_ENABLED', 'value', parameters('turnstileEnabled'))), if(and(contains(parameters('existingSecrets'), 'turnstile-secret-key'), not(empty(parameters('turnstileSiteKey')))), createArray(createObject('name', 'TURNSTILE_SITE_KEY', 'value', parameters('turnstileSiteKey')), createObject('name', 'TURNSTILE_SECRET_KEY', 'secretRef', 'turnstile-secret-key')), createArray()), if(equals(parameters('restoreLock'), '1'), createArray(createObject('name', 'MAWICA_RESTORE_LOCK', 'value', '1')), createArray()), if(equals(parameters('sharePreviews'), '1'), createArray(createObject('name', 'MAWICA_SHARE_PREVIEWS', 'value', '1')), createArray()), if(variables('liveBilling'), createArray(createObject('name', 'STRIPE_SECRET_KEY', 'secretRef', 'stripe-secret-key'), createObject('name', 'STRIPE_WEBHOOK_SECRET', 'secretRef', 'stripe-webhook-secret'), createObject('name', 'MAWICA_STRIPE_LIVE_ACCOUNT', 'value', parameters('stripeLiveAccount')), createObject('name', 'MAWICA_STRIPE_LIVE_PRICE_IDS', 'value', parameters('stripeLivePriceIds')), createObject('name', 'MAWICA_NEW_PURCHASES', 'value', parameters('newPurchases'))), createArray()), if(and(variables('liveBilling'), contains(parameters('existingSecrets'), 'purchase-allowlist')), createArray(createObject('name', 'MAWICA_PURCHASE_ALLOWLIST', 'secretRef', 'purchase-allowlist')), createArray()), if(and(variables('liveBilling'), not(empty(parameters('stripePortalConfigurationId')))), createArray(createObject('name', 'STRIPE_PORTAL_CONFIGURATION_ID', 'value', parameters('stripePortalConfigurationId'))), createArray()), if(variables('holowishWired'), concat(variables('holowishEnv'), createArray(createObject('name', 'AZURE_CLIENT_ID', 'value', reference(variables('appId'), '2023-01-31').clientId))), createArray()))]",
               "probes": [
                 {
                   "type": "Startup",

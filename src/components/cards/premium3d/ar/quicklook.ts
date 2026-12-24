@@ -58,10 +58,10 @@ export async function exportCardUSDZ(key: ArKey, wish: WishText, { reduced = fal
  * Opens a USDZ in AR Quick Look. Safari only does this for a link with rel="ar" that contains an image. The banner shows the Mawica ending; tapping
  * its button sends a message event to the returned link (the caller listens, then removes the link). The banner text is fixed and holds no personal data.
  */
-export function openQuickLook(url: string) {
+export function openQuickLook(url: string, banner: { checkoutTitle: string; checkoutSubtitle: string; callToAction: string } = { checkoutTitle: "mawica.", checkoutSubtitle: "Send your feelings to others", callToAction: "Read your card" }) {
   const a = document.createElement("a");
   a.rel = "ar";
-  a.href = `${url}#${new URLSearchParams({ checkoutTitle: "mawica.", checkoutSubtitle: "Send your feelings to others", callToAction: "Read your card" }).toString().replace(/\+/g, "%20")}`;
+  a.href = `${url}#${new URLSearchParams(banner).toString().replace(/\+/g, "%20")}`;
   a.appendChild(document.createElement("img"));
   a.style.display = "none"; document.body.appendChild(a); // stays in the page: Quick Look reports its banner button tap to this element
   a.click();

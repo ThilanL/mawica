@@ -103,7 +103,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - name: Install dependencies (onnxruntime-node's optional CUDA download skipped; its CPU runtime is in the npm package)
+        run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - run: npm run build
       - name: Mawica Stripe secret scan (source and client bundle)
         run: node scripts/scan-stripe-secrets.mjs

@@ -1,0 +1,70 @@
+# HoloWish isolated media worker image (HW4-B3; AI matting and hologram renditions HW4-B4). PREPARED, NOT DEPLOYED: no registry push and no Azure resource exists for it.
+#   docker build -f Dockerfile.holowish-worker -t mawica-holowish-worker .
+#   docker run --rm --network none --read-only --tmpfs /tmp:rw,size=512m mawica-holowish-worker \
+#     node_modules/.bin/tsx --conditions=react-server scripts/holowish-worker.mts selftest
+# One image, two commands: scripts/holowish-worker.mts (processing: once | drain | loop | selftest) and scripts/holowish-maintenance.mts
+# (routine | reconcile | ...). It is deliberately separate from the web image: FFmpeg never ships in, or runs beside, the Next.js server.
+# No secrets are baked in; DATABASE_URL comes from a Key Vault reference and storage access from the job's managed identity.
+
+# Same base as the other Mawica images (ECR Public mirror of docker.io/library/node:24-bookworm-slim). Overridable only so a local
+# validation build can use an already-cached copy of the same official image (--build-arg NODE_IMAGE=node:24-bookworm-slim).
+ARG NODE_IMAGE=public.ecr.aws/docker/library/node:24-bookworm-slim
+# The full image of the same official Node release, used ONLY as the source of its Debian CA bundle (below).
+ARG NODE_FULL_IMAGE=public.ecr.aws/docker/library/node:24-bookworm
+FROM ${NODE_FULL_IMAGE} AS ca-bundle
+
+# apt over HTTPS to the same official Debian mirror (HW4-B4). Some networks refuse plain-HTTP apt traffic (HW4-B3 build: "403 header
+# 'Content-Type' value denied"). Only the transport changes: apt still verifies every InRelease signature against the image's Debian
+# archive keyring and every package against the signed indices; no mirror, key or verification setting is added or relaxed. The slim image
+# has no CA bundle, so the official full image's (Debian ca-certificates) is copied in; installing ca-certificates then replaces it.
+FROM ${NODE_IMAGE} AS apt-https
+COPY --from=ca-bundle /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+RUN sed -i 's#http://deb.debian.org/#https://deb.debian.org/#g' /etc/apt/sources.list.d/debian.sources \
+ && ! grep -q '^URIs: http://' /etc/apt/sources.list.d/debian.sources \
+ && grep -q '^Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg' /etc/apt/sources.list.d/debian.sources
+
+FROM apt-https AS tls-base
+RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
+
+FROM tls-base AS deps
+WORKDIR /app
+COPY package.json package-lock.json prisma.config.ts ./
+COPY prisma ./prisma
+COPY src/lib/db-guard.ts ./src/lib/db-guard.ts
+# onnxruntime-node: the CPU runtime ships inside its lockfile-verified npm package; its postinstall would otherwise try to download optional
+# CUDA providers from NuGet (unpinned, and no GPU is used), so it is skipped.
+ENV ONNXRUNTIME_NODE_INSTALL=skip
+RUN npm ci --no-audit --no-fund
+
+# Runtime closure of the two entry points only (scripts/docker/runtime-closure.mjs, lockfile-verified), plus tsx which runs them.
+FROM deps AS worker-deps
+COPY tsconfig.json ./
+COPY src ./src
+COPY scripts ./scripts
+RUN npx prisma generate \
+ && node scripts/docker/runtime-closure.mjs --out /out --conditions react-server \
+      --entry scripts/holowish-worker.mts --entry scripts/holowish-maintenance.mts --package tsx --package onnxruntime-node --bin tsx
+# Model weights (HW4-B4): fetched from the pinned Hugging Face commit URLs and verified against the pinned size and SHA-256 (models.ts);
+# a mismatch fails the build. Only the production model ships. The worker re-verifies the file before every inference run.
+RUN node_modules/.bin/tsx scripts/holowish-fetch-models.mts /models modnet && chmod -R a=rX /models
+
+FROM apt-https AS worker
+# Debian's FFmpeg (libx264, libvpx, libdav1d, libopus decoders) and util-linux prlimit for the per-process kernel limits. The build fails
+# if either is missing, so an image without the sandbox can never be produced.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg util-linux ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && ffmpeg -hide_banner -encoders | grep -q libx264 \
+ && test -x /usr/bin/prlimit && test -x /usr/bin/ffprobe
+WORKDIR /app
+COPY --from=worker-deps /out/node_modules ./node_modules
+COPY --from=worker-deps /out/runtime-closure.json ./runtime-closure.json
+COPY package.json tsconfig.json ./
+COPY --from=worker-deps /app/src ./src
+COPY scripts/holowish-worker.mts scripts/holowish-maintenance.mts ./scripts/
+COPY --from=worker-deps /models /models
+# The kernel sandbox is mandatory outside local development (configuredTools refuses "none"); scratch space is the job's ephemeral volume.
+ENV NODE_ENV=production MAWICA_HOLOWISH_SANDBOX=prlimit MAWICA_HOLOWISH_TMP=/tmp MAWICA_HOLOWISH_FFMPEG=/usr/bin/ffmpeg \
+    MAWICA_HOLOWISH_FFPROBE=/usr/bin/ffprobe MAWICA_HOLOWISH_PRLIMIT=/usr/bin/prlimit MAWICA_HOLOWISH_MODELS=/models
+USER node
+CMD ["node_modules/.bin/tsx", "--conditions=react-server", "scripts/holowish-worker.mts", "drain"]

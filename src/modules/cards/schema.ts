@@ -2,7 +2,7 @@ import { removeInvisible } from "@/lib/clean-text";
 import { z } from "zod";
 import { MUSIC_TRACK_IDS } from "@/modules/music/catalogue";
 import { sharePreviewSchema } from "@/modules/share-preview/schema";
-import { RENDERABLE_TEMPLATE_KEYS } from "@/modules/templates/registry";
+import { CARD_TEMPLATE_KEYS } from "@/modules/templates/registry";
 
 export const LIMITS = { name: 40, message: 500 } as const;
 
@@ -17,7 +17,7 @@ const name = (label: string) =>
   z.string({ error: `${label} is required` }).transform(clean(false)).pipe(z.string().min(1, `${label} is required`).max(LIMITS.name, `${label} must be ${LIMITS.name} characters or fewer`));
 
 export const createCardSchema = z.object({
-  templateKey: z.enum(RENDERABLE_TEMPLATE_KEYS, { error: "Choose a card" }),
+  templateKey: z.enum(CARD_TEMPLATE_KEYS, { error: "Choose a card" }), // HoloWish keys parse here; availability.ts decides whether they may be published
   recipientName: name("Recipient name"),
   senderName: name("Your name"),
   message: z

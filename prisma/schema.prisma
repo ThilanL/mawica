@@ -141,6 +141,7 @@ model User {
   scheduledDeliveries ScheduledDelivery[]
   reminderPreference ReminderPreference?
   cardMedia     CardMedia[]
+  holoPilotUses HoloPilotUse[]
   billingCustomers BillingCustomer[]
   suspension    AccountSuspension?
 
@@ -601,6 +602,21 @@ model ReminderPreference {
 /// checks ownership and the card's status. Metadata here; bytes in CardMediaBlob (so a blob store can replace it without touching this table).
 enum MediaKind {
   IMAGE
+  /// HoloWish personalised video (HW4-B2). Bytes never live in PostgreSQL: they are in private Blob storage (src/modules/holowish).
+  HOLO_VIDEO
+}
+
+/// HoloWish media lifecycle (HW4-B2, migration 20261221090000_holowish_media). NULL for IMAGE rows. "Attached" is not a status: it is
+/// cardId IS NOT NULL, which the database allows only for READY media. Transitions are enforced by the card_media_guard trigger:
+/// UPLOADING -> QUARANTINED -> PROCESSING -> READY | FAILED | REJECTED (PROCESSING -> QUARANTINED for a retry; QUARANTINED -> FAILED).
+/// Cancellation and expiry delete the row; a trigger records a HoloMediaTombstone so the private blobs are deleted durably.
+enum HoloMediaStatus {
+  UPLOADING
+  QUARANTINED
+  PROCESSING
+  READY
+  FAILED
+  REJECTED
 }
 
 model CardMedia {
@@ -611,16 +627,135 @@ model CardMedia {
   cardId      String?   @unique @db.Uuid
   card        Card?     @relation(fields: [cardId], references: [id], onDelete: Cascade)
   kind        MediaKind @default(IMAGE)
-  contentType String    @db.VarChar(40)
-  width       Int
-  height      Int
-  byteSize    Int
-  sha256      String    @db.VarChar(64)
+  /// VERIFIED stored-media metadata. Always set for IMAGE (CHECK). For HOLO_VIDEO set only by the processing worker, and required once
+  /// READY: the client's declared type and size live in declared* columns and are never copied here.
+  contentType String?   @db.VarChar(40)
+  width       Int?
+  height      Int?
+  byteSize    Int?
+  sha256      String?   @db.VarChar(64)
   createdAt   DateTime  @default(now()) @db.Timestamptz(3)
   attachedAt  DateTime? @db.Timestamptz(3)
   blob        CardMediaBlob?
 
+  // ---- HoloWish (HW4-B2). All NULL for IMAGE rows (CHECK); required for HOLO_VIDEO rows. ----
+  holoStatus          HoloMediaStatus?
+  /// The tier the customer chose at upload; selects the duration limit (STANDARD 15 s, PREMIUM 30 s). Immutable. Publishing (HW4-B5) must
+  /// require it to equal the template's server-side tier; it never decides a price.
+  holoTier            CardTier?
+  /// Immutable upload generation: the quarantine blob key is <id>/<uploadGeneration>/source.
+  uploadGeneration    String?          @unique @db.Uuid
+  /// Idempotency-Key of the initiation request and sha256 of its canonical body (same key + different body is refused).
+  initKey             String?          @db.VarChar(64)
+  initRequestHash     String?          @db.VarChar(64)
+  /// Client CLAIMS, used only to bound and account the upload. Never trusted as media facts.
+  declaredContentType String?          @db.VarChar(40)
+  declaredByteSize    Int?
+  chunkCount          Int?
+  consentVersion      String?          @db.VarChar(40)
+  consentAt           DateTime?        @db.Timestamptz(3)
+  uploadCompletedAt   DateTime?        @db.Timestamptz(3)
+  statusChangedAt     DateTime?        @db.Timestamptz(3)
+  /// Unattached media is deleted after this instant (UNCLAIMED_MEDIA rule). Attached media follows its card (no automatic expiry).
+  expiresAt           DateTime?        @db.Timestamptz(3)
+  /// Verified by the worker (READY only).
+  durationMs          Int?
+  /// The processing attempt whose renditions were verified; published blob keys are <id>/<publishedAttemptId>/<rendition>.
+  publishedAttemptId  String?          @db.Uuid
+  /// Verified rendition metadata (READY only): { holo, holoLight, flat, poster } each { contentType, byteSize, sha256, width, height }.
+  renditions          Json?
+  /// User-safe failure code (FAILED / REJECTED only). Never tool output.
+  failureCode         String?          @db.VarChar(40)
+  holoChunks          HoloUploadChunk[]
+  holoJob             HoloProcessingJob?
+
+  @@unique([ownerId, initKey])
   @@index([ownerId, createdAt])
+  @@index([kind, expiresAt])
+}
+
+/// Private production pilot usage (HW8-C pilot, temporary): one append-only row per upload started and per card published by the pilot account.
+/// It is the pilot's own entitlement record: no payment, pass, credit, reservation or ledger entry is ever created for a pilot card.
+/// mediaId and cardId are plain ids on purpose: removing the media or card keeps the usage (and the limit) on record.
+model HoloPilotUse {
+  id          BigInt   @id @default(autoincrement())
+  userId      String   @db.Uuid
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// UPLOAD or CARD (CHECK).
+  kind        String   @db.VarChar(10)
+  mediaId     String   @db.Uuid
+  cardId      String?  @db.Uuid
+  requestKey  String   @db.VarChar(64)
+  requestHash String   @db.VarChar(64)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+
+  @@unique([userId, kind, requestKey])
+  @@index([userId, kind, createdAt])
+}
+
+/// One received 4 MiB chunk of a HoloWish upload (HW4-B2). Immutable; insertable only while the media is UPLOADING, with exactly the expected
+/// length for its index (trigger holo_chunk_guard). blockId names the Blob block and embeds the chunk hash, so a retry with different bytes
+/// is a different block and can never be committed in place of the recorded one.
+model HoloUploadChunk {
+  mediaId    String    @db.Uuid
+  media      CardMedia @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+  index      Int
+  byteLength Int
+  sha256     String    @db.VarChar(64)
+  blockId    String    @db.VarChar(64)
+  receivedAt DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@id([mediaId, index])
+}
+
+/// Processing job record (HW4-B2 prepares it; the isolated worker arrives in HW4-B3). One per media row: the primary key makes creation
+/// idempotent, and it is inserted in the same transaction that completes the upload (trigger: media must be QUARANTINED, same generation).
+/// It is also the durable outbox for queue notification: notifiedAt NULL means the wake-up was not confirmed and is re-sent.
+/// attemptId is regenerated on every claim; worker output keys include it, so a stale worker can never overwrite another attempt's output.
+model HoloProcessingJob {
+  mediaId        String    @id @db.Uuid
+  media          CardMedia @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+  generation     String    @db.Uuid
+  attemptId      String?   @db.Uuid
+  attemptCount   Int       @default(0)
+  leaseOwner     String?   @db.VarChar(80)
+  leaseExpiresAt DateTime? @db.Timestamptz(3)
+  nextAttemptAt  DateTime  @default(now()) @db.Timestamptz(3)
+  notifiedAt     DateTime? @db.Timestamptz(3)
+  lastErrorCode  String?   @db.VarChar(40)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+  /// HW4-B3 fencing token: +1 on every claim. Every worker write is accepted only with the current token (SET LOCAL mawica.holo_fence)
+  /// while its lease is unexpired, enforced by trigger, so an expired or stale worker can never finalise or overwrite.
+  fence            BigInt    @default(0)
+  heartbeatAt      DateTime? @db.Timestamptz(3)
+  /// Processing stage reached: QUEUED (nothing verified yet), NORMALISED (validated, normalised intermediate stored; HW4-B3),
+  /// RENDERED (HW4-B4: segmentation and renditions done). Media can become READY only from RENDERED.
+  stage            String    @default("QUEUED") @db.VarChar(24)
+  /// Worker-verified facts and the immutable attempt-scoped key of the normalised intermediate. Not publishable on its own.
+  intermediate     Json?
+  stageCompletedAt DateTime? @db.Timestamptz(3)
+
+  @@index([nextAttemptAt])
+  @@index([notifiedAt, createdAt])
+  @@index([stage, nextAttemptAt])
+}
+
+/// Durable deletion record for HoloWish blobs (HW4-B2). Written by a trigger whenever a HOLO_VIDEO CardMedia row is deleted, by any path
+/// (owner cancel, expiry, retention, card cascade, account deletion), in the same transaction. Blob deletion happens afterwards, outside any
+/// database transaction, and is retried until two passes (separated by the longest worker attempt) find nothing left. No user link.
+model HoloMediaTombstone {
+  id            BigInt    @id @default(autoincrement())
+  mediaId       String    @unique @db.Uuid
+  reason        String    @db.VarChar(40)
+  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
+  passes        Int       @default(0)
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now()) @db.Timestamptz(3)
+  completedAt   DateTime? @db.Timestamptz(3)
+  lastErrorCode String?   @db.VarChar(40)
+
+  @@index([completedAt, nextAttemptAt])
 }
 
 model CardMediaBlob {

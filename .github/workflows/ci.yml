@@ -71,7 +71,10 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
+      - name: Install dependencies (onnxruntime-node's optional CUDA download skipped; its CPU runtime is in the npm package)
+        run: npm ci
+        env:
+          ONNXRUNTIME_NODE_INSTALL: skip
       - name: Create the shadow database (CI service container only)
         run: PGPASSWORD=ci_only_password psql -h 127.0.0.1 -p 5433 -U mawica_app -d mawica_test -c 'CREATE DATABASE mawica_shadow'
       - name: Apply migrations to the CI database
@@ -124,3 +127,35 @@ jobs:
         env:
           PREV: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
         run: bash scripts/ci/container-validation.sh "$PREV"
+
+  holowish-worker:
+    # HW8-B: the HoloWish worker image, built natively on the Linux x64 runner (the architecture Azure Container Apps runs), then its media
+    # self-test with the pinned, checksum-verified model inside the image: no network, read-only root filesystem, bounded /tmp. Builds only;
+    # nothing is pushed and no credential is used.
+    name: holowish worker image (linux/amd64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Git LFS object list (cache key)
+        run: git lfs ls-files --long | cut -d' ' -f1 | sort > .lfs-assets-id
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .git/lfs
+          key: lfs-${{ hashFiles('.lfs-assets-id') }}
+      - name: Git LFS objects (from the cache; fetches only what is missing)
+        run: git lfs pull && rm .lfs-assets-id
+      - name: Build the worker image (linux/amd64)
+        run: docker build --platform linux/amd64 -f Dockerfile.holowish-worker -t mawica-holowish-worker:ci .
+      - name: Image architecture is amd64
+        run: test "$(docker image inspect mawica-holowish-worker:ci --format '{{.Os}}/{{.Architecture}}')" = "linux/amd64"
+      - name: Media self-test (FFmpeg, sandbox limits, real model) without network
+        run: >-
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,size=512m
+          mawica-holowish-worker:ci node_modules/.bin/tsx --conditions=react-server scripts/holowish-worker.mts selftest
+      - name: The web image still contains no FFmpeg or model weights
+        run: |
+          docker build --platform linux/amd64 --target runner --build-arg NEXT_PUBLIC_SITE_URL=https://staging.mawica.com -t mawica-web:ci .
+          ! docker run --rm --entrypoint sh mawica-web:ci -c 'command -v ffmpeg || command -v ffprobe || ls /models' 2>/dev/null

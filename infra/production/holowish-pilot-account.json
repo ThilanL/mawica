@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": { "description": "HoloWish private production pilot (TEMPORARY): the ONE pilot account, '<user id>:<email>', written by prod.sh holowish-pilot-account (hidden prompts, never printed or committed). secureString: not kept in deployment history. Read by id-mawica-prd-app (app.json) and id-mawica-prd-holo-worker (infra/holowish/worker.json) only." },
+  "parameters": { "pilotAccount": { "type": "secureString", "minLength": 40 } },
+  "variables": { "kvName": "[concat('kv-mawica-prd-', take(uniqueString(resourceGroup().id), 5))]" },
+  "resources": [
+    { "type": "Microsoft.KeyVault/vaults/secrets", "apiVersion": "2023-07-01", "name": "[concat(variables('kvName'), '/holowish-pilot-account')]",
+      "properties": { "contentType": "HoloWish private pilot account (user id:email)", "value": "[parameters('pilotAccount')]" } }
+  ]
+}

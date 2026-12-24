@@ -20,8 +20,17 @@ import { PLAN_ENTITLEMENTS } from "@/modules/billing/catalogue";
 export type Tx = Prisma.TransactionClient;
 export type Unit = "TOTAL" | "PREMIUM";
 
+/**
+ * HW7: which premium entitlements may pay for a premium send (decided by the server from the template key: templates/registry.ts
+ * premiumEntitlementPolicy). ANY_PREMIUM is every rule as before. PAID_PREMIUM (HoloWish) accepts only paid entitlements: premium credit of a
+ * live paid subscription (source SUBSCRIPTION_PERIOD, which allowances.ts expires as soon as that membership stops being live), purchased
+ * passes, and a live Unlimited membership. It never selects the welcome gift (WELCOME), internally assigned plan credit (PLAN_PERIOD) or
+ * adjustments (ADJUSTMENT).
+ */
+export type PremiumPolicy = "ANY_PREMIUM" | "PAID_PREMIUM";
+
 export class InsufficientCreditsError extends Error {
-  constructor(public readonly unit: Unit) { super(`Insufficient ${unit} credits`); }
+  constructor(public readonly unit: Unit, public readonly policy: PremiumPolicy = "ANY_PREMIUM") { super(`Insufficient ${unit} credits`); }
 }
 export class IdempotencyKeyReuseError extends Error {
   constructor() { super("Idempotency key was already used with a different request"); }
@@ -130,7 +139,7 @@ export type ReserveResult = { reservationId: string; replay: boolean; status: "H
  * must roll back, which also removes the reservation row), or IdempotencyKeyReuseError for the same key with a different request.
  * A repeated call with the same key and request returns the original reservation without spending again.
  */
-export async function reserveCredits(tx: Tx, account: AccountRef, opts: { key: string; request: unknown; premium: boolean; deliverAt?: Date | null; now: Date }): Promise<ReserveResult> {
+export async function reserveCredits(tx: Tx, account: AccountRef, opts: { key: string; request: unknown; premium: boolean; deliverAt?: Date | null; now: Date; premiumPolicy?: PremiumPolicy }): Promise<ReserveResult> {
   const hash = requestHash(opts.request);
   await assertWalletOpen(tx, account.id); // Phase 3F: a closed wallet never reserves (manual sends, schedules, revalidation)
   const info = await ensurePeriodGrants(tx, account, opts.now);
@@ -157,7 +166,7 @@ export async function reserveCredits(tx: Tx, account: AccountRef, opts: { key: s
     await spendOne(tx, account.id, "TOTAL", ins[0].id, opts.now); // standard sends never use premium passes
     return { reservationId: ins[0].id, replay: false, status: "HELD", cardId: null };
   }
-  await spendPremium(tx, account.id, ins[0].id, opts.key, opts.now);
+  await spendPremium(tx, account.id, ins[0].id, opts.key, opts.now, opts.premiumPolicy ?? "ANY_PREMIUM");
   return { reservationId: ins[0].id, replay: false, status: "HELD", cardId: null };
 }
 
@@ -166,8 +175,17 @@ export function intentRefFor(accountId: string, idempotencyKey: string): string 
   return createHash("sha256").update(`premium-intent|${accountId}|${idempotencyKey}`).digest("hex");
 }
 
-/** Locks (FOR UPDATE) the next spendable grant of one unit without spending it. */
-async function pickGrant(tx: Tx, accountId: string, unit: Unit, now: Date): Promise<string | null> {
+/** Locks (FOR UPDATE) the next spendable grant of one unit without spending it. `paidOnly` (HW7): premium credit of a paid membership only. */
+async function pickGrant(tx: Tx, accountId: string, unit: Unit, now: Date, paidOnly = false): Promise<string | null> {
+  if (paidOnly) {
+    const paid = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id::text FROM "CreditGrant"
+       WHERE "accountId" = ${accountId}::uuid AND unit = ${unit}::"GrantUnit" AND source = 'SUBSCRIPTION_PERIOD' AND remaining > 0
+         AND "validFrom" <= ${now} AND ("validTo" IS NULL OR "validTo" > ${now})
+       ORDER BY "validTo" NULLS LAST, id
+       LIMIT 1 FOR UPDATE`;
+    return paid[0]?.id ?? null;
+  }
   const rows = await tx.$queryRaw<{ id: string }[]>`
     SELECT id::text FROM "CreditGrant"
      WHERE "accountId" = ${accountId}::uuid AND unit = ${unit}::"GrantUnit" AND remaining > 0
@@ -218,13 +236,15 @@ async function spendPass(tx: Tx, accountId: string, pass: { grantId: string; pas
  *  4. Otherwise InsufficientCreditsError: "TOTAL" when the regular allowance is empty, else "PREMIUM" (unchanged messages).
  * Locks are always taken in the order TOTAL -> PREMIUM -> PREMIUM_PASS (or a single earmarked pass alone), so concurrent sends
  * cannot deadlock. Earmarked passes of OTHER cards are never touched.
+ * HW7 PAID_PREMIUM (HoloWish): the same order, except that step 2 takes premium credit of a paid membership only. The welcome gift and
+ * unpaid plan credit are never locked or touched, so they stay exactly as they were.
  */
-async function spendPremium(tx: Tx, accountId: string, reservationId: string, key: string, now: Date): Promise<void> {
+async function spendPremium(tx: Tx, accountId: string, reservationId: string, key: string, now: Date, policy: PremiumPolicy = "ANY_PREMIUM"): Promise<void> {
   const earmarked = await pickPass(tx, accountId, now, intentRefFor(accountId, key));
   if (earmarked) return spendPass(tx, accountId, earmarked, reservationId);
   const total = await pickGrant(tx, accountId, "TOTAL", now);
   if (total) {
-    const premium = await pickGrant(tx, accountId, "PREMIUM", now);
+    const premium = await pickGrant(tx, accountId, "PREMIUM", now, policy === "PAID_PREMIUM");
     if (premium) {
       await decrementGrant(tx, accountId, total, "TOTAL", reservationId);
       await decrementGrant(tx, accountId, premium, "PREMIUM", reservationId);
@@ -233,7 +253,7 @@ async function spendPremium(tx: Tx, accountId: string, reservationId: string, ke
   }
   const general = await pickPass(tx, accountId, now, null);
   if (general) return spendPass(tx, accountId, general, reservationId);
-  throw new InsufficientCreditsError(total ? "PREMIUM" : "TOTAL");
+  throw new InsufficientCreditsError(total ? "PREMIUM" : "TOTAL", policy);
 }
 
 export type SettleResult = { settled: boolean; status: "HELD" | "COMMITTED" | "RELEASED" };
@@ -291,7 +311,7 @@ export async function expireGrants(tx: Tx, accountId: string, now: Date): Promis
 }
 
 /** `passes` counts spendable purchased premium passes (including ones earmarked for a specific card); never mixed into `premium`. */
-export type Balances = { total: number; premium: number; premiumFromWelcome: number; premiumFromPeriod: number; passes: number };
+export type Balances = { total: number; premium: number; premiumFromWelcome: number; premiumFromPeriod: number; passes: number; premiumFromPaidMembership: number };
 
 /** Spendable credit right now (valid grants only). */
 export async function balances(tx: Tx, accountId: string, now: Date): Promise<Balances> {
@@ -305,6 +325,7 @@ export async function balances(tx: Tx, accountId: string, now: Date): Promise<Ba
     premiumFromWelcome: sum((r) => r.unit === "PREMIUM" && r.source === "WELCOME"),
     premiumFromPeriod: sum((r) => r.unit === "PREMIUM" && (r.source === "PLAN_PERIOD" || r.source === "SUBSCRIPTION_PERIOD")),
     passes: sum((r) => (r.unit as string) === "PREMIUM_PASS"),
+    premiumFromPaidMembership: sum((r) => r.unit === "PREMIUM" && r.source === "SUBSCRIPTION_PERIOD"), // HW7: what PAID_PREMIUM may use
   };
 }
 

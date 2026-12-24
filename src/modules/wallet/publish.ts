@@ -3,8 +3,8 @@ import { Prisma } from "@/generated/prisma/client";
 import { db } from "@/lib/db";
 import type { CreateCardInput } from "@/modules/cards/schema";
 import { newSlug } from "@/modules/cards/slug";
-import { attachMedia } from "@/modules/media/service";
-import { isVideoTemplateKey, templateTier } from "@/modules/templates/registry";
+import { assertRequiredMedia, attachMedia } from "@/modules/media/service";
+import { premiumEntitlementPolicy, templateHasOwnAudio, templateTier } from "@/modules/templates/registry";
 import { assertTemplatePublishable, availabilityContext } from "@/modules/templates/availability";
 import { MUSIC_NONE } from "@/modules/music/catalogue";
 import { expireGrants, reserveCredits, settleReservation, balances } from "./engine";
@@ -20,7 +20,7 @@ export const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_-]{16,64}$/;
  * Publishes a card owned by a signed-in user and spends its credit in ONE database transaction:
  * reserve (1 total, +1 premium for a premium tier) -> create the card -> commit. Any failure (no credit, card insert error)
  * rolls everything back, so a failed card never consumes credit and a refused request never leaves a reservation behind.
- * The tier comes from the server-side registry, never from the request. Replays of the same Idempotency-Key and request return
+ * The tier and the premium entitlement policy (HW7: HoloWish accepts paid entitlements only) come from the server-side registry, never from the request. Replays of the same Idempotency-Key and request return
  * the original card instead of creating a second one; the same key with a different request throws IdempotencyKeyReuseError.
  */
 export async function publishOwnedCard(
@@ -31,9 +31,10 @@ export async function publishOwnedCard(
   const now = opts.now ?? new Date();
   // Held, archived, out-of-season or (in public builds) rights-unverified video cards are refused here, whatever the client sent.
   assertTemplatePublishable(input.templateKey, availabilityContext(now));
+  assertRequiredMedia(input.templateKey, input.mediaId); // HoloWish cards need their verified video
   const tier = templateTier(input.templateKey);
-  // Video cards play their own soundtrack: the separate background music is always "none" for them (the wizard hides the picker).
-  const musicTrackId = isVideoTemplateKey(input.templateKey) ? MUSIC_NONE : input.musicTrackId;
+  // Video and HoloWish cards play their own sound: the separate background music is always "none" for them (the wizard hides the picker).
+  const musicTrackId = templateHasOwnAudio(input.templateKey) ? MUSIC_NONE : input.musicTrackId;
   // mediaId joins the fingerprint only when present (legacy keys). musicTrackId is always present on new publishes.
   const request = {
     templateKey: input.templateKey,
@@ -51,7 +52,7 @@ export async function publishOwnedCard(
         await assertNotSuspended(tx, user.id); // B12: a suspended account never publishes (operator moderation)
         const account = await ensureWallet(tx, user, now);
         await expireGrants(tx, account.id, now);
-        const r = await reserveCredits(tx, account, { key: opts.idempotencyKey, request, premium: tier === "PREMIUM", now });
+        const r = await reserveCredits(tx, account, { key: opts.idempotencyKey, request, premium: tier === "PREMIUM", now, premiumPolicy: premiumEntitlementPolicy(input.templateKey) });
         if (r.replay) {
           const card = r.cardId ? await tx.card.findUnique({ where: { id: r.cardId }, select: { slug: true } }) : null;
           if (!card) throw new Error("Original publish is still pending"); // cannot happen: reserve+commit are one transaction

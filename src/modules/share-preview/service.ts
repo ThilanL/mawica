@@ -23,7 +23,7 @@ export async function getPublicSharePreview(slug: string): Promise<PublicSharePr
   });
   if (!row || !isAnyTemplateKey(row.card.templateKey)) return null;
   const { templateKey, recipientName, senderName, media } = row.card;
-  const photo = row.mode === "PERSONALISED" && row.includePhoto && media ? { id: media.id, sha256: media.sha256 } : null;
+  const photo = row.mode === "PERSONALISED" && row.includePhoto && media?.sha256 ? { id: media.id, sha256: media.sha256 } : null;
   return { mode: row.mode, version: row.version, templateKey, photo, copy: shareCopy({ mode: row.mode, templateKey, recipientName, senderName, showSender: row.showSender, wish: row.wish }) };
 }
 

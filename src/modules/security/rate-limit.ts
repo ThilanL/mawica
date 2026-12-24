@@ -1,5 +1,6 @@
 import "server-only";
 import { db } from "@/lib/db";
+import type { Prisma } from "@/generated/prisma/client";
 
 export type RateResult = { allowed: boolean; remaining: number; retryAfterSeconds: number };
 
@@ -8,8 +9,8 @@ export type RateResult = { allowed: boolean; remaining: number; retryAfterSecond
  * expired window and increments the counter, so concurrent requests cannot race.
  * Retention: rows live until their window ends, then are purged after 24h.
  */
-export async function hit(key: string, limit: number, windowSeconds: number): Promise<RateResult> {
-  const rows = await db.$queryRaw<{ count: number; ttl: number }[]>`
+export async function hit(key: string, limit: number, windowSeconds: number, client: Prisma.TransactionClient | typeof db = db): Promise<RateResult> {
+  const rows = await client.$queryRaw<{ count: number; ttl: number }[]>`
     INSERT INTO "RateLimit" ("key", "count", "windowStart", "expiresAt")
     VALUES (${key}, 1, now(), now() + make_interval(secs => ${windowSeconds}))
     ON CONFLICT ("key") DO UPDATE SET
