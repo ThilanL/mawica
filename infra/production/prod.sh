@@ -67,7 +67,7 @@
 #   RESTORE_LOCK=0|1 (OL-30: carried forward from the live app; 1 = no sessions, dispatch or public card content; restore procedure)
 #   SHARE_PREVIEWS=0|1 (personalised sharing previews, MAWICA_SHARE_PREVIEWS; carried forward from the live app, else 0 = generic previews only)
 #   HOLOWISH_PILOT=on|off|absent HOLOWISH_PILOT_UNTIL=<YYYY-MM-DD> HOLOWISH_PILOT_SHARING=on|off (HoloWish private pilot, one account;
-#     carried forward from the live app; docs/holowish/HW8-C-PRIVATE-PRODUCTION-PILOT.md). Emergency stop: prod.sh holowish-kill
+#     carried forward from the live app; docs/holowish/HW8-C-PRODUCTION-PILOT.md). Emergency stop: prod.sh holowish-kill
 #   MODERATION_NOTIFY_EMAIL=<address> (OL-06 new-report notice, e.g. hello@mawica.com; not a secret; =none turns it off)
 #   OWNER_CIDR=<a.b.c.d/32> (pre-launch access; never committed)   BETA=yes (closed beta: worldwide site, not the official launch; needs the allowlist secret)
 #   PUBLIC=yes is the official launch run (and every web run after it): removes all IP rules (as BETA), needs ALERTS=yes, sets the release
