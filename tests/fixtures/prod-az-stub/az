@@ -109,6 +109,7 @@ elif has("deployment", "group", "create"):
             # Revision safety: a non-empty liveRevision keeps that revision at 100% (Multiple mode); empty = the new revision serves.
             pinned = next((x.split("=", 1)[1] for x in a if x.startswith("liveRevision=")), "")
             st["app"]["serving"] = pinned or f"ca-mawica-prd--{revision:07d}"
+            st.setdefault("previews_on", {})[f"ca-mawica-prd--{revision:07d}"] = "0" if st.get("lose_previews") else param("sharePreviews", "0")
             st.setdefault("live_revision_params", []).append(pinned)
         if st.get("inject_rule") and "app" in st:  # something outside prod.sh added a rule (must be caught)
             st["app"]["cidrs"] = st["app"]["cidrs"] + [{"name": "rogue", "cidr": "0.0.0.0/0"}]
@@ -162,6 +163,10 @@ elif has("monitor", "log-analytics", "query"):
 elif has("containerapp", "revision", "show"):  # prod.sh: new revision URL / promote health check
     if arg("--query") == "properties.fqdn":
         out = arg("--revision") + ".example.azurecontainerapps.io"
+    elif arg("--query").startswith("properties.template.containers[0].env"):  # prod.sh previews_in: one revision's own settings
+        on = st.get("previews_on", {}).get(arg("--revision"), "0")
+        rc = 1 if on == "unreadable" else 0
+        out = "" if rc else json.dumps([{"name": "NODE_ENV", "value": "production"}] + ([{"name": "MAWICA_SHARE_PREVIEWS", "value": "1"}] if on == "1" else []))
     else:
         out = st.get("revision_state", "true\tHealthy\tRunning")
 elif has("containerapp", "ingress", "access-restriction", "remove"):  # BETA=yes / PUBLIC=yes: remove the remaining allow rules

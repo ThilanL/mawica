@@ -58,11 +58,14 @@ import json, os, sys
 a = sys.argv[1:]; j = " ".join(a); st = json.load(open(os.environ["STUB_STATE"]))
 body = None
 for x in a:
-    if x.startswith("@/dev/fd"): body = json.load(open(x[1:]))
+    if x.startswith("@"): body = json.load(open(x[1:]))
 st["calls"].append({"argv": j, "body": body})
 def save(): json.dump(st, open(os.environ["STUB_STATE"], "w"))
 out, rc, S = "", 0, "11111111-2222-3333-4444-555555555555"
 if j.startswith("account show"): out = S + "\\n82fd894e-62c7-4fc9-9773-4dc2ae8b2ee8" if "[id, tenantId]" in j else S
+elif j.startswith("rest --method patch"): # ARM: a new revision from exactly the template that was sent (or, broken, from the newest one)
+    t = body["properties"]["template"]; st["new"] = "ca-mawica-prd--" + t["revisionSuffix"]
+    st["templates"][st["new"]] = {**t, "containers": st["templates"]["ca-mawica-prd--newest"]["containers"]} if st.get("wrong_source") else t
 elif a[0] == "rest": out = json.dumps({"value": [{"name": n, "properties": {"attributes": {"enabled": True}}} for n in st["secrets"]]}) if "/secrets?" in j else "PayAsYouGo_2014-09-01"
 elif j.startswith("keyvault list"): out = "kv-mawica-prd-test0"
 elif j.startswith("acr list"): out = "acrmawicaprdtest0"
@@ -70,19 +73,25 @@ elif j.startswith("acr repository show"): out = "sha256:" + "a" * 64
 elif j.startswith("identity show"): out = S
 elif j.startswith("network vnet subnet show"): out = str(st.get("endpoints", 1)) if "length(" in j else "/x/subnets/snet-aca"
 elif j.startswith("containerapp job") and st.get("job_fail") and "show" not in j: rc = 1
-elif j.startswith("containerapp revision copy"): st["new"] = "ca-mawica-prd--" + a[a.index("--revision-suffix") + 1]
+elif j.startswith("containerapp revision show") and "--query properties.template " in j: out = json.dumps(st["templates"][a[a.index("--revision") + 1]])
 elif j.startswith("containerapp revision show"): out = st.get("health", "Healthy")
 elif j.startswith("containerapp ingress traffic set"): st["live"] = a[a.index("--revision-weight") + 1].split("=")[0]
 elif j.startswith("containerapp show"): out = st["live"]
 elif "what-if" in a: out = json.dumps({"changes": []})
 save(); print(out); sys.exit(rc)
 `;
-type St = { secrets: string[]; live: string; calls: { argv: string; body: { parameters: Record<string, { value: string }> } | null }[]; new?: string; health?: string; job_fail?: boolean; endpoints?: number };
+const tpl = (image: string, env: Record<string, string>) => ({ containers: [{ name: "web", image, env: [{ name: "DATABASE_URL", secretRef: "database-app-url", value: "" }, ...Object.entries(env).map(([name, value]) => ({ name, value }))] }], scale: { minReplicas: 1, maxReplicas: 3 } });
+// As on 25 December 2026: visitors have previews on and HoloWish sharing off; a newer, unpromoted revision has the opposite.
+const TEMPLATES = () => ({
+  "ca-mawica-prd--live1": tpl("web@sha256:live", { MAWICA_SHARE_PREVIEWS: "1", MAWICA_HOLOWISH_PILOT: "on", MAWICA_HOLOWISH_UPLOADS: "on", MAWICA_HOLOWISH_PILOT_SHARING: "off" }),
+  "ca-mawica-prd--newest": tpl("web@sha256:newest", { MAWICA_HOLOWISH_PILOT: "on", MAWICA_HOLOWISH_UPLOADS: "on", MAWICA_HOLOWISH_PILOT_SHARING: "on", MAWICA_HOLOWISH_CAMERA_VIEW: "on" }),
+});
+type St = { templates: Record<string, ReturnType<typeof tpl>>; wrong_source?: boolean; secrets: string[]; live: string; calls: { argv: string; body: { parameters: Record<string, { value: string }> } | null }[]; new?: string; health?: string; job_fail?: boolean; endpoints?: number };
 function run(args: string[], init: Partial<St> = {}, env: Record<string, string> = {}, input = "") {
   const dir = mkdtempSync(join(tmpdir(), "holo-prod-sh-"));
   writeFileSync(join(dir, "az"), STUB); chmodSync(join(dir, "az"), 0o755);
   writeFileSync(join(dir, "sleep"), "#!/bin/sh\n"); chmodSync(join(dir, "sleep"), 0o755);
-  writeFileSync(join(dir, "state.json"), JSON.stringify({ secrets: [], live: "ca-mawica-prd--live1", calls: [], ...init }));
+  writeFileSync(join(dir, "state.json"), JSON.stringify({ secrets: [], live: "ca-mawica-prd--live1", calls: [], templates: TEMPLATES(), ...init }));
   const r = spawnSync("bash", [resolve(process.cwd(), "infra/production/prod.sh"), ...args], { encoding: "utf8", input, env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, HOME: dir, STUB_STATE: join(dir, "state.json"), AZURE_CONFIG_DIR: dir, PROD_SUBSCRIPTION: "11111111-2222-3333-4444-555555555555", ...env } });
   return { status: r.status, out: r.stdout + r.stderr, st: JSON.parse(readFileSync(join(dir, "state.json"), "utf8")) as St };
 }
@@ -97,8 +106,10 @@ describe("prod.sh holowish-kill", () => {
     const at = (s: string) => c.findIndex((x) => x.includes(s));
     expect(at("MAWICA_HOLOWISH_PROCESSING=off")).toBeGreaterThan(-1);
     expect(at("containerapp job stop")).toBeGreaterThan(at("MAWICA_HOLOWISH_PROCESSING=off"));
-    expect(c[at("revision copy")]).toContain("--from-revision ca-mawica-prd--live1");
-    expect(c[at("revision copy")]).toContain("--set-env-vars MAWICA_HOLOWISH_PILOT=off MAWICA_HOLOWISH_UPLOADS=off");
+    expect(at("revision copy")).toBe(-1); // the CLI's copy takes the container from the NEWEST revision (infra/production/revision_copy.py)
+    const web = st.templates[st.new!]!.containers[0]!;
+    expect(web.image).toBe("web@sha256:live");
+    expect(Object.fromEntries(web.env.map((e) => [e.name, "secretRef" in e ? e.secretRef : e.value]))).toEqual({ DATABASE_URL: "database-app-url", MAWICA_SHARE_PREVIEWS: "1", MAWICA_HOLOWISH_PILOT: "off", MAWICA_HOLOWISH_UPLOADS: "off", MAWICA_HOLOWISH_PILOT_SHARING: "off" });
     expect(st.live).toBe(st.new);
     expect(c.some((x) => x.startsWith("deployment") || x.includes("--image"))).toBe(false); // nothing else is deployed or changed
   });
@@ -106,6 +117,13 @@ describe("prod.sh holowish-kill", () => {
     const { status, out, st } = run(["holowish-kill"], { health: "Unhealthy" });
     expect(status).toBe(1);
     expect(out).toContain("still serves WITH the pilot open");
+    expect(st.live).toBe("ca-mawica-prd--live1");
+  });
+  it("gives no traffic to a revision that is not an exact copy of the live one", () => {
+    const { status, out, st } = run(["holowish-kill"], { wrong_source: true });
+    expect(status).toBe(1);
+    expect(out).toContain("differ from the source revision");
+    expect(out).toContain("MAWICA_SHARE_PREVIEWS");
     expect(st.live).toBe("ca-mawica-prd--live1");
   });
   it("still closes the web side when the worker step fails, and reports the failure", () => {
