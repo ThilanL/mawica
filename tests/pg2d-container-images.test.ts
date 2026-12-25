@@ -123,3 +123,37 @@ describe("runtime closure tool", () => {
     expect(run(proj("missing", { version: "1.0.0", integrity: "sha512-x" }, null))).toMatchObject({ code: 1, log: expect.stringContaining("is not installed") });
   });
 });
+
+describe("container validation: the migrate images do exactly what the two releases' migrations say", () => {
+  const APPLIED = "All migrations have been successfully applied.\n", NOOP = "No pending migrations to apply.\n";
+  let n = 0;
+  function outcome(o: { prev: string[]; next: string[]; appliedPrev?: string[]; appliedNow?: string[]; log: string }) {
+    const dir = path.join(tmp, `outcome-${n++}`);
+    const folder = (name: string, list: string[]) => { for (const m of list) { mkdirSync(path.join(dir, name, m), { recursive: true }); writeFileSync(path.join(dir, name, m, "migration.sql"), "SELECT 1;"); } return path.join(dir, name); };
+    const file = (name: string, text: string) => { writeFileSync(path.join(dir, name), text); return path.join(dir, name); };
+    const lines = (l: string[]) => l.map((x) => `${x}\n`).join("");
+    const r = spawnSync("bash", ["scripts/ci/migration-outcome.sh", folder("prev", o.prev), folder("next", o.next),
+      file("a", lines(o.appliedPrev ?? o.prev)), file("b", lines(o.appliedNow ?? o.next)), file("log", o.log)], { cwd: ROOT, encoding: "utf8" });
+    return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
+  }
+  it("a release with new migrations must really apply them", () => {
+    expect(outcome({ prev: ["1_a"], next: ["1_a", "2_b", "3_c"], log: APPLIED })).toMatchObject({ code: 0, out: "2" });
+    expect(outcome({ prev: ["1_a"], next: ["1_a", "2_b"], log: NOOP })).toMatchObject({ code: 1, err: expect.stringContaining("no migration applied") });
+    expect(outcome({ prev: ["1_a"], next: ["1_a", "2_b"], appliedNow: ["1_a"], log: APPLIED })).toMatchObject({ code: 1, err: expect.stringContaining("exactly this commit's") });
+  });
+  it("a release without new migrations passes only as a reported no-op", () => {
+    expect(outcome({ prev: ["1_a", "2_b"], next: ["1_a", "2_b"], appliedNow: ["2_b", "1_a"], log: NOOP })).toMatchObject({ code: 0, out: "0" });
+    expect(outcome({ prev: ["1_a"], next: ["1_a"], log: APPLIED })).toMatchObject({ code: 1, err: expect.stringContaining("did not report a no-op") });
+    expect(outcome({ prev: ["1_a"], next: ["1_a"], log: "" })).toMatchObject({ code: 1 });
+  });
+  it("refuses a removed or renamed migration, an unexpected one in the database, and a previous image that applied something else", () => {
+    expect(outcome({ prev: ["1_a", "2_b"], next: ["1_a", "2_renamed"], log: APPLIED })).toMatchObject({ code: 1, err: expect.stringContaining("missing: 2_b") });
+    expect(outcome({ prev: ["1_a"], next: ["1_a"], appliedNow: ["1_a", "9_x"], log: NOOP })).toMatchObject({ code: 1 });
+    expect(outcome({ prev: ["1_a", "2_b"], next: ["1_a", "2_b"], appliedPrev: ["1_a"], log: NOOP })).toMatchObject({ code: 1, err: expect.stringContaining("previous image") });
+  });
+  it("the validation script uses it and still checks the re-run, the kept rows and the previous images", () => {
+    const s = readFileSync("scripts/ci/container-validation.sh", "utf8");
+    expect(s).toContain("bash scripts/ci/migration-outcome.sh /tmp/prev/prisma/migrations prisma/migrations");
+    for (const m of ["migrate re-run is not a no-op", "existing rows changed by the migration", "previous web image on the migrated schema", "previous jobs image on the migrated schema"]) expect(s).toContain(m);
+  });
+});

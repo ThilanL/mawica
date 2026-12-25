@@ -59,7 +59,7 @@ const pilotEnv = (u: { id: string; email: string }, extra: Record<string, string
   NODE_ENV: "production", MAWICA_DEPLOY_ENV: "production", NEXT_PUBLIC_SITE_URL: "https://www.mawica.com", MAWICA_HOLOWISH_UPLOADS: "on", MAWICA_HOLOWISH_PROCESSING: "on",
   MAWICA_HOLOWISH_PILOT: "on", MAWICA_HOLOWISH_PILOT_ACCOUNT: `${u.id}:${u.email}`, MAWICA_HOLOWISH_PILOT_UNTIL: inDays(30), ...extra,
 });
-const KEYS = ["MAWICA_DEPLOY_ENV", "MAWICA_HOLOWISH_UPLOADS", "MAWICA_HOLOWISH_PROCESSING", "MAWICA_HOLOWISH_PUBLISHING", "MAWICA_HOLOWISH_PLAYBACK", "MAWICA_HOLOWISH_PILOT", "MAWICA_HOLOWISH_PILOT_ACCOUNT", "MAWICA_HOLOWISH_PILOT_UNTIL", "MAWICA_HOLOWISH_PILOT_SHARING", "NEXT_PUBLIC_SITE_URL", "MAWICA_SHARE_PREVIEWS"];
+const KEYS = ["MAWICA_DEPLOY_ENV", "MAWICA_HOLOWISH_UPLOADS", "MAWICA_HOLOWISH_PROCESSING", "MAWICA_HOLOWISH_PUBLISHING", "MAWICA_HOLOWISH_PLAYBACK", "MAWICA_HOLOWISH_PILOT", "MAWICA_HOLOWISH_PILOT_ACCOUNT", "MAWICA_HOLOWISH_PILOT_UNTIL", "MAWICA_HOLOWISH_PILOT_SHARING", "MAWICA_HOLOWISH_CAMERA_VIEW", "NEXT_PUBLIC_SITE_URL", "MAWICA_SHARE_PREVIEWS"];
 const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
 function restoreEnv() { for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
 /** Simulated production with the pilot open for `u` (NODE_ENV stays "test"; MAWICA_DEPLOY_ENV decides). */
@@ -319,6 +319,49 @@ describe("playback, kill switch and deletion", () => {
     process.env.MAWICA_HOLOWISH_PILOT_SHARING = "on";
     expect([await openPage(null, slug), await openQr(other, slug), await watch(null, id)]).toEqual([200, 200, 200]);
     expect(await getPublicSharePreview(slug)).toBeNull(); // HoloWish links always show the generic preview, so no names leak
+  });
+
+  it("HW9 sharing on: signed-out recipients watch the pilot's published cards and nothing else changes for anyone", async () => {
+    const [u, other] = [await mkUser(), await mkUser()];
+    production(u, { MAWICA_HOLOWISH_PILOT_SHARING: "on" });
+    const [id, unpublished] = [await seededReady(u), await seededReady(u)];
+    const { slug } = await publishDirect(u, id);
+    // Watching: the page, its QR code and every file, from private storage through our own route, never cached.
+    expect([await openPage(null, slug), await openQr(null, slug)]).toEqual([200, 200]);
+    for (const n of RENDITION_NAMES) expect(await watch(null, id, n)).toBe(200);
+    session.user = null;
+    const head = await mediaHead(new Request(`${ORIGIN}/api/holowish/media/${id}/holo.mp4`, { method: "HEAD" }), { params: Promise.resolve({ id, rendition: "holo.mp4" }) });
+    expect([head.headers.get("cache-control"), head.headers.get("location"), head.headers.get("cross-origin-resource-policy")]).toEqual(["private, no-store", null, "same-origin"]);
+    // Creating stays with the pilot account.
+    for (const who of [other, null]) {
+      expect((await startUpload(who)).status).toBe(404);
+      expect([400, 401]).toContain((await postCard(who, cardBody(unpublished))).status);
+    }
+    // Unpublished videos stay private, and so does another account's card.
+    expect([await watch(null, unpublished), await watch(other, unpublished), await watch(u, unpublished)]).toEqual([404, 404, 200]);
+    await db.card.update({ where: { slug }, data: { ownerId: other.id } });
+    expect([await openPage(null, slug), await openQr(null, slug)]).toEqual([404, 404]);
+    await db.card.update({ where: { slug }, data: { ownerId: u.id } });
+    // The pilot closing (kill switch, end date) does not break links people already have; sharing off, or deleting the card, does, at once.
+    process.env.MAWICA_HOLOWISH_PILOT = "off"; expect([await openPage(null, slug), await watch(null, id)]).toEqual([200, 200]);
+    process.env.MAWICA_HOLOWISH_PILOT_SHARING = "off"; expect([await openPage(null, slug), await watch(null, id)]).toEqual([404, 404]);
+    process.env.MAWICA_HOLOWISH_PILOT_SHARING = "on"; expect(await deletePilotCard(u, slug)).toBe(true);
+    expect([await openPage(null, slug), await openQr(null, slug), await watch(null, id)]).toEqual([404, 404, 404]);
+  });
+
+  it("HW9 camera view: the camera is allowed only on a HoloWish card page the visitor may open, and only while switched on", async () => {
+    const u = await mkUser();
+    production(u, { MAWICA_HOLOWISH_PILOT_SHARING: "on" });
+    const { slug } = await publishDirect(u, await seededReady(u));
+    const { TEMPLATE_KEYS } = await import("@/modules/templates/registry");
+    const plain = (await (await postCard(u, cardBody(undefined, TEMPLATE_KEYS[0]))).json()).slug as string;
+    const policy = async (path: string) => { session.user = null; return (await proxy(new NextRequest(`${ORIGIN}${path}`))).headers.get("permissions-policy"); };
+    expect(await policy(`/c/${slug}`)).toBeNull(); // off: next.config's camera=() stands
+    process.env.MAWICA_HOLOWISH_CAMERA_VIEW = "on";
+    expect(await policy(`/c/${slug}`)).toContain("camera=(self)");
+    expect([await policy(`/c/${plain}`), await policy("/create"), await policy("/"), await policy(`/c/${slug}/qr.png`)]).toEqual([null, null, null, null]);
+    process.env.MAWICA_HOLOWISH_PILOT_SHARING = "off";
+    expect(await policy(`/c/${slug}`)).toBeNull(); // hidden from this visitor: the plain 404
   });
 
   it("the kill switch closes upload, publishing and processing at once; status, deletion, playback and ordinary cards keep working", async () => {

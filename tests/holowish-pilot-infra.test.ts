@@ -34,6 +34,12 @@ describe("templates", () => {
     const jobs = worker.resources.filter((r: { type: string; name: string }) => r.type === "Microsoft.App/jobs" && !r.name.includes("holo-worker"));
     expect(jobs.map((j: { properties: { template: { containers: { args: string[] }[] } } }) => j.properties.template.containers[0].args)).toEqual([["scripts/holowish-maintenance.mts", "routine", "--allow-production"], ["scripts/holowish-maintenance.mts", "reconcile", "--allow-production"]]);
   });
+  it("the worker is scheduled only while processing is on, so a stopped worker does not start, fail and alert every few minutes; clean-up stays scheduled", () => {
+    const t = JSON.parse(readFileSync("infra/holowish/worker.json", "utf8")) as { resources: { type: string; name: string; properties: { configuration: string } }[] };
+    const jobs = t.resources.filter((r) => r.type === "Microsoft.App/jobs");
+    const gated = (n: string) => jobs.find((j) => j.name.includes(n))!.properties.configuration.includes("if(parameters('enableSchedules'), if(equals(parameters('processing'), 'on'), createObject('triggerType', 'Schedule'");
+    expect([gated("-holo-worker"), gated("-holo-maint"), gated("-holo-reconcile")]).toEqual([true, false, false]);
+  });
   it("the repository never names the pilot account", () => {
     const r = spawnSync("git", ["grep", "-nIE", "MAWICA_HOLOWISH_PILOT_ACCOUNT[\"']?[:=] ?[\"']?[0-9a-f]{8}-"], { encoding: "utf8" });
     expect(r.stdout).toBe("");
@@ -144,6 +150,8 @@ describe("prod.sh pilot account and worker", () => {
     const sh = read("infra/production/prod.sh");
     expect(sh).toContain('hwp="${HOLOWISH_PILOT:-$(livejs hwp)}"; hwp="${hwp:-absent}"');
     expect(sh).toContain("HOLOWISH_SHARING_APPROVED:-}\" == yes");
+    expect(sh).toContain("HOLOWISH_CAMERA_APPROVED:-}\" == yes"); // HW9: the camera header has its own approval too
+    expect([app.parameters.holowishCameraView.defaultValue, app.variables.holowishEnv.find((e: { name: string }) => e.name === "MAWICA_HOLOWISH_CAMERA_VIEW")?.value]).toEqual(["off", "[parameters('holowishCameraView')]"]);
     const q = /--query "\{(d: .*?)\}" -o json/.exec(sh)![1];
     const keys = q.split(/, (?=[a-z]+: )/).map((x) => x.split(":")[0]);
     expect(new Set(keys).size).toBe(keys.length); // each live setting has its own key (sharing previews and price ids once shared "sp")

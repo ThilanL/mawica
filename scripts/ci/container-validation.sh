@@ -2,8 +2,8 @@
 # PG2D container validation (CI only; owner-approved 17 Dec 2026). Builds the shipped images (runner, jobs, migrate) and the previous
 # release's images, then proves on the CI service database (isolated, throwaway):
 #   - target identity: each tag is the image its scanner and tests think it is;
-#   - migration in containers: previous migrate image → schema at the previous release; new migrate image applies the new migration(s);
-#     re-running it is a no-op;
+#   - migration in containers: previous migrate image → schema at the previous release; new migrate image applies exactly the new
+#     migration(s), or reports a no-op when this commit adds none (migration-outcome.sh); re-running it is a no-op;
 #   - the minimised jobs image: every scheduled job entry point, the operator CLI, Prisma Client, financial audit, refund and dispute
 #     processing from fake Stripe objects (tests/container/jobs-smoke.mts), fail-closed configuration, payment gates;
 #   - the web image starts and its health endpoint reports the database;
@@ -47,19 +47,22 @@ echo "target identity: ok"
 # ------------------------------------------------------------------ migration in containers (previous → new)
 psql -h 127.0.0.1 -p 5433 -U mawica_app -d postgres -qc "DROP DATABASE IF EXISTS $DB" -c "CREATE DATABASE $DB"
 run -e DATABASE_URL="$URL" mawica-prev-migrate >/tmp/prev-migrate.log 2>&1 || { cat /tmp/prev-migrate.log; fail "previous migrate image"; }
+APPLIED='select migration_name from "_prisma_migrations" where finished_at is not null and rolled_back_at is null'
+psqlq "$APPLIED" >/tmp/prev-applied.txt
 PREV_N=$(psqlq 'select count(*) from "_prisma_migrations" where finished_at is not null')
 # the previous jobs image writes real rows on the previous schema
 run -e DATABASE_URL="$URL" -e NODE_ENV=test -e RATE_LIMIT_SALT=container-ci-only-salt-000000 mawica-prev-jobs \
   node_modules/.bin/tsx --conditions=react-server scripts/billing-job.mts deletion-resume >/tmp/prev-job.log 2>&1 || { cat /tmp/prev-job.log; fail "previous jobs image on the previous schema"; }
 BEFORE=$(psqlq 'select count(*) from "BillingJobRun"')
 s=$(t0); run -e DATABASE_URL="$URL" mawica-new-migrate >/tmp/new-migrate.log 2>&1 || { cat /tmp/new-migrate.log; fail "new migrate image"; }; MIGRATE_S=$(( $(t0) - s ))
-grep -q "successfully applied" /tmp/new-migrate.log || { cat /tmp/new-migrate.log; fail "no migration applied"; }
+psqlq "$APPLIED" >/tmp/new-applied.txt
+ADDED=$(bash scripts/ci/migration-outcome.sh /tmp/prev/prisma/migrations prisma/migrations /tmp/prev-applied.txt /tmp/new-applied.txt /tmp/new-migrate.log) || { cat /tmp/new-migrate.log; fail "migration outcome"; }
 NEW_N=$(psqlq 'select count(*) from "_prisma_migrations" where finished_at is not null')
 AFTER=$(psqlq 'select count(*) from "BillingJobRun"')
 [ "$AFTER" = "$BEFORE" ] || fail "existing rows changed by the migration ($BEFORE → $AFTER)"
 run -e DATABASE_URL="$URL" mawica-new-migrate >/tmp/new-migrate2.log 2>&1 || fail "migrate re-run"
 grep -qi "no pending migrations" /tmp/new-migrate2.log || { cat /tmp/new-migrate2.log; fail "migrate re-run is not a no-op"; }
-echo "migration: previous image → $PREV_N migrations; new image → $NEW_N (rows kept: $AFTER); re-run no-op"
+echo "migration: previous image → $PREV_N migrations; new image → $NEW_N ($ADDED new; rows kept: $AFTER); re-run no-op"
 
 # ------------------------------------------------------------------ new jobs image
 JOBENV=(-e DATABASE_URL="$URL" -e NODE_ENV=test -e RATE_LIMIT_SALT=container-ci-only-salt-000000)

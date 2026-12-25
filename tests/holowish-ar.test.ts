@@ -4,7 +4,8 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as THREE from "three";
 import { chooseArRoute } from "@/components/cards/arSupport";
-import { AR_UNIT_M, holoArError, holoArOffer, nextArState, HOLO_AR_HINT } from "@/components/cards/holowish/ar";
+import { AR_UNIT_M, CAMERA_MAX_DISTANCE_M, CAMERA_MIN_DISTANCE_M, CAMERA_SURFACE_BELOW_M, cameraViewPossible, clampScale, holoArError, holoArOffer, holoCameraError, nextArState, HOLO_AR_HINT, HOLO_CAMERA_HINT, surfacePoint } from "@/components/cards/holowish/ar";
+import { HOLO_CARD_PERMISSIONS_POLICY, holoCameraViewOn } from "@/modules/holowish/camera-view";
 import { personSize, stackedPlane, VIDEO_START_S } from "@/components/cards/holowish/format";
 
 const root = path.resolve(__dirname, "..");
@@ -44,6 +45,64 @@ describe("HW5: which AR a HoloWish recipient is offered (capabilities first)", (
     for (const f of ["decode", "error", "context-lost", "low-performance"] as const) expect(offer(true, false, UA.androidChrome, 5, f), f).toBeNull();
     expect(offer(true, false, UA.androidChrome, 5, "chosen")).toBe("webxr"); // the simple view is a choice, not a failure
     expect(offer(false, true, UA.iphoneSafari, 5, "decode")).toBe("dock-preview"); // the dock preview never uses the video
+  });
+});
+
+describe("HW9: the camera view offer (iPhone, and phones without WebXR AR)", () => {
+  const offer = (webxr: boolean, quickLook: boolean, ua: string, camera: boolean, fallback: Parameters<typeof holoArOffer>[1] = null) => holoArOffer(chooseArRoute({ webxr, quickLook, ua, touchPoints: 5 }), fallback, camera);
+  it("iPhone, iPad and Android without ARCore get the personalised camera view; Android with ARCore keeps full AR", () => {
+    expect(offer(false, true, UA.iphoneSafari, true)).toBe("camera");
+    expect(offer(false, true, UA.ipadDesktopMode, true)).toBe("camera");
+    expect(offer(false, false, UA.androidFirefox, true)).toBe("camera");
+    expect(offer(true, false, UA.androidChrome, true)).toBe("webxr");
+  });
+  it("switched off, everything is as before; a video that failed is never offered over the camera", () => {
+    expect(offer(false, true, UA.iphoneSafari, false)).toBe("dock-preview");
+    for (const f of ["decode", "error", "context-lost", "low-performance"] as const) expect(offer(false, true, UA.iphoneSafari, true, f), f).toBe("dock-preview");
+    expect(offer(false, false, UA.androidInstagram, true)).toBe("in-app");
+  });
+  it("needs the server's permission, a phone, a camera API and a real browser", () => {
+    const all = { allowed: true, mediaDevices: true, phone: true, inApp: false };
+    expect(cameraViewPossible(all)).toBe(true);
+    for (const off of [{ allowed: false }, { mediaDevices: false }, { phone: false }, { inApp: true }]) expect(cameraViewPossible({ ...all, ...off })).toBe(false);
+  });
+  it("places on the assumed surface, within reach, and never above the horizon", () => {
+    expect(surfacePoint({ x: 0, y: 0.2, z: -1 })).toBeNull();
+    expect(surfacePoint({ x: 0, y: 0, z: -1 })).toBeNull();
+    const p = surfacePoint({ x: 0, y: -Math.SQRT1_2, z: -Math.SQRT1_2 })!;
+    expect([p.x, +p.z.toFixed(3)]).toEqual([0, -CAMERA_SURFACE_BELOW_M]);
+    expect(Math.abs(surfacePoint({ x: 0, y: -0.13, z: -0.99 })!.z)).toBeCloseTo(CAMERA_MAX_DISTANCE_M);
+    expect(Math.abs(surfacePoint({ x: 0, y: -1, z: -0.01 })!.z)).toBeCloseTo(CAMERA_MIN_DISTANCE_M);
+    expect([clampScale(9), clampScale(0.01), clampScale(NaN), clampScale(1.5)]).toEqual([3, 0.4, 1, 1.5]);
+  });
+  it("messages are plain, and never claim that the camera view finds surfaces", () => {
+    expect(holoCameraError("NotAllowedError")).toMatch(/needs your camera/);
+    expect(holoCameraError("NotReadableError")).toMatch(/Another app/);
+    expect(holoCameraError(undefined)).toMatch(/plays on the card/);
+    expect(Object.values(HOLO_CAMERA_HINT).join(" ")).not.toMatch(/find|scan|detect/i);
+  });
+});
+
+describe("HW9: the hologram always shows the video's current frame", () => {
+  it("uploads by itself when the browser's frame callback stops, and not when the callback works", async () => {
+    const { createFrameGuard } = await import("@/components/cards/premium3d/holowish/holo-material");
+    const texture = new THREE.Texture(), video = { readyState: 0, videoWidth: 0, currentTime: 0 } as unknown as { readyState: number; videoWidth: number; currentTime: number };
+    const guard = createFrameGuard(texture, video as unknown as HTMLVideoElement);
+    guard(); expect(texture.version).toBe(0); // nothing decoded yet
+    video.readyState = 4; video.videoWidth = 720;
+    guard(); expect(texture.version).toBe(1); // the first frame, even while paused
+    guard(); expect(texture.version).toBe(1); // unchanged video: no extra upload
+    video.currentTime = 0.1; guard(); expect(texture.version).toBe(2);
+    video.currentTime = 0; guard(); expect(texture.version).toBe(3); // replay
+    video.videoWidth = 432; guard(); expect(texture.version).toBe(4); // the lighter file
+    for (let i = 1; i <= 5; i++) { video.currentTime = i / 30; texture.needsUpdate = true; guard(); }
+    expect(texture.version).toBe(9); // five callback uploads, none added
+  });
+  it("the page never swaps the hologram file, or removes the controls, while the recipient is in AR", () => {
+    const x = read("src/components/cards/holowish/HoloWishExperience.tsx");
+    expect(x).toMatch(/const toFallback = useCallback\(\(reason: FallbackReason\) => \{\s*if \(inAr\.current\) \{ deferred\.current \?\?= reason; return; \}/);
+    expect(x).toContain("(!failed || arActive) && <HoloArButton");
+    expect(read("src/components/cards/holowish/HoloArButton.tsx")).toContain('if ((!offer && (state === null || state === "ended")) || !p.video) return null;');
   });
 });
 
@@ -91,7 +150,7 @@ vi.mock("three", async (importOriginal) => {
   class FakeRenderer {
     loop: ((t: number, f?: unknown) => void) | null = null;
     session: unknown = null; ref = {};
-    domElement = { style: {} as Record<string, string>, dataset: {} as Record<string, string>, remove: vi.fn() };
+    domElement = Object.assign(new EventTarget(), { style: {} as Record<string, string>, dataset: {} as Record<string, string>, remove: vi.fn() }); setSize() {}
     xr = { enabled: false, setReferenceSpaceType: vi.fn(), setSession: async (s: unknown) => { this.session = s; }, getReferenceSpace: () => this.ref, getCamera: () => new t.PerspectiveCamera() };
     outputColorSpace = ""; toneMapping = 0;
     setPixelRatio() {} render = vi.fn(); dispose = vi.fn(); forceContextLoss = vi.fn();
@@ -243,8 +302,85 @@ describe("HW5: WebXR session lifecycle (mocked navigator.xr)", () => {
   });
 });
 
+describe("HW9: camera view lifecycle (stand-in camera; not a device test)", () => {
+  let now = 0, order: string[], track: EventTarget & { stop: ReturnType<typeof vi.fn> }, win: EventTarget, doc: EventTarget & { hidden: boolean };
+  const video = { pause: vi.fn(), currentTime: 9, dataset: { source: "holo" } } as unknown as HTMLVideoElement & { pause: ReturnType<typeof vi.fn> };
+  const stage = () => Object.assign(new EventTarget(), { clientWidth: 390, clientHeight: 844, appendChild: vi.fn(), getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 }) });
+  const ev = (type: string, o: object) => Object.assign(new Event(type), o);
+  const tilt = (beta: number, alpha = 0) => { win.dispatchEvent(ev("deviceorientation", { alpha, beta, gamma: 0 })); };
+  const frames = (r: FakeRendererT, n = 40) => { for (let i = 0; i < n; i++) { now += 16; r.loop!(now); } };
+  const touch = (el: EventTarget, type: string, id: number, clientX: number, clientY: number) => el.dispatchEvent(ev(type, { pointerId: id, clientX, clientY }));
+  const tap = (el: EventTarget) => { touch(el, "pointerdown", 1, 195, 422); touch(el, "pointerup", 1, 195, 422); };
+  const getUserMedia = vi.fn();
+  beforeEach(() => {
+    made.renderers.length = 0; made.scenes.length = 0; now = 0; order = []; video.pause.mockClear(); getUserMedia.mockReset();
+    track = Object.assign(new EventTarget(), { stop: vi.fn(), kind: "video" });
+    getUserMedia.mockImplementation(async () => { order.push("camera"); return { getTracks: () => [track], getVideoTracks: () => [track] }; });
+    win = Object.assign(new EventTarget(), { devicePixelRatio: 3, screen: { orientation: { angle: 0 } } });
+    doc = Object.assign(new EventTarget(), { hidden: false, createElement: () => ({ setAttribute() {}, play: async () => {}, remove: vi.fn() }) });
+    vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } }); vi.stubGlobal("window", win); vi.stubGlobal("document", doc);
+    vi.stubGlobal("DeviceOrientationEvent", { requestPermission: async () => { order.push("motion"); return "granted"; } });
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+  const start = async () => {
+    const { startHoloCamera } = await import("@/components/cards/premium3d/holowish/ar/camera-session");
+    const states: string[] = [], errors: string[] = [], playVideo = vi.fn(), el = stage();
+    const handle = await startHoloCamera({ video, stage: el as unknown as HTMLElement, reduced: false, playVideo, onState: (s, i) => { states.push(s); if (i?.error) errors.push(i.error); } });
+    return { handle, states, errors, playVideo, el, r: made.renderers[0] as FakeRendererT, scene: made.scenes[0] };
+  };
+
+  it("asks for motion first (iOS needs the tap), then the rear camera only; never the microphone", async () => {
+    await start();
+    expect(order).toEqual(["motion", "camera"]);
+    expect(getUserMedia).toHaveBeenCalledTimes(1);
+    expect(getUserMedia.mock.calls[0][0]).toMatchObject({ audio: false, video: { facingMode: { ideal: "environment" } } });
+  });
+  it("camera refused: the error propagates and nothing is created", async () => {
+    getUserMedia.mockRejectedValueOnce(Object.assign(new Error("denied"), { name: "NotAllowedError" }));
+    await expect(start()).rejects.toMatchObject({ name: "NotAllowedError" });
+    expect([made.renderers.length, made.scenes.length]).toEqual([0, 0]);
+  });
+  it("level phone: scanning; tilted down: ready; tap: placed; the video plays at its cue; turning away and back keeps the dock where it was", async () => {
+    const { states, playVideo, el, r, scene } = await start();
+    tilt(90); frames(r); expect(states.at(-1)).toBe("scanning");
+    tap(el); expect(scene.root.visible).toBe(false);
+    tilt(50); frames(r); expect(states.at(-1)).toBe("ready");
+    tap(el); expect(states.at(-1)).toBe("placed"); expect(video.currentTime).toBe(0);
+    const at = scene.root.position.clone(); expect(at.y).toBeCloseTo(-CAMERA_SURFACE_BELOW_M); expect(at.z).toBeLessThan(-0.4);
+    frames(r, Math.ceil((VIDEO_START_S * 1000) / 16) - 5); expect(playVideo).not.toHaveBeenCalled();
+    frames(r, 10); expect(playVideo).toHaveBeenCalledTimes(1); expect(states.at(-1)).toBe("playing");
+    tilt(50, 120); frames(r, 60); expect(states.at(-1)).toBe("tracking-lost"); expect(scene.root.position.equals(at)).toBe(true);
+    tilt(50); frames(r, 60); expect(states.at(-1)).toBe("playing"); expect(playVideo).toHaveBeenCalledTimes(1);
+  });
+  it("without motion the dock can still be placed, dragged and resized within limits", async () => {
+    vi.stubGlobal("DeviceOrientationEvent", { requestPermission: async () => { throw new Error("refused"); } });
+    const { states, el, r, scene } = await start();
+    frames(r); expect(states.at(-1)).toBe("ready"); tap(el);
+    const from = scene.root.position.x;
+    touch(el, "pointerdown", 1, 195, 422); touch(el, "pointermove", 1, 230, 422); touch(el, "pointermove", 1, 280, 422); touch(el, "pointerup", 1, 280, 422);
+    expect(scene.root.position.x).toBeGreaterThan(from);
+    touch(el, "pointerdown", 1, 180, 422); touch(el, "pointerdown", 2, 200, 422); touch(el, "pointermove", 2, 390, 422);
+    expect(scene.root.scale.x).toBeCloseTo(3);
+  });
+  it("replay, move and exit; the camera is switched off and everything released exactly once", async () => {
+    const { handle, states, el, r, scene } = await start();
+    tilt(50); frames(r); tap(el); handle.replay(); expect(video.currentTime).toBe(0);
+    handle.reposition(); expect(scene.root.visible).toBe(false); frames(r); tap(el); expect(states.at(-1)).toBe("placed");
+    handle.end(); handle.end();
+    expect(track.stop).toHaveBeenCalledTimes(1); expect(scene.dispose).toHaveBeenCalledTimes(1); expect(r.dispose).toHaveBeenCalledTimes(1);
+    expect(r.loop).toBeNull(); expect(states.filter((s) => s === "ended")).toHaveLength(1);
+  });
+  it("the phone taking the camera away, or lost graphics, ends the view with a message; the background pauses the video", async () => {
+    const { states, errors, scene } = await start();
+    video.pause.mockClear(); doc.hidden = true; doc.dispatchEvent(new Event("visibilitychange")); expect(video.pause).toHaveBeenCalled();
+    track.dispatchEvent(new Event("ended"));
+    expect(states.at(-1)).toBe("error"); expect(errors).toEqual(["camera-stopped"]); expect(track.stop).toHaveBeenCalled(); expect(scene.dispose).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("HW5: privacy, honesty and boundaries (source checks)", () => {
-  const files = ["src/components/cards/holowish/ar.ts", "src/components/cards/holowish/HoloArButton.tsx", "src/components/cards/premium3d/holowish/ar/session.ts", "src/components/cards/premium3d/holowish/ar/scene.ts", "src/components/cards/premium3d/holowish/ar/dock-model.ts"];
+  const files = ["src/components/cards/holowish/ar.ts", "src/components/cards/holowish/HoloArButton.tsx", "src/components/cards/premium3d/holowish/ar/session.ts", "src/components/cards/premium3d/holowish/ar/scene.ts", "src/components/cards/premium3d/holowish/ar/dock-model.ts", "src/components/cards/premium3d/holowish/ar/stage.ts", "src/components/cards/premium3d/holowish/ar/camera-session.ts"];
   it("no network calls, storage or third-party services in the AR code", () => {
     for (const f of files) {
       const s = read(f);
@@ -269,6 +405,20 @@ describe("HW5: privacy, honesty and boundaries (source checks)", () => {
     const cfg = read("next.config.ts");
     expect(cfg).toContain('"camera=(), microphone=(), geolocation=(), payment=(), xr-spatial-tracking=(self)"');
   });
+  it("the camera picture is only shown: no code reads, records or copies it, and the view never calls itself full AR", () => {
+    const s = read("src/components/cards/premium3d/holowish/ar/camera-session.ts");
+    expect(s).not.toMatch(/MediaRecorder|ImageCapture|drawImage|getImageData|toBlob|toDataURL|captureStream|VideoTexture\(picture/);
+    expect(read("src/components/cards/holowish/HoloArButton.tsx")).toMatch(/This is a camera view, not full AR/);
+  });
+  it("HW9: the camera is off unless switched on, and the card policy differs from the site's in the camera only", () => {
+    expect([undefined, "", "off", "true", "1", "ON"].map((v) => holoCameraViewOn({ MAWICA_HOLOWISH_CAMERA_VIEW: v }))).toEqual(Array(6).fill(false));
+    expect(holoCameraViewOn({ MAWICA_HOLOWISH_CAMERA_VIEW: "on" })).toBe(true);
+    expect(read("next.config.ts")).toContain(`"${HOLO_CARD_PERMISSIONS_POLICY.replace("camera=(self)", "camera=()")}"`);
+  });
+  it("HW9: only a HoloWish's View card link loads the page afresh (its camera policy comes with the document); other cards keep in-app navigation", () => {
+    const w = read("src/components/create/CreateWizard.tsx");
+    expect(w).toMatch(/\{holowish[^\n]*\n\s*\? <a href=\{`\/c\/\$\{slug\}`\}[^\n]*\n\s*: <Link href=\{`\/c\/\$\{slug\}`\}/);
+  });
   it("AR code is loaded only on demand: the button's on-tap dynamic imports are the only way into premium3d/holowish/ar/ outside the lab", () => {
     const btn = read("src/components/cards/holowish/HoloArButton.tsx");
     expect(btn).toMatch(/await import\("\.\.\/premium3d\/holowish\/ar\/session"\)/);
@@ -277,7 +427,7 @@ describe("HW5: privacy, honesty and boundaries (source checks)", () => {
     const importers = walk(path.join(root, "src")).filter((f) => /\.(tsx?|mjs)$/.test(f) && !f.includes(`${path.sep}lab${path.sep}`) && !f.includes(`${path.sep}holowish${path.sep}ar${path.sep}`) && !f.endsWith("HoloArLab.tsx"));
     for (const f of importers) {
       const src = readFileSync(f, "utf8").replace(/import type [^;]+;/g, "").replace(/await import\("[^"]+"\)/g, "");
-      expect(src, f).not.toMatch(/holowish\/ar\/(session|scene|dock-model)/);
+      expect(src, f).not.toMatch(/holowish\/ar\/(session|scene|dock-model|stage|camera-session)/);
     }
     // the lab component is reached only from the development-only lab route
     const labUsers = importers.filter((f) => readFileSync(f, "utf8").includes("HoloArLab"));

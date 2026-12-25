@@ -67,6 +67,7 @@
 #   RESTORE_LOCK=0|1 (OL-30: carried forward from the live app; 1 = no sessions, dispatch or public card content; restore procedure)
 #   SHARE_PREVIEWS=0|1 (personalised sharing previews, MAWICA_SHARE_PREVIEWS; carried forward from the live app, else 0 = generic previews only)
 #   HOLOWISH_PILOT=on|off|absent HOLOWISH_PILOT_UNTIL=<YYYY-MM-DD> HOLOWISH_PILOT_SHARING=on|off (HoloWish private pilot, one account;
+#     HOLOWISH_CAMERA_VIEW=on|off (HW9, iPhone camera view; first "on" needs HOLOWISH_CAMERA_APPROVED=yes)
 #     carried forward from the live app; docs/holowish/HW8-C-PRODUCTION-PILOT.md). Emergency stop: prod.sh holowish-kill
 #   MODERATION_NOTIFY_EMAIL=<address> (OL-06 new-report notice, e.g. hello@mawica.com; not a secret; =none turns it off)
 #   OWNER_CIDR=<a.b.c.d/32> (pre-launch access; never committed)   BETA=yes (closed beta: worldwide site, not the official launch; needs the allowlist secret)
@@ -138,7 +139,7 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
   from=""
   web="$(digest_ref mawica/web "$TAG")"; mig="$(digest_ref mawica/migrate "$TAG")"
   pgi="$(digest_ref mirror/postgres 17)"
-  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0], sp: properties.template.containers[0].env[?name=='MAWICA_SHARE_PREVIEWS'].value | [0], hwp: properties.template.containers[0].env[?name=='MAWICA_HOLOWISH_PILOT'].value | [0], hwu: properties.template.containers[0].env[?name=='MAWICA_HOLOWISH_PILOT_UNTIL'].value | [0], hws: properties.template.containers[0].env[?name=='MAWICA_HOLOWISH_PILOT_SHARING'].value | [0], te: properties.template.containers[0].env[?name=='TURNSTILE_ENABLED'].value | [0], x: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0], sa: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_ACCOUNT'].value | [0], lpi: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_PRICE_IDS'].value | [0], spc: properties.template.containers[0].env[?name=='STRIPE_PORTAL_CONFIGURATION_ID'].value | [0], np: properties.template.containers[0].env[?name=='MAWICA_NEW_PURCHASES'].value | [0]}" -o json 2>/dev/null || echo '{}')"
+  live="$(az containerapp show -g "$RG" -n "$APP" --query "{d: properties.configuration.ingress.customDomains[0].name, c: properties.configuration.ingress.customDomains[0].certificateId, r: properties.configuration.ingress.ipSecurityRestrictions, s: properties.template.containers[0].env[?name=='BETTER_AUTH_URL'].value | [0], f: properties.template.containers[0].env[?name=='EMAIL_FROM_AUTH'].value | [0], t: properties.template.containers[0].env[?name=='TURNSTILE_SITE_KEY'].value | [0], m: properties.template.containers[0].env[?name=='MAWICA_REGISTRATION_MODE'].value | [0], rel: properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0], n: properties.template.containers[0].env[?name=='MODERATION_NOTIFY_EMAIL'].value | [0], l: properties.template.containers[0].env[?name=='MAWICA_RESTORE_LOCK'].value | [0], sp: properties.template.containers[0].env[?name=='MAWICA_SHARE_PREVIEWS'].value | [0], hwp: properties.template.containers[0].env[?name=='MAWICA_HOLOWISH_PILOT'].value | [0], hwu: properties.template.containers[0].env[?name=='MAWICA_HOLOWISH_PILOT_UNTIL'].value | [0], hws: properties.template.containers[0].env[?name=='MAWICA_HOLOWISH_PILOT_SHARING'].value | [0], hwc: properties.template.containers[0].env[?name=='MAWICA_HOLOWISH_CAMERA_VIEW'].value | [0], te: properties.template.containers[0].env[?name=='TURNSTILE_ENABLED'].value | [0], x: properties.template.containers[0].env[?name=='MAWICA_DISABLE_EXTERNAL_EMAIL'].value | [0], sa: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_ACCOUNT'].value | [0], lpi: properties.template.containers[0].env[?name=='MAWICA_STRIPE_LIVE_PRICE_IDS'].value | [0], spc: properties.template.containers[0].env[?name=='STRIPE_PORTAL_CONFIGURATION_ID'].value | [0], np: properties.template.containers[0].env[?name=='MAWICA_NEW_PURCHASES'].value | [0]}" -o json 2>/dev/null || echo '{}')"
   # OL-30 restore lock (MAWICA_RESTORE_LOCK=1: no sessions, no dispatch, no public card content). Carried forward from the live app unless
   # RESTORE_LOCK=0|1 is set, so no later run can clear it by omission; an unreadable live app needs an explicit value.
   if [[ -z "${RESTORE_LOCK:-}" && "$live" == '{}' ]]; then   # no live settings: fine before the first web deployment, never otherwise
@@ -263,10 +264,14 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
   [[ "$hwp" == on || "$hwp" == off || "$hwp" == absent ]] || { echo "STOP: HOLOWISH_PILOT must be on, off or absent" >&2; exit 1; }
   [[ "$hws" == on || "$hws" == off ]] || { echo "STOP: HOLOWISH_PILOT_SHARING must be on or off" >&2; exit 1; }
   [[ "$hws" == off || "$(livejs hws)" == on || "${HOLOWISH_SHARING_APPROVED:-}" == yes ]] || { echo "STOP: HOLOWISH_PILOT_SHARING=on lets other people watch pilot cards and needs its own owner approval (HOLOWISH_SHARING_APPROVED=yes)" >&2; exit 1; }
+  # HW9: the iPhone camera view changes the Permissions-Policy header on HoloWish card pages (camera allowed there only), so it has its own approval.
+  hwc="${HOLOWISH_CAMERA_VIEW:-$(livejs hwc)}"; hwc="${hwc:-off}"
+  [[ "$hwc" == on || "$hwc" == off ]] || { echo "STOP: HOLOWISH_CAMERA_VIEW must be on or off" >&2; exit 1; }
+  [[ "$hwc" == off || "$(livejs hwc)" == on || "${HOLOWISH_CAMERA_APPROVED:-}" == yes ]] || { echo "STOP: HOLOWISH_CAMERA_VIEW=on allows the browser camera on HoloWish card pages and needs its own owner approval (HOLOWISH_CAMERA_APPROVED=yes)" >&2; exit 1; }
   if [[ "$hwp" != absent ]]; then
     has_secret holowish-pilot-account || { echo "STOP: HOLOWISH_PILOT=$hwp needs the one-account secret first ($0 holowish-pilot-account)" >&2; exit 1; }
     [[ "$hwp" == off ]] || holowish_until "$hwu"
-    echo "HoloWish private pilot: $hwp (ends ${hwu:-never set}; playback by other people: $hws)."
+    echo "HoloWish private pilot: $hwp (ends ${hwu:-never set}; playback by other people: $hws; camera view: $hwc)."
   fi
   if [[ -n "$sacct" ]]; then
     [[ "$sacct" =~ $ACCT_RE ]] || { echo "STOP: STRIPE_LIVE_ACCOUNT must be the live account id acct_... (16-32 letters or digits), or none" >&2; exit 1; }
@@ -326,7 +331,7 @@ if ("plus_month" in codes) != ("plus_year" in codes): sys.exit("STOP: Plus needs
     customDomainName="$dom" customDomainCertificateId="$cert" existingSecrets="$secrets" ingressAllowCidrs="$cidrs"
     betaAllowlistReady="$ready" registrationMode="$reg" releaseMode="$rel" turnstileSiteKey="$tsk" turnstileEnabled="$tsw" disableExternalEmail="$eoff" restoreLock="$rlock" sharePreviews="$share" alertEmail="${ALERT_EMAIL:-}"
     stripeLiveAccount="$sacct" stripeLivePriceIds="$sprices" stripePortalConfigurationId="$sportal" newPurchases="$npur"
-    holowishPilot="$hwp" holowishPilotUntil="$hwu" holowishPilotSharing="$hws")
+    holowishPilot="$hwp" holowishPilotUntil="$hwu" holowishPilotSharing="$hws" holowishCameraView="$hwc")
   # Revision safety (9 Dec 2026): the app runs in Multiple revision mode with 100% pinned to a named revision. A deployment keeps that
   # revision at 100% and every earlier revision active (rollback); the new revision starts at 0% until `promote`. Without this the
   # template's Single mode deactivated every other revision. Empty only before the first web deployment.
@@ -606,7 +611,7 @@ PY
     echo "stored beta-tester-allowlist (the addresses were not printed). The next APPROVED web deployment wires it. BETA=yes is a separate later run." ;;
   holowish-pilot-account)
     # HoloWish private pilot (TEMPORARY): stores the ONE account, "<user id>:<email>". Personal data: hidden prompts, never printed, never on
-    # a command line or in a file. The user id is "user.id" at https://www.mawica.com/api/auth/get-session while signed in to that account.
+    # a command line or in a file. The user id comes from the read-only lookup: prod.sh ops -- account lookup --email-prompt.
     [[ -t 0 || "${HOLOWISH_PILOT_STDIN:-}" == yes ]] || { echo "STOP: run interactively (the account is asked for)" >&2; exit 1; }
     [[ -n "$(kv)" ]] || { echo "STOP: no Key Vault in $RG (create first)" >&2; exit 1; }
     read -r -s -p "Pilot account email (hidden): " pe; echo; read -r -s -p "Pilot account user id (hidden): " pi; echo
@@ -686,6 +691,7 @@ print(f"{i}:{e}", end="")')" || exit 1
     now="$(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName" -o tsv | tr -d '\r')"
     [[ "$now" == "$new" ]] || { echo "STOP: traffic did not move to $new (now: ${now:-?})" >&2; exit 1; }
     echo "web: HoloWish pilot OFF on $new, serving 100% (previous: $cur)."
+    echo "next, to stop the worker's schedule and its error alerts (clean-up keeps running): APPROVED=yes PILOT=off PROCESSING=off SCHEDULES=yes $0 holowish-worker-deploy <tag>"
     [[ "$failed" == 0 ]] || { echo "STOP: the worker step above failed; run this again" >&2; exit 1; } ;;
   promote)
     # Moves 100% of traffic to ONE ready, healthy revision (the new one after `web`, or the previous one to roll back). Every other

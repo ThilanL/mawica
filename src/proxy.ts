@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getPublishedCard } from "@/modules/cards/service";
 import { holoCardVisible } from "@/modules/holowish/access";
+import { HOLO_CARD_PERMISSIONS_POLICY, holoCameraViewOn } from "@/modules/holowish/camera-view";
 import { NOINDEX_HEADER, proxyRobotsHeader } from "@/modules/release";
 import { restoreLockActive, restoreLockedResponse } from "@/modules/account/restore-lock";
 import { VIDEO_MEDIA_PREFIX, isBlockedVideoMediaPath } from "@/modules/templates/availability";
@@ -21,8 +22,11 @@ const CARD_PAGE = /^\/c\/[^/]+$/;
  *    also leave those files out (Dockerfile), so this is the second of two layers.
  * 4. The image optimiser never re-encodes video card media: a re-encode would drop the files' C2PA content credentials (Leonardo.Ai
  *    Terms 5.2(i); docs/standard-video-cards/COMMERCIAL-USE-EVIDENCE.md). The site shows posters as the files themselves.
+ * 5. HoloWish camera view (HW9): the camera is allowed on a HoloWish card page the visitor may open, only while its switch is on
+ *    (modules/holowish/camera-view.ts). Every other response keeps camera=() from next.config.
  */
 export async function proxy(request: NextRequest) {
+  let holoCard = false;
   const { pathname } = request.nextUrl;
   if (pathname === "/_next/image") {
     let url = "";
@@ -41,6 +45,7 @@ export async function proxy(request: NextRequest) {
     const card = await getPublishedCard(slug);
     // HoloWish: a card this visitor may not watch answers exactly like one that does not exist. Other cards never read the session.
     const hidden = !!card && isHoloWishTemplateKey(card.templateKey) && !(await holoCardVisible(slug, request));
+    holoCard = !!card && !hidden && isHoloWishTemplateKey(card.templateKey);
     if (!card || hidden) {
       return new NextResponse(NOT_FOUND_HTML, {
         status: 404,
@@ -51,6 +56,7 @@ export async function proxy(request: NextRequest) {
   const response = NextResponse.next();
   const robots = proxyRobotsHeader(pathname);
   if (robots) response.headers.set("X-Robots-Tag", robots);
+  if (holoCard && holoCameraViewOn()) response.headers.set("Permissions-Policy", HOLO_CARD_PERMISSIONS_POLICY); // rule 5
   return response;
 }
 

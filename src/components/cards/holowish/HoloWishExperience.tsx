@@ -35,7 +35,8 @@ type Source = HoloRendition | "flat";
  * Reduced motion keeps the dock but without movement, shimmer or particles; the video still plays only after the recipient's tap.
  * Every byte comes from the same-origin authorised rendition route (HW4-B5); no storage URL ever reaches the page.
  */
-export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; footer?: React.ReactNode }) {
+/** `cameraView`: the server allows the camera on this page (HW9, modules/holowish/camera-view.ts). */
+export function HoloWishExperience({ card, footer, cameraView = false }: { card: HoloWishCardData; footer?: React.ReactNode; cameraView?: boolean }) {
   const { mediaId, slug, recipientName, senderName, message, greeting, playback } = card;
   const src = useCallback((name: string) => `/api/holowish/media/${mediaId}/${name}`, [mediaId]);
   const prefersReduced = usePrefersReducedMotion();
@@ -55,6 +56,11 @@ export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; f
   const [needsTap, setNeedsTap] = useState(false);
   const [failed, setFailed] = useState(false);
   const [arActive, setArActive] = useState(false); // the card's own HoloDock rests while the recipient is in AR
+  const [canvasRun, setCanvasRun] = useState(0); // a new HoloDock canvas after its graphics context was lost during AR
+  // While the recipient is in AR, the AR view draws the stacked hologram file from this page's video element. The page must not swap that file
+  // for the flat one underneath it (the sender would vanish and leave only the dock): a problem met meanwhile is dealt with on the way out.
+  const inAr = useRef(false);
+  const deferred = useRef<FallbackReason | null>(null);
   const [dev, setDev] = useState<{ renderer?: string; rendition?: string; motion?: string; xr?: string; stats: boolean }>({ stats: false });
   const reduced = prefersReduced || dev.motion === "reduced"; // ?motion=reduced: development-only stand-in for the OS setting
   const video = useRef<HTMLVideoElement | null>(null);
@@ -89,6 +95,7 @@ export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; f
   }, [src]);
 
   const toFallback = useCallback((reason: FallbackReason) => {
+    if (inAr.current) { deferred.current ??= reason; return; }
     setFallback((f) => f ?? reason);
     if (video.current?.dataset.source) switchSource("flat");
   }, [switchSource]);
@@ -199,10 +206,22 @@ export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; f
 
   /** AR plays the same video element; entering it from the simple view returns to the HoloDock view (the hologram file) afterwards. */
   const onArActive = (active: boolean) => {
-    setArActive(active);
-    if (active) { setMessageOpen(false); if (fallback === "chosen") holoView(); }
+    if (active) { deferred.current = null; setMessageOpen(false); if (fallback === "chosen") holoView(); }
+    inAr.current = active; setArActive(active);
+    const reason = deferred.current;
+    if (!active && reason) {
+      deferred.current = null;
+      if (reason === "context-lost") setCanvasRun((n) => n + 1); // the phone dropped the resting canvas to make room for AR: draw it afresh
+      else toFallback(reason);
+    }
   };
-  const playForAr = () => { const v = video.current; if (!v) return; claimPlayback(v); setNeedsTap(false); holdForPerson.current = false; v.play().catch(() => setNeedsTap(true)); };
+  /** Resolves false when the browser wants another tap first (the AR view then says so; the card's own prompt is covered). */
+  const playForAr = async () => {
+    const v = video.current; if (!v) return false;
+    claimPlayback(v); setNeedsTap(false); holdForPerson.current = false;
+    try { await v.play(); return true; }
+    catch (e) { if ((e as DOMException)?.name !== "NotAllowedError") return true; setNeedsTap(true); return false; } // an interrupted play is not a refusal
+  };
 
   const showCanvas = phase !== "cover" && (renderer === "webgl" || renderer === "webgl-static") && !!videoEl;
   const portrait = playback.flat.height >= playback.flat.width;
@@ -236,7 +255,7 @@ export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; f
           onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
           onDurationChange={(e) => { if (Number.isFinite(e.currentTarget.duration)) setDuration(e.currentTarget.duration); }}
           onLoadedData={() => { if (renderer === "webgl" || renderer === "webgl-static") verifyDecode(); }}
-          onEnded={() => { setPlaying(false); setPhase("ended"); setMessageOpen(true); }}
+          onEnded={() => { setPlaying(false); setPhase("ended"); if (!inAr.current) setMessageOpen(true); }}
           onError={onError}
         />
         {renderer === "fallback" && phase !== "cover" && <div className="hw-flat-dock" aria-hidden />}
@@ -244,7 +263,7 @@ export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; f
 
       {showCanvas && videoEl && (
         <div className="hw-stage" aria-hidden>
-          <HoloDockCanvas video={videoEl} openedAt={openedAt} mode={renderer === "webgl" ? "play" : "static"} enabled={visible && !arActive} mobile={mobile} events={events} publishStats={dev.stats} />
+          <HoloDockCanvas key={canvasRun} video={videoEl} openedAt={openedAt} mode={renderer === "webgl" ? "play" : "static"} enabled={visible && !arActive} mobile={mobile} events={events} publishStats={dev.stats} />
         </div>
       )}
 
@@ -289,7 +308,7 @@ export function HoloWishExperience({ card, footer }: { card: HoloWishCardData; f
               ? (fallback === "chosen" || fallback === "low-performance") && <button type="button" className="hw-view" onClick={holoView}>HoloDock view</button>
               : <button type="button" className="hw-view" onClick={simpleView}>Simple view</button>
           )}
-          {webgl && !failed && <HoloArButton slug={slug} video={videoEl} fallback={fallback} reduced={reduced} forcedRoute={dev.xr === "emulate" ? "webxr" : undefined} onActive={onArActive} playVideo={playForAr} toggleMute={toggleMute} hideButton={messageOpen} />}
+          {webgl && (!failed || arActive) && <HoloArButton cameraView={cameraView} slug={slug} video={videoEl} fallback={fallback} reduced={reduced} forcedRoute={dev.xr === "emulate" ? "webxr" : undefined} onActive={onArActive} playVideo={playForAr} toggleMute={toggleMute} hideButton={messageOpen} />}
         </>
       )}
 

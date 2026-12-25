@@ -93,4 +93,20 @@ export function createHoloTexture(video: HTMLVideoElement): THREE.VideoTexture {
   return t;
 }
 
+/**
+ * Makes sure the hologram shows the video's CURRENT frame (HW9). VideoTexture uploads only when the browser runs requestVideoFrameCallback.
+ * That callback belongs to the page's own frame loop, and during an immersive AR session it is up to the browser whether it keeps coming.
+ * Without it the texture would stay empty: the dock appears, the voice plays and no person is drawn. Call this from the AR frame loop: it
+ * uploads by itself when the video has moved on (or was sought) and the callback has not done it. Costs nothing when the callback works.
+ */
+export function createFrameGuard(texture: THREE.Texture, video: HTMLVideoElement, minAdvanceS = 0.05): () => void {
+  let seen = -1, at = -1, width = 0;
+  return () => {
+    if (texture.version !== seen && seen !== -1) { seen = texture.version; at = video.currentTime; width = video.videoWidth; return; }
+    if (video.readyState < 2 || !video.videoWidth) return; // HAVE_CURRENT_DATA
+    if (seen === -1 || video.videoWidth !== width || Math.abs(video.currentTime - at) >= minAdvanceS) texture.needsUpdate = true;
+    if (texture.version !== seen) { seen = texture.version; at = video.currentTime; width = video.videoWidth; }
+  };
+}
+
 export const HOLO_SHADER_SOURCE = { vertex, fragment };
