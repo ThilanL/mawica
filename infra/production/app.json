@@ -198,6 +198,10 @@
       "defaultValue": "",
       "metadata": { "description": "Last day of the pilot, YYYY-MM-DD (UTC), at most 90 days ahead. The app closes the pilot by itself afterwards; empty means closed." }
     },
+    "holowishCameraView": {
+      "type": "string", "allowedValues": ["on", "off"], "defaultValue": "off",
+      "metadata": { "description": "HW9: allow the browser camera on HoloWish card pages only, for the iPhone camera view. Changes the Permissions-Policy header there; needs its own owner approval." }
+    },
     "holowishPilotSharing": {
       "type": "string",
       "defaultValue": "off",
@@ -313,6 +317,7 @@
       { "name": "MAWICA_HOLOWISH_PILOT_ACCOUNT", "secretRef": "holowish-pilot-account" },
       { "name": "MAWICA_HOLOWISH_PILOT_UNTIL", "value": "[if(empty(parameters('holowishPilotUntil')), 'none', parameters('holowishPilotUntil'))]" },
       { "name": "MAWICA_HOLOWISH_PILOT_SHARING", "value": "[parameters('holowishPilotSharing')]" },
+      { "name": "MAWICA_HOLOWISH_CAMERA_VIEW", "value": "[parameters('holowishCameraView')]" },
       { "name": "MAWICA_HOLOWISH_UPLOADS", "value": "[parameters('holowishPilot')]" },
       { "name": "MAWICA_HOLOWISH_STORAGE_ACCOUNT", "value": "[concat('stholoprd', variables('suffix'))]" }
     ],

@@ -150,6 +150,8 @@ describe("prod.sh pilot account and worker", () => {
     const sh = read("infra/production/prod.sh");
     expect(sh).toContain('hwp="${HOLOWISH_PILOT:-$(livejs hwp)}"; hwp="${hwp:-absent}"');
     expect(sh).toContain("HOLOWISH_SHARING_APPROVED:-}\" == yes");
+    expect(sh).toContain("HOLOWISH_CAMERA_APPROVED:-}\" == yes"); // HW9: the camera header has its own approval too
+    expect([app.parameters.holowishCameraView.defaultValue, app.variables.holowishEnv.find((e: { name: string }) => e.name === "MAWICA_HOLOWISH_CAMERA_VIEW")?.value]).toEqual(["off", "[parameters('holowishCameraView')]"]);
     const q = /--query "\{(d: .*?)\}" -o json/.exec(sh)![1];
     const keys = q.split(/, (?=[a-z]+: )/).map((x) => x.split(":")[0]);
     expect(new Set(keys).size).toBe(keys.length); // each live setting has its own key (sharing previews and price ids once shared "sp")

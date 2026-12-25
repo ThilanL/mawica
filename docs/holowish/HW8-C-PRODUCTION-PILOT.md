@@ -157,5 +157,5 @@ Sign in to the pilot account in the phone's own browser first; the card answers 
 ## 9. Still open before anyone else gets access
 
 - Legal review of the consent text (`holowish-consent-2026-12-draft-1`) and a `/privacy` update, which covers photos only today. Until then, record only yourself or people who have agreed.
-- Sharing with recipients: `HOLOWISH_PILOT_SHARING=on` with `HOLOWISH_SHARING_APPROVED=yes`, after separate approval.
+- Sharing with recipients: `HOLOWISH_PILOT_SHARING=on` with `HOLOWISH_SHARING_APPROVED=yes`, after separate approval. Review, AR fixes and the iPhone camera view: [HW9](HW9-SHARING-AND-AR.md).
 - Live payments: a separate release. This pilot does not touch them.

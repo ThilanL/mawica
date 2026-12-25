@@ -363,7 +363,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
     );
   }
 
-  if (step === "published" && published) return <Published slug={published.slug} url={published.url} recipient={fields.recipientName} premiumRemaining={published.premiumRemaining} sharePreviews={sharePreviews && !published.holowish /* HoloWish links always show the generic preview */} onAnother={() => { setPublished(null); setChoice(NO_CHOICE); setStep("choose"); setMusicTrackId(defaultMusicForTemplate(templateKey)); setFields({ recipientName: "", senderName: fields.senderName, message: getTemplate(templateKey).defaultMessage }); }} />;
+  if (step === "published" && published) return <Published slug={published.slug} url={published.url} recipient={fields.recipientName} premiumRemaining={published.premiumRemaining} holowish={!!published.holowish} sharePreviews={sharePreviews && !published.holowish /* HoloWish links always show the generic preview */} onAnother={() => { setPublished(null); setChoice(NO_CHOICE); setStep("choose"); setMusicTrackId(defaultMusicForTemplate(templateKey)); setFields({ recipientName: "", senderName: fields.senderName, message: getTemplate(templateKey).defaultMessage }); }} />;
 
   const idx = STEPS.findIndex((s) => s.id === step);
   const errorSummary = Object.values(errors).filter(Boolean);
@@ -556,7 +556,7 @@ function Field({ label, error, count, max, children }: { label: string; error?: 
   );
 }
 
-export function Published({ slug, url, recipient, premiumRemaining, sharePreviews = false, onAnother }: { slug: string; url: string; recipient: string; premiumRemaining?: number; sharePreviews?: boolean; onAnother: () => void }) {
+export function Published({ slug, url, recipient, premiumRemaining, sharePreviews = false, holowish = false, onAnother }: { slug: string; url: string; recipient: string; premiumRemaining?: number; sharePreviews?: boolean; holowish?: boolean; onAnother: () => void }) {
   const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const text = "I made you a magical card on mawica.";
@@ -588,7 +588,9 @@ export function Published({ slug, url, recipient, premiumRemaining, sharePreview
       <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:justify-center">
         {sharePreviews && <ShareButton url={url} text={text} />}
         <a href={wa} target="_blank" rel="noopener noreferrer" className="inline-flex items-center justify-center rounded-full bg-[#1a7f4b] px-7 py-3.5 font-semibold text-white hover:bg-[#156a3f]">Share on WhatsApp</a>
-        <a href={`/c/${slug}`} className="inline-flex items-center justify-center rounded-full border border-midnight/20 bg-white/60 px-7 py-3.5 font-semibold hover:bg-white">View card</a>
+        {holowish // a full page load: the camera view needs the card page's own Permissions-Policy, which in-app navigation does not apply
+          ? <a href={`/c/${slug}`} className="inline-flex items-center justify-center rounded-full border border-midnight/20 bg-white/60 px-7 py-3.5 font-semibold hover:bg-white">View card</a>
+          : <Link href={`/c/${slug}`} className="inline-flex items-center justify-center rounded-full border border-midnight/20 bg-white/60 px-7 py-3.5 font-semibold hover:bg-white">View card</Link>}
       </div>
       {sharePreviews && (editing ? <div className="mx-auto mt-8 max-w-md"><SharePreviewEditor slug={slug} /></div> : <button type="button" onClick={() => setEditing(true)} className="mt-5 min-h-[44px] font-semibold underline underline-offset-4">Change how your link looks</button>)}
       <div className="mx-auto mt-10 w-fit rounded-3xl bg-white p-4 shadow-soft">

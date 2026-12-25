@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { chooseArRoute, chromeIntent, inAppBrowser, isAndroid, isPhoneOrTablet } from "../arSupport";
+import type { startHoloCamera as StartHoloCamera } from "../premium3d/holowish/ar/camera-session";
 import type { HoloArHandle } from "../premium3d/holowish/ar/session";
 import { cameraViewPossible, HOLO_AR_HINT, HOLO_AR_VIDEO_NOTE, HOLO_CAMERA_HINT, holoArError, holoArOffer, holoCameraError, type HoloArOffer, type HoloArState, type HoloArVideoNote } from "./ar";
 import type { FallbackReason } from "./format";
@@ -46,7 +47,7 @@ export function HoloArButton(p: {
   const mounted = useRef(true);
   const over = useRef(false); // the current view already ended (it can end before its start call returns)
   const run = useRef(0); // which start is current
-  const cameraCode = useRef<typeof import("../premium3d/holowish/ar/camera-session").startHoloCamera | null>(null);
+  const cameraCode = useRef<typeof StartHoloCamera | null>(null);
   const [copied, setCopied] = useState(false);
   const overlay = useRef<HTMLDivElement>(null);
   const handle = useRef<HoloArHandle | null>(null);
