@@ -126,6 +126,15 @@ jobs:
       - name: Sign out of the registry
         if: always()
         run: docker logout "$ACR_LOGIN" || true
+      - name: Settings guard (an image update copies the NEWEST revision's settings, not those visitors have)
+        if: inputs.mode == 'deploy'
+        run: |
+          live="$(az containerapp show -g "$RG" -n "$APP" --query "(properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName) || properties.latestReadyRevisionName" -o tsv)"
+          case "$live" in ca-mawica-prd--?*) ;; *) echo "could not identify the revision serving visitors"; exit 1 ;; esac
+          q="sort_by([].{name: name, value: value || '', secretRef: secretRef || ''}, &name)"
+          served="$(az containerapp revision show -g "$RG" -n "$APP" --revision "$live" --query "properties.template.containers[0].env | $q" -o json)"
+          newest="$(az containerapp show -g "$RG" -n "$APP" --query "properties.template.containers[0].env | $q" -o json)"
+          [ -n "$served" ] && [ "$served" = "$newest" ] || { echo "The newest revision's settings differ from those visitors have ($live), so an image update would change them (for example turn personalised sharing previews off). Nothing was deployed. Use infra/production/prod.sh web."; exit 1; }
       - name: Migrations (job inside the VNet; the database has no public endpoint)
         if: inputs.mode == 'deploy' && inputs.run_migrations
         env:

@@ -164,7 +164,7 @@ describe("deploy-production.yml build-only mode (first-time setup)", () => {
   it("defaults to build-only; migrations, the app update and smoke tests run only in deploy mode", () => {
     expect(wf).toMatch(/mode:\n\s+description: "build-only:[^"]*"\n\s+type: choice\n\s+options: \[build-only, deploy\]\n\s+default: build-only/);
     expect(wf).toContain("if: inputs.mode == 'deploy' && inputs.run_migrations");
-    expect(wf.match(/if: inputs\.mode == 'deploy'\n/g)?.length).toBe(2);
+    expect(wf.match(/if: inputs\.mode == 'deploy'\n/g)?.length).toBe(3); // settings guard, app update, smoke tests
     expect(wf).not.toMatch(/^\s+push:/m); // still manual only
   });
 });

@@ -65,7 +65,8 @@
 # Settings for app-what-if / web (environment variables; carried forward from the live app when unset):
 #   SITE_URL=https://www.mawica.com (only once the domain is bound)   EMAIL_FROM_AUTH=<sender@mail.mawica.com>   EMAIL_DELIVERY=0|1
 #   RESTORE_LOCK=0|1 (OL-30: carried forward from the live app; 1 = no sessions, dispatch or public card content; restore procedure)
-#   SHARE_PREVIEWS=0|1 (personalised sharing previews, MAWICA_SHARE_PREVIEWS; carried forward from the live app, else 0 = generic previews only)
+#   SHARE_PREVIEWS=0|1 (personalised sharing previews, MAWICA_SHARE_PREVIEWS; ON in production since 25 December 2026. Carried forward from the
+#     revision that serves visitors. Turning it off, by `web` or by promoting a revision without it, needs SHARE_PREVIEWS_OFF_APPROVED=yes)
 #   HOLOWISH_PILOT=on|off|absent HOLOWISH_PILOT_UNTIL=<YYYY-MM-DD> HOLOWISH_PILOT_SHARING=on|off (HoloWish private pilot, one account;
 #     HOLOWISH_CAMERA_VIEW=on|off (HW9, iPhone camera view; first "on" needs HOLOWISH_CAMERA_APPROVED=yes)
 #     carried forward from the live app; docs/holowish/HW8-C-PRODUCTION-PILOT.md). Emergency stop: prod.sh holowish-kill
@@ -134,6 +135,16 @@ try: n=(d.date.fromisoformat(sys.argv[1])-d.datetime.now(d.timezone.utc).date())
 except ValueError: n=-1
 sys.exit(0 if len(sys.argv[1])==10 and 0<=n<=90 else 1)' "$1" || { echo "STOP: HOLOWISH_PILOT_UNTIL must be a date YYYY-MM-DD from today to 90 days ahead" >&2; exit 1; }
 }
+# The revision serving visitors. NOT the newest one: with pinned traffic an unpromoted revision may be newer, with other settings.
+serving_revision() { az containerapp show -g "$RG" -n "$APP" --query "(properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName) || properties.latestReadyRevisionName" -o tsv 2>/dev/null | tr -d '\r'; }
+# 1 or 0: whether personalised sharing previews are on in ONE revision. Fails when the revision cannot be read, so that is never taken for "off".
+previews_in() { local j
+  [[ "$1" =~ ^${APP}--[a-z0-9-]{1,40}$ ]] || return 1
+  j="$(az containerapp revision show -g "$RG" -n "$APP" --revision "$1" --query "properties.template.containers[0].env[].{name: name, value: value}" -o json 2>/dev/null)" || return 1
+  printf '%s' "$j" | python3 -I -c 'import json,sys
+e=json.load(sys.stdin)
+if not isinstance(e,list) or not e: sys.exit(1)
+print("1" if any(x["name"]=="MAWICA_SHARE_PREVIEWS" and x.get("value")=="1" for x in e) else "0")' 2>/dev/null; }
 app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live custom domain, sender and ingress forward unless explicitly changed. Never includes passwords (see deploy_jobs).
   local live dom cert web mig pgi secrets ready tsk ts_ready tsw eoff apps rlock notify   # cidrs, rel and reg stay global: deploy_web checks and reports them
   from=""
@@ -149,9 +160,17 @@ app_params() { # Sets APP_ARGS, $from, $beta_ready and $rel. Carries the live cu
   rlock="${RESTORE_LOCK:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("l") or "0")')}"
   [[ "$rlock" == 0 || "$rlock" == 1 ]] || { echo "STOP: RESTORE_LOCK must be 0 or 1" >&2; exit 1; }
   [[ "$rlock" == 0 ]] || echo "restore lock ON: sessions, dispatch and public card content stay off (clear it only as the restore procedure says: RESTORE_LOCK=0)"
-  # Personalised sharing previews: carried forward from the live app unless SHARE_PREVIEWS=0|1 is set. Anything unreadable means off.
-  share="${SHARE_PREVIEWS:-$(printf '%s' "$live" | python3 -I -c 'import json,sys; print("1" if json.load(sys.stdin).get("sp") == "1" else "0")')}"
+  # Personalised sharing previews: carried forward from the revision serving visitors unless SHARE_PREVIEWS=0|1 is set. An unreadable
+  # setting stops the run (it used to mean off), and switching off what visitors have needs its own approval.
+  local srev slive=0
+  srev="$(serving_revision || true)"
+  if [[ -n "$srev" ]]; then slive="$(previews_in "$srev")" || slive=unknown
+  elif [[ "$live" != '{}' ]] || az containerapp list -g "$RG" --query "[].name" -o tsv | tr -d '\r' | grep -qx "$APP"; then slive=unknown; fi
+  [[ "$slive" != unknown || -n "${SHARE_PREVIEWS:-}" ]] || { echo "STOP: could not read whether sharing previews are on for visitors; set SHARE_PREVIEWS=1 (or 0) explicitly" >&2; exit 1; }
+  share="${SHARE_PREVIEWS:-$slive}"
   [[ "$share" == 0 || "$share" == 1 ]] || { echo "STOP: SHARE_PREVIEWS must be 0 or 1" >&2; exit 1; }
+  [[ "$share" == 1 || "$slive" == 0 || "${SHARE_PREVIEWS_OFF_APPROVED:-}" == yes ]] || { echo "STOP: this would turn personalised sharing previews OFF for visitors; that needs the owner's approval (SHARE_PREVIEWS_OFF_APPROVED=yes)" >&2; exit 1; }
+  echo "personalised sharing previews: $([[ "$share" == 1 ]] && echo on || echo off) (for visitors now: $slive)"
   # Runtime site URL (auth base URL, cookies, CSRF origins, share links, QR codes). Carried forward from the live app unless SITE_URL is
   # set, so a later `web` run can never silently move a launched site back to the Azure default host. The Azure default host is
   # represented by an empty value (app.json derives it). SEO URLs are fixed at build time from PROD_URL (src/lib/site.ts).
@@ -399,6 +418,8 @@ deploy_web() { local i ok=0 rules names want live_rel  # plus latest/ready/n bel
     echo "Check: az containerapp revision list -g $RG -n $APP --all -o table (and its system logs). Nothing was rolled back." >&2
     exit 1
   fi
+  # The sharing-previews setting the new revision actually runs with: exactly what this run deployed (it is still at 0% traffic here).
+  [[ "$(previews_in "$latest" || echo unreadable)" == "$share" ]] || { echo "STOP: $latest does not have the deployed sharing-previews setting (MAWICA_SHARE_PREVIEWS=$share); do not promote it" >&2; exit 1; }
   # The release setting the new revision actually runs with (MAWICA_RELEASE): exactly what this run deployed, never left over.
   live_rel="$(az containerapp show -g "$RG" -n "$APP" --query "properties.template.containers[0].env[?name=='MAWICA_RELEASE'].value | [0]" -o tsv | tr -d '\r')"
   [[ "$live_rel" == "$rel" ]] || { echo "STOP: the app runs release '${live_rel:-unset}', not the deployed '$rel'; investigate now" >&2; exit 1; }
@@ -678,15 +699,22 @@ print(f"{i}:{e}", end="")')" || exit 1
     else echo "worker: not found or not readable (nothing to stop if it was never deployed)"; fi
     cur="$(az containerapp show -g "$RG" -n "$APP" --query "(properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName) || properties.latestReadyRevisionName" -o tsv | tr -d '\r')"
     [[ "$cur" =~ ^${APP}--[a-z0-9-]{1,40}$ ]] || { echo "STOP: could not identify the live web revision; the web switch was NOT changed" >&2; exit 1; }
-    # Copied from the LIVE revision, so an unpromoted newer revision can never be released by the kill switch.
-    sfx="hwoff$(date -u +%m%d%H%M%S)"
-    az containerapp revision copy -g "$RG" -n "$APP" --from-revision "$cur" --revision-suffix "$sfx" --set-env-vars MAWICA_HOLOWISH_PILOT=off MAWICA_HOLOWISH_UPLOADS=off -o none
+    # Copied from the LIVE revision, so an unpromoted newer revision can never be released by the kill switch, and every other setting
+    # (personalised sharing previews included) stays. Not `az containerapp revision copy`: see revision_copy.py.
+    sfx="hwoff$(date -u +%m%d%H%M%S)"; kdir="$(mktemp -d)"; KSET=(MAWICA_HOLOWISH_PILOT=off MAWICA_HOLOWISH_UPLOADS=off)
+    az containerapp revision show -g "$RG" -n "$APP" --revision "$cur" --query properties.template -o json > "$kdir/from.json" \
+      && python3 -I "$HERE/revision_copy.py" body "$kdir/from.json" "$sfx" "${KSET[@]}" > "$kdir/body.json" \
+      && az rest --method patch --url "https://management.azure.com/subscriptions/$PROD_SUBSCRIPTION/resourceGroups/$RG/providers/Microsoft.App/containerApps/$APP?api-version=2025-01-01" --body "@$kdir/body.json" -o none \
+      || { rm -rf "$kdir"; echo "STOP: could not create the pilot-off revision; $cur still serves WITH the pilot open" >&2; exit 1; }
     new="$APP--$sfx"; state=""
     for _ in $(seq 1 60); do
       state="$(az containerapp revision show -g "$RG" -n "$APP" --revision "$new" --query properties.healthState -o tsv 2>/dev/null | tr -d '\r' || true)"
       [[ "$state" == Healthy ]] && break; sleep 5
     done
-    [[ "$state" == Healthy ]] || { echo "STOP: $new is not healthy after 5 minutes; $cur still serves WITH the pilot open" >&2; exit 1; }
+    [[ "$state" == Healthy ]] || { rm -rf "$kdir"; echo "STOP: $new is not healthy after 5 minutes; $cur still serves WITH the pilot open" >&2; exit 1; }
+    az containerapp revision show -g "$RG" -n "$APP" --revision "$new" --query properties.template -o json > "$kdir/new.json" && python3 -I "$HERE/revision_copy.py" check "$kdir/from.json" "$kdir/new.json" "${KSET[@]}" \
+      || { rm -rf "$kdir"; echo "STOP: $new is not an exact copy of $cur with the pilot off, so it gets no traffic; $cur still serves WITH the pilot open" >&2; exit 1; }
+    rm -rf "$kdir"
     az containerapp ingress traffic set -g "$RG" -n "$APP" --revision-weight "$new=100" -o none
     now="$(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName" -o tsv | tr -d '\r')"
     [[ "$now" == "$new" ]] || { echo "STOP: traffic did not move to $new (now: ${now:-?})" >&2; exit 1; }
@@ -702,6 +730,11 @@ print(f"{i}:{e}", end="")')" || exit 1
     read -r act health run _ <<< "$s"
     [[ "$act" == true && "$health" == Healthy && "$run" == Running* ]] || { echo "STOP: $TAG is not active, Healthy and Running (active=${act:-?} health=${health:-?} running=${run:-?}); traffic unchanged" >&2; exit 1; }
     prev="$(az containerapp show -g "$RG" -n "$APP" --query "(properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName) || properties.latestReadyRevisionName" -o tsv | tr -d '\r')"
+    # Never lose personalised sharing previews by accident: a revision built before they were on (or a rollback to one) needs an approval.
+    if [[ "$TAG" != "$prev" && "${SHARE_PREVIEWS_OFF_APPROVED:-}" != yes ]]; then
+      was="$(previews_in "$prev")" && will="$(previews_in "$TAG")" || { echo "STOP: could not compare the sharing-previews setting of ${prev:-?} and $TAG; traffic unchanged. To move anyway (e.g. an urgent rollback): SHARE_PREVIEWS_OFF_APPROVED=yes" >&2; exit 1; }
+      [[ "$was" == 0 || "$will" == 1 ]] || { echo "STOP: $TAG has personalised sharing previews OFF, but visitors have them on ($prev); traffic unchanged. Deploy it again with \`web\`, or, if the owner accepts losing previews (e.g. an urgent rollback): SHARE_PREVIEWS_OFF_APPROVED=yes" >&2; exit 1; }
+    fi
     az containerapp ingress traffic set -g "$RG" -n "$APP" --revision-weight "$TAG=100" -o none
     now="$(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName" -o tsv | tr -d '\r')"
     [[ "$now" == "$TAG" ]] || { echo "STOP: traffic did not move to $TAG (now: ${now:-?}); check: az containerapp ingress traffic show -g $RG -n $APP" >&2; exit 1; }
