@@ -84,7 +84,9 @@ The camera view needs the browser camera, which Mawica blocks on every page (`ca
 
 The browser and simulator rows used a build made just before two small final edits (a type-only import, and keeping the "View card" link unchanged for non-HoloWish cards).
 
-**The failing test** is in `tests/p2d-billing-ops.test.ts` (refund list). This branch changes no billing code. The list shows the newest 50 rejected refunds, and earlier test runs left 54 future-dated ones in the long-lived local test database, which pushes the test's own row to place 55. CI starts with an empty database and must confirm that it passes there.
+**The failing test** is in `tests/p2d-billing-ops.test.ts` (refund list). This branch changes no billing code. The list shows the newest 50 rejected refunds, and earlier test runs left 54 future-dated ones in the long-lived local test database, which pushes the test's own row to place 55. It passes in CI, which starts with an empty database.
+
+**CI fix.** The container check assumed that every pull request adds a database migration, and this one adds none. It now compares the applied migrations with each release's own list by name: new ones must really be applied, and a release without any must report a no-op.
 
 **Not tested**
 - Any physical phone: real ARCore, iPhone camera and motion prompts, sound from the speaker, frame rate and heat.
