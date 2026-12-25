@@ -63,6 +63,7 @@ afterAll(async () => {
   const passDrift = await db.$transaction(async (tx) => (await Promise.all(accounts.map((a) => reconcilePasses(tx, a)))).flat());
   expect(drift).toEqual([]);
   expect(passDrift).toEqual([]);
+  await db.scheduledDelivery.deleteMany({ where: { card: { recipientName: { startsWith: "PassTest" } } } }); // the delivery queue is global: leave none behind
   await db.$disconnect();
 });
 

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { db } from "@/lib/db";
 import { ensureWallet } from "@/modules/wallet/wallet";
 import { publishOwnedCard } from "@/modules/wallet/publish";
@@ -64,19 +64,22 @@ afterAll(async () => {
 describe("guards (before any database connection)", () => {
   const url = (h: string, port = "5432") => `postgresql://u:p@${h}:${port}/mawica`;
   it("--env must be explicit and equal MAWICA_DEPLOY_ENV; the database must belong to that environment", () => {
-    const prd = "psql-mawica-prd-ab12c.postgres.database.azure.com", stg = "psql-mawica-stg-ab12c.postgres.database.azure.com";
-    expect(() => assertOpsEnvironment(undefined, { MAWICA_DEPLOY_ENV: "production" })).toThrow(/--env production\|staging\|test is required/);
-    expect(() => assertOpsEnvironment("prod", { MAWICA_DEPLOY_ENV: "production" })).toThrow(OpsRefusal);
-    expect(() => assertOpsEnvironment("production", { MAWICA_DEPLOY_ENV: "staging", NODE_ENV: "production", DATABASE_URL: url(prd) })).toThrow(/does not match/);
-    expect(() => assertOpsEnvironment("production", { NODE_ENV: "production", DATABASE_URL: url(prd) })).toThrow(/MAWICA_DEPLOY_ENV=unset/);
-    expect(assertOpsEnvironment("production", { MAWICA_DEPLOY_ENV: "production", NODE_ENV: "production", DATABASE_URL: url(prd) })).toBe("production");
-    expect(() => assertOpsEnvironment("production", { MAWICA_DEPLOY_ENV: "production", NODE_ENV: "production", DATABASE_URL: url(stg) })).toThrow(/not the production server/);
-    expect(() => assertOpsEnvironment("staging", { MAWICA_DEPLOY_ENV: "staging", NODE_ENV: "production", DATABASE_URL: url(prd) })).toThrow(/not the staging server/);
-    expect(() => assertOpsEnvironment("production", { MAWICA_DEPLOY_ENV: "production", NODE_ENV: "test", DATABASE_URL: url(prd) })).toThrow(/Refusing/);
-    expect(() => assertOpsEnvironment("production", { MAWICA_DEPLOY_ENV: "production", NODE_ENV: "production", DATABASE_URL: url("localhost", "5433") })).toThrow(/not the production server/);
-    expect(() => assertOpsEnvironment("test", { MAWICA_DEPLOY_ENV: "test", DATABASE_URL: url("localhost", "5432") })).toThrow(/Never the shared Postgres/);
-    expect(() => assertOpsEnvironment("test", { MAWICA_DEPLOY_ENV: "test", NODE_ENV: "production", DATABASE_URL: url(prd) })).toThrow(/needs the local Mawica cluster/);
-    expect(assertOpsEnvironment("test", { MAWICA_DEPLOY_ENV: "test", DATABASE_URL: url("127.0.0.1", "5433") })).toBe("test");
+    vi.stubEnv("MAWICA_PG_PORT", undefined); // the default cluster port (5433), whatever cluster this run itself uses
+    try {
+      const prd = "psql-mawica-prd-ab12c.postgres.database.azure.com", stg = "psql-mawica-stg-ab12c.postgres.database.azure.com";
+      expect(() => assertOpsEnvironment(undefined, { MAWICA_DEPLOY_ENV: "production" })).toThrow(/--env production\|staging\|test is required/);
+      expect(() => assertOpsEnvironment("prod", { MAWICA_DEPLOY_ENV: "production" })).toThrow(OpsRefusal);
+      expect(() => assertOpsEnvironment("production", { MAWICA_DEPLOY_ENV: "staging", NODE_ENV: "production", DATABASE_URL: url(prd) })).toThrow(/does not match/);
+      expect(() => assertOpsEnvironment("production", { NODE_ENV: "production", DATABASE_URL: url(prd) })).toThrow(/MAWICA_DEPLOY_ENV=unset/);
+      expect(assertOpsEnvironment("production", { MAWICA_DEPLOY_ENV: "production", NODE_ENV: "production", DATABASE_URL: url(prd) })).toBe("production");
+      expect(() => assertOpsEnvironment("production", { MAWICA_DEPLOY_ENV: "production", NODE_ENV: "production", DATABASE_URL: url(stg) })).toThrow(/not the production server/);
+      expect(() => assertOpsEnvironment("staging", { MAWICA_DEPLOY_ENV: "staging", NODE_ENV: "production", DATABASE_URL: url(prd) })).toThrow(/not the staging server/);
+      expect(() => assertOpsEnvironment("production", { MAWICA_DEPLOY_ENV: "production", NODE_ENV: "test", DATABASE_URL: url(prd) })).toThrow(/Refusing/);
+      expect(() => assertOpsEnvironment("production", { MAWICA_DEPLOY_ENV: "production", NODE_ENV: "production", DATABASE_URL: url("localhost", "5433") })).toThrow(/not the production server/);
+      expect(() => assertOpsEnvironment("test", { MAWICA_DEPLOY_ENV: "test", DATABASE_URL: url("localhost", "5432") })).toThrow(/Never the shared Postgres/);
+      expect(() => assertOpsEnvironment("test", { MAWICA_DEPLOY_ENV: "test", NODE_ENV: "production", DATABASE_URL: url(prd) })).toThrow(/needs the local Mawica cluster/);
+      expect(assertOpsEnvironment("test", { MAWICA_DEPLOY_ENV: "test", DATABASE_URL: url("127.0.0.1", "5433") })).toBe("test");
+    } finally { vi.unstubAllEnvs(); }
   });
   it("operator handles are never emails; emails and IPs are masked in output; prod.sh's @b64 argument form round-trips", () => {
     expect(operatorId("owner")).toBe("owner");

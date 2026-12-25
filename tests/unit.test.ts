@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assertMawicaDatabaseUrl } from "@/lib/db-guard";
 import { pickClientIp, UNIDENTIFIED } from "@/modules/security/client-hash";
 import { createCardSchema, LIMITS, SLUG_RE } from "@/modules/cards/schema";
@@ -7,6 +7,8 @@ import { TEMPLATE_KEYS } from "@/modules/templates/registry";
 
 describe("database isolation guard", () => {
   const url = (host: string, port: string) => `postgresql://u:p@${host}:${port}/db`;
+  beforeEach(() => { vi.stubEnv("MAWICA_PG_PORT", undefined); }); // the default port, whatever cluster this run itself uses
+  afterEach(() => { vi.unstubAllEnvs(); });
   it("rejects the shared cluster port and the default port", () => {
     expect(() => assertMawicaDatabaseUrl(url("127.0.0.1", "5432"), "development")).toThrow(/5432/);
     expect(() => assertMawicaDatabaseUrl(url("localhost", "5432"), "production")).toThrow();
@@ -14,6 +16,11 @@ describe("database isolation guard", () => {
   });
   it("accepts the Mawica cluster port", () => {
     expect(() => assertMawicaDatabaseUrl(url("127.0.0.1", "5433"), "development")).not.toThrow();
+  });
+  it("a configured cluster port replaces the default; the shared port stays refused", () => {
+    vi.stubEnv("MAWICA_PG_PORT", "5439");
+    expect(() => assertMawicaDatabaseUrl(url("127.0.0.1", "5439"), "development")).not.toThrow();
+    for (const p of ["5433", "5432"]) expect(() => assertMawicaDatabaseUrl(url("127.0.0.1", p), "development"), p).toThrow(/port 5439/);
   });
   it("rejects remote hosts outside production only", () => {
     expect(() => assertMawicaDatabaseUrl(url("db.example.com", "5432"), "development")).toThrow();

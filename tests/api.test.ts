@@ -21,7 +21,8 @@ const post = (b: unknown, ip = freshIp(), extra: Record<string, string> = {}) =>
   }));
 
 beforeEach(async () => { await db.rateLimit.deleteMany(); });
-afterAll(async () => { await db.card.deleteMany(); await db.rateLimit.deleteMany(); await db.$disconnect(); });
+// Only this file's own cards (guest cards with these names): deleting every card fails when another file's scheduled card is still there.
+afterAll(async () => { await db.card.deleteMany({ where: { ownerId: null, recipientName: body.recipientName, senderName: body.senderName } }); await db.rateLimit.deleteMany(); await db.$disconnect(); });
 
 describe("rate limiter", () => {
   it("is atomic: 40 concurrent hits allow exactly the limit", async () => {
