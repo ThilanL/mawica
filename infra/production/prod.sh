@@ -686,6 +686,7 @@ print(f"{i}:{e}", end="")')" || exit 1
     now="$(az containerapp show -g "$RG" -n "$APP" --query "properties.configuration.ingress.traffic[?weight==\`100\`] | [0].revisionName" -o tsv | tr -d '\r')"
     [[ "$now" == "$new" ]] || { echo "STOP: traffic did not move to $new (now: ${now:-?})" >&2; exit 1; }
     echo "web: HoloWish pilot OFF on $new, serving 100% (previous: $cur)."
+    echo "next, to stop the worker's schedule and its error alerts (clean-up keeps running): APPROVED=yes PILOT=off PROCESSING=off SCHEDULES=yes $0 holowish-worker-deploy <tag>"
     [[ "$failed" == 0 ]] || { echo "STOP: the worker step above failed; run this again" >&2; exit 1; } ;;
   promote)
     # Moves 100% of traffic to ONE ready, healthy revision (the new one after `web`, or the previous one to roll back). Every other

@@ -87,6 +87,8 @@ Run locally on 25 Dec 2026:
 | 9 | Check the public site and that HoloWish answers 404 | Smoke tests | No |
 | 10 | Turn the pilot on | `HOLOWISH_PILOT=on HOLOWISH_PILOT_UNTIL=<date>` on `web` and `promote`; `PILOT=on PROCESSING=on SCHEDULES=yes HOLOWISH_PILOT_UNTIL=<date>` on `holowish-worker-deploy` | Opens the pilot |
 
+- **Order of step 10:** the worker first (its schedule change from manual is untested on this Azure setup; if it is refused, nothing has opened), then the web app at 0%, then `promote`. Pilot end date: 24 Jan 2027.
+- The kill switch is tried for real straight after activation, before any personal video is uploaded.
 - Step 5 needs the account's user id. Get it with the read-only operator lookup, `prod.sh ops -- account lookup --email-prompt`, and check that it says `emailVerified: true`. (`/api/auth/get-session` answers 404 on purpose and must stay closed.) Never commit the id or the address.
 - Production is on the public release, so every `web` run needs `PUBLIC=yes ALERTS=yes`. Without `PUBLIC=yes` the site would go back to the beta release. The web preview (`app-what-if`) asks for the alert address, so the owner runs it before step 8.
 - On the first run of step 6 new permissions can take a few minutes to apply. Running it again is safe.
@@ -126,6 +128,8 @@ Azure list prices in AUD for Australia East, read on 25 Dec 2026. **This replace
 **Kill switch:** `PROD_SUBSCRIPTION=<id> infra/production/prod.sh holowish-kill`
 1. Turns worker processing off and stops running jobs.
 2. Copies the live web version with the pilot off and moves traffic to it once it is healthy.
+
+Afterwards run `APPROVED=yes PILOT=off PROCESSING=off SCHEDULES=yes … prod.sh holowish-worker-deploy <tag>`. Until then the stopped worker still starts on its schedule, refuses to work and sends error alerts. Clean-up stays scheduled, so deleted videos are still removed.
 
 Expect about 1–2 minutes, because Azure has to start the new web version (not measured). If that version isn't healthy, traffic does not move and the command says the pilot is still open. Other cards, sign-in and payments settings are untouched. The pilot account can still open and delete its cards.
 
