@@ -34,6 +34,10 @@ describe("HW8-C HoloWish production infrastructure (prepared, not deployed)", ()
   it("monitoring derives every name, the workspace and the job prefix from environmentName; no staging literal remains in resources", () => {
     expect(monitoring.parameters.environmentName.allowedValues).toEqual(["staging", "production"]);
     expect(monitoring.parameters.environmentName.defaultValue).toBe("staging");
+    // Alert titles name the environment they watch (production alerts were once titled "Mawica staging").
+    const alerts = JSON.stringify(monitoring).match(/"displayName":"[^"]*Mawica[^"]*"/g) ?? [];
+    expect(alerts).toHaveLength(3);
+    for (const t of alerts) expect(t).toContain("concat('Mawica ', parameters('environmentName')");
     expect(monitoring.variables.jobPrefix).toBe("[concat('caj-mawica-', variables('short'), '-holo-')]");
     expect(JSON.stringify(monitoring.resources)).not.toMatch(/mawica-(stg|prd)-/);
     const queries: string[] = [];

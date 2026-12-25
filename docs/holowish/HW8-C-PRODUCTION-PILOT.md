@@ -1,7 +1,13 @@
 # HW8-C: HoloWish private production pilot (one account)
 
 Prepared 25 Dec 2026 on `feat/holowish-hw8-release` ([ThilanL/mawica#67](https://github.com/ThilanL/mawica/pull/67)).
-**Nothing in Azure has been created or changed, and nothing is deployed.** Section 5 lists the steps that need the owner's approval.
+**HoloWish is off in production.** Section 5 lists the steps that need the owner's approval.
+
+**Status, 25 Dec 2026:**
+- Steps 1, 2 and 4 are done: #67 merged (`7ef953c`), images built (tag `7ef953cfa041`), five migrations applied by the owner (34 applied, 0 failed).
+- Restore point before the migrations: 25 Dec 2026, 00:08 UTC (35 days of backups).
+- The storage, worker and monitoring previews (`what-if`) ran against production. They only create new resources; nothing existing is modified or deleted.
+- No HoloWish resource exists yet, and the web app still runs the previous release.
 
 ## 1. What the pilot is
 
@@ -60,7 +66,7 @@ Run locally on 25 Dec 2026:
 | Kill switch and pilot commands | Tested against a stand-in Azure CLI only |
 | CI on the pull request, including the Linux amd64 worker | See the checks on [ThilanL/mawica#67](https://github.com/ThilanL/mawica/pull/67) |
 
-**Not tested yet:** anything in Azure (including `what-if`, which needs the worker image in the production registry first), physical Android and iPhone, and the pilot screens in a real signed-in browser.
+**Not tested yet:** the running worker and storage in Azure, the kill switch on real Azure, the web release preview, physical Android and iPhone, and the pilot screens in a real signed-in browser.
 
 ## 5. Deployment plan (every step needs approval)
 
@@ -76,14 +82,24 @@ Run locally on 25 Dec 2026:
 | 4 | Run the 5 migrations | `prod.sh migrate <tag>` | Database, additions only |
 | 5 | Store the pilot account (hidden prompts) | `prod.sh holowish-pilot-account` | One Key Vault secret |
 | 6 | Review, then create storage and worker, all off | `prod.sh holowish-worker-what-if <tag>`, then `APPROVED=yes … holowish-worker-deploy <tag>` | New resources, idle |
-| 7 | Alerts and budget (AUD 50 a month) | `prod.sh holowish-monitoring-what-if`, then `…-deploy` | New alerts |
+| 7 | Alerts and budget (`BUDGET_AUD=80`) | `prod.sh holowish-monitoring-what-if`, then `…-deploy` | New alerts |
 | 8 | Deploy the web app with the pilot **off** | `APPROVED=yes HOLOWISH_PILOT=off … prod.sh web <tag>`, check, then `promote` | New web version |
 | 9 | Check the public site and that HoloWish answers 404 | Smoke tests | No |
 | 10 | Turn the pilot on | `HOLOWISH_PILOT=on HOLOWISH_PILOT_UNTIL=<date>` on `web` and `promote`; `PILOT=on PROCESSING=on SCHEDULES=yes HOLOWISH_PILOT_UNTIL=<date>` on `holowish-worker-deploy` | Opens the pilot |
 
 - Step 5 needs the account's user id: while signed in to that account, open `https://www.mawica.com/api/auth/get-session` and copy `user.id`. Don't paste it or the session token into chat or GitHub.
-- Run `web` with the same `BETA` or `PUBLIC` setting as the last production run.
+- Production is on the public release, so every `web` run needs `PUBLIC=yes ALERTS=yes`. Without `PUBLIC=yes` the site would go back to the beta release. The web preview (`app-what-if`) asks for the alert address, so the owner runs it before step 8.
 - On the first run of step 6 new permissions can take a few minutes to apply. Running it again is safe.
+
+**Permissions created in step 6** (two new identities, no passwords or keys):
+
+| Identity | Uploads awaiting checks | Processing | Published | Other |
+|---|---|---|---|---|
+| Worker | Read | Read and write | Read and write | Pull images; read two secrets (database, salt), plus the pilot account once the pilot is on |
+| Clean-up | Read and write | Read and write | Read and write | Pull images; read the same two secrets |
+| Web app (existing) | Read and write | None | Read | Nothing else new |
+
+The storage account refuses keys and public links, and accepts connections only from the web and worker subnets. The worker can reach the database and the Azure services it needs, and is blocked from the internet.
 
 **Isolation from staging.** Production uses its own subscription, resource group, network, registry, Key Vault, database, storage account (`stholoprd…`) and identities. The templates derive every name from `production`, and `prod.sh` refuses the staging subscription.
 
@@ -91,16 +107,19 @@ Run locally on 25 Dec 2026:
 
 ## 6. Cost estimate (indicative, per month)
 
-| Item | Estimate |
-|---|---|
-| Worker checking every 5 minutes (about 8,640 starts, 15–30 s each at USD 0.000084/s) | AUD 16–33 |
-| Processing 20 videos | under AUD 1 |
-| Storage and traffic | under AUD 1 |
-| Alerts | AUD 3–7 |
-| **Total** | **about AUD 20–40** |
+Azure list prices in AUD for Australia East, read on 25 Dec 2026. **This replaces the earlier estimate of AUD 20–40, which missed the network cost.**
 
-The start time per check is assumed, not measured. Without schedules (`SCHEDULES` unset) the first line is close to zero, and each video is started with `az containerapp job start -g rg-mawica-prod-aue -n caj-mawica-prd-holo-worker`.
-The budget only sends alerts; it does not stop spending.
+| Item | Off | Pilot running |
+|---|---|---|
+| Load balancer (AUD 0.0377/h) and public IP (AUD 0.0075/h) that Azure adds to the separate worker environment | AUD 33 | AUD 33 |
+| Alerts | AUD 2 | AUD 2 |
+| Worker checking every 5 minutes (about 8,640 starts of 15–30 s, assumed) | 0 | AUD 16–33 |
+| Clean-up jobs, 20 videos, storage and traffic | under AUD 1 | AUD 1–3 |
+| **Total per month** | **about AUD 36** | **about AUD 52–71** |
+
+- The network cost starts when the worker environment is created, even with everything off, and ends only when that environment is deleted.
+- Checking every 15 minutes would save about AUD 11–22 a month, but a video could wait up to 15 minutes at each processing stage.
+- Set the budget to AUD 80 (`BUDGET_AUD=80`). It only sends alerts; it does not stop spending. Azure copies the `component=holowish` tag to the load balancer and IP, so they are counted.
 
 ## 7. Kill switch and rollback
 
@@ -116,6 +135,7 @@ Expect about 1–2 minutes, because Azure has to start the new web version (not 
 | Published HoloWish cards must stop playing too | Kill switch, then set `MAWICA_HOLOWISH_PLAYBACK=off` on the web app and `promote` |
 | The new web version is bad | `APPROVED=yes prod.sh promote <previous revision>`. The old version ignores the new tables and columns |
 | Migration fails | The web app has not been updated yet at that point; stop and investigate |
+| Undo the storage and worker (step 6) or alerts (step 7) | No live service uses them while the pilot is off. With separate approval, delete the three `caj-mawica-prd-holo-*` jobs, then `cae-mawica-prd-holo` (ends the network cost), then the subnet, network rules, identities and their permissions, alerts and budget. Delete `stholoprdkg2gr` last, and only once no video needs to be kept |
 | End the pilot | `HOLOWISH_PILOT=absent` on the next `web` run. Delete the pilot cards first. Removing the Azure resources is a separate approval |
 
 Migrations are not rolled back: they only add things.

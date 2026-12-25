@@ -85,7 +85,7 @@
     "[resourceId('Microsoft.Insights/actionGroups', variables('agName'))]"
    ],
    "properties": {
-    "displayName": "Mawica staging: HoloWish processing gave up on a video",
+    "displayName": "[concat('Mawica ', parameters('environmentName'), ': HoloWish processing gave up on a video')]",
     "description": "A worker attempt ended 'exhausted' (retries used up) or 'lost' (fence lost to another worker). The customer was not charged; check the job and worker logs.",
     "severity": 2,
     "enabled": true,
@@ -127,7 +127,7 @@
     "[resourceId('Microsoft.Insights/actionGroups', variables('agName'))]"
    ],
    "properties": {
-    "displayName": "Mawica staging: unusual number of rejected HoloWish videos",
+    "displayName": "[concat('Mawica ', parameters('environmentName'), ': unusual number of rejected HoloWish videos')]",
     "description": "More rejected uploads than expected in an hour (unsupported, too long, no person found, or probe/sandbox refusals). Possible abuse or a pipeline regression.",
     "severity": 3,
     "enabled": true,
@@ -169,7 +169,7 @@
     "[resourceId('Microsoft.Insights/actionGroups', variables('agName'))]"
    ],
    "properties": {
-    "displayName": "Mawica staging: a HoloWish job printed an error",
+    "displayName": "[concat('Mawica ', parameters('environmentName'), ': a HoloWish job printed an error')]",
     "description": "A HoloWish worker, maintenance or reconcile execution wrote to stderr (configuration, store or database problem). The worker logs no personal data.",
     "severity": 2,
     "enabled": true,
