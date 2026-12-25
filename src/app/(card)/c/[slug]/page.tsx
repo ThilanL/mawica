@@ -14,6 +14,7 @@ import { getTemplate, holowishTemplates, isAnyTemplateKey, isHoloWishTemplateKey
 import { HoloWishExperience } from "@/components/cards/holowish/HoloWishExperience";
 import { holoPlaybackInfo } from "@/modules/holowish/playback";
 import { holoCardVisible } from "@/modules/holowish/access";
+import { holoCameraViewOn } from "@/modules/holowish/camera-view";
 import { cardMetadata } from "@/modules/share-preview/metadata";
 
 // Generic unless the switch is on AND the card's owner chose otherwise (src/modules/share-preview). Read-only: a crawler changes nothing.
@@ -43,6 +44,7 @@ export default async function CardPage({ params }: { params: Promise<{ slug: str
     return (
       <main className="bg-midnight">
         <HoloWishExperience
+          cameraView={holoCameraViewOn()}
           card={{ mediaId: playback.mediaId, slug: card.slug, recipientName: card.recipientName, senderName: card.senderName, message: card.message, greeting: t.greeting, premium: t.tier === "PREMIUM", playback: { holo: playback.holo, light: playback.light, flat: playback.flat, durationMs: playback.durationMs, hasAudio: playback.hasAudio } }}
           footer={<><Link href="/create" className="text-ivory/70 underline underline-offset-4 hover:text-ivory">Make your own</Link><ReportCard slug={card.slug} /></>}
         />

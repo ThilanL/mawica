@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { AR_UNIT_M } from "../../../holowish/ar";
 import { faceCamera, personSize, revealAt, stackedPlane, VIDEO_START_S } from "../../../holowish/format";
 import { createHoloDock, DOCK_TOP } from "../dock";
-import { createHoloMaterial, createHoloTexture } from "../holo-material";
+import { createFrameGuard, createHoloMaterial, createHoloTexture } from "../holo-material";
 
 /**
  * The HoloWish AR scene (HW5): the HoloDock (pearl finish) and the sender's camera-facing hologram, at real-world scale. No XR and no React,
@@ -29,6 +29,7 @@ export function createHoloArScene(o: { video: HTMLVideoElement; reduced: boolean
   root.add(dock.group);
 
   const texture = createHoloTexture(o.video);
+  const freshFrame = createFrameGuard(texture, o.video);
   const material = createHoloMaterial();
   material.uniforms.uVideo.value = texture;
   const plane = new THREE.PlaneGeometry(1, 1);
@@ -48,6 +49,7 @@ export function createHoloArScene(o: { video: HTMLVideoElement; reduced: boolean
     const holoFile = (o.video.dataset.source ?? "holo").startsWith("holo");
     const fp = holoFile && o.video.videoWidth > 0 ? stackedPlane(o.video.videoWidth, o.video.videoHeight) : null;
     if (fp) {
+      freshFrame();
       material.uniforms.uFrame.value.set(o.video.videoWidth, o.video.videoHeight);
       const s = personSize(fp);
       person.scale.set(s.width, s.height, 1);

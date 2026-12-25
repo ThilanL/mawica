@@ -588,7 +588,7 @@ export function Published({ slug, url, recipient, premiumRemaining, sharePreview
       <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:justify-center">
         {sharePreviews && <ShareButton url={url} text={text} />}
         <a href={wa} target="_blank" rel="noopener noreferrer" className="inline-flex items-center justify-center rounded-full bg-[#1a7f4b] px-7 py-3.5 font-semibold text-white hover:bg-[#156a3f]">Share on WhatsApp</a>
-        <Link href={`/c/${slug}`} className="inline-flex items-center justify-center rounded-full border border-midnight/20 bg-white/60 px-7 py-3.5 font-semibold hover:bg-white">View card</Link>
+        <a href={`/c/${slug}`} className="inline-flex items-center justify-center rounded-full border border-midnight/20 bg-white/60 px-7 py-3.5 font-semibold hover:bg-white">View card</a>
       </div>
       {sharePreviews && (editing ? <div className="mx-auto mt-8 max-w-md"><SharePreviewEditor slug={slug} /></div> : <button type="button" onClick={() => setEditing(true)} className="mt-5 min-h-[44px] font-semibold underline underline-offset-4">Change how your link looks</button>)}
       <div className="mx-auto mt-10 w-fit rounded-3xl bg-white p-4 shadow-soft">
