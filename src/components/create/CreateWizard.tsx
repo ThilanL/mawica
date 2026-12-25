@@ -53,7 +53,7 @@ const STEPS: { id: Exclude<Step, "published">; label: string }[] = [
 
 /** What the wizard knows about the visitor's wallet. Display only: the server enforces everything on publish. */
 /** `passes`: bought premium passes usable for ANY card (not set aside for another one). A pass publishes a premium card on its own. */
-type Member = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; passes: number; monthsAhead: number; holowish?: boolean };
+type Member = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; passes: number; monthsAhead: number; holowish?: boolean; complimentary?: number; complimentaryHoloWish?: boolean };
 const DRAFT_KEY = "mawica.draft";
 type Reserved = { key: string; templateKey: AnyTemplateKey; fields: Fields; musicTrackId: MusicTrackId; mediaId: string | null };
 
@@ -165,7 +165,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
         if (!w.ok) return;
         const j = await w.json();
         if (live && j.holowishPilot) setPilotLeft(j.holowishPilot.cardsRemainingToday);
-        if (live) setMember({ state: "member", cards: j.wallet.sends.remaining, premium: j.wallet.premium.remaining, passes: j.wallet.premium.passesForAnyCard ?? 0, monthsAhead: j.wallet.schedulingMonthsAhead ?? 1, holowish: j.wallet.holowishEligible === true || !!j.holowishPilot });
+        if (live) setMember({ state: "member", cards: j.wallet.sends.remaining, premium: j.wallet.premium.remaining, passes: j.wallet.premium.passesForAnyCard ?? 0, monthsAhead: j.wallet.schedulingMonthsAhead ?? 1, holowish: j.wallet.holowishEligible === true || !!j.holowishPilot, complimentary: j.wallet.complimentary?.remaining ?? 0, complimentaryHoloWish: j.wallet.complimentary?.includesHoloWish === true });
       } catch { /* hints are optional: the server decides */ }
     })();
     return () => { live = false; };
@@ -312,7 +312,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
       if (res.status === 201 || res.status === 200) {
         idemKey.current = null;
         setReserved(null);
-        setPublished({ slug: data.slug, url: data.url, premiumRemaining: typeof data.premiumRemaining === "number" ? data.premiumRemaining : undefined });
+        setPublished({ slug: data.slug, url: data.url, premiumRemaining: !freeCards(member) && typeof data.premiumRemaining === "number" ? data.premiumRemaining : undefined });
         setStep("published");
       } else if (res.status === 400 && data.errors?.sharePreview) {
         setChoiceError(data.errors.sharePreview);
@@ -504,7 +504,7 @@ export function CreateWizard({ purchaseEnabled = false, purchasePaused = false, 
           {SCHEDULING_GATES.newSchedules && <DeliveryChoice mode={mode} onChange={(m) => { setConfirming(false); setMode(m); }} />}
           {mode === "later" && SCHEDULING_GATES.newSchedules ? (
             member.state === "member" ? (
-              <SchedulePanel card={{ templateKey, ...fields, musicTrackId, ...(mediaAllowed && photo.mediaId ? { mediaId: photo.mediaId } : {}), ...(share?.ok ? { sharePreview: share.value } : {}) }} ready={choiceReady} premium={premium} cards={member.cards} premiumCredits={member.premium} passes={member.passes} reservedKey={reserved && unchangedSincePurchase() ? reserved.key : null} monthsAhead={member.monthsAhead} onEditCard={() => setStep("personalise")} />
+              <SchedulePanel card={{ templateKey, ...fields, musicTrackId, ...(mediaAllowed && photo.mediaId ? { mediaId: photo.mediaId } : {}), ...(share?.ok ? { sharePreview: share.value } : {}) }} ready={choiceReady} premium={premium} cards={member.cards} premiumCredits={member.premium} passes={member.passes} complimentary={member.complimentary ?? 0} reservedKey={reserved && unchangedSincePurchase() ? reserved.key : null} monthsAhead={member.monthsAhead} onEditCard={() => setStep("personalise")} />
             ) : (
               <div className="mx-auto mt-8 max-w-md rounded-[1.5rem] bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] p-5 text-left ring-1 ring-midnight/5">
                 <p className="text-xs font-semibold uppercase tracking-[0.2em]" style={{ color: ink }}>Schedule for later</p>
@@ -605,14 +605,20 @@ export function Published({ slug, url, recipient, premiumRemaining, sharePreview
 
 const ink = "#6c4fb5";
 
+/** Complimentary cards left this month (0 for everyone without that allowance). Display only: the server decides. */
+const freeCards = (m: Member): number => (m.state === "member" ? m.complimentary ?? 0 : 0);
+
 /** Standard (non-premium) publish: guests sign in first; members see their remaining monthly cards and must click Publish again after login. */
 export function StandardPublish({ member, busy, onEdit, onPublish, onSignIn }: { member: Member; busy: boolean; onEdit: () => void; onPublish: () => void; onSignIn: () => void }) {
-  const none = member.state === "member" && member.cards < 1;
+  const free = freeCards(member);
+  const none = member.state === "member" && member.cards < 1 && !free;
   return (
     <div className="mx-auto mt-8 max-w-md">
       {member.state === "member" && (
         <p role="status" className="rounded-[1.5rem] bg-white/70 px-5 py-3 text-sm text-midnight ring-1 ring-midnight/5">
-          {none
+          {free
+            ? <>Publishing uses <strong>1 complimentary card</strong>. You have {free} left this month.</>
+            : none
             ? "You've used all your cards for this month, so this card can't be published yet."
             : <>You have <strong>{member.cards}</strong> {member.cards === 1 ? "card" : "cards"} left this month. Publishing uses 1.</>}
           {" "}
@@ -642,7 +648,7 @@ function PremiumChoice({ tkey, selected, focusable = selected, onChoose, member,
   const t = premiumTemplates[tkey];
   const note =
     member.state === "member"
-      ? member.premium > 0 ? `You have ${member.premium} premium credit${member.premium === 1 ? "" : "s"}.` : member.passes > 0 ? `You have ${member.passes} premium pass${member.passes === 1 ? "" : "es"}.` : "You have no premium credits left. You can still preview it."
+      ? freeCards(member) ? "" : member.premium > 0 ? `You have ${member.premium} premium credit${member.premium === 1 ? "" : "s"}.` : member.passes > 0 ? `You have ${member.passes} premium pass${member.passes === 1 ? "" : "es"}.` : "You have no premium credits left. You can still preview it."
       : member.state === "guest" ? "Sign in to publish. Previewing is free." : "Sign in to publish. Previewing is free.";
   return (
     <button type="button" role="radio" aria-checked={selected} tabIndex={focusable ? 0 : -1} data-key={tkey} onClick={onChoose}
@@ -655,7 +661,7 @@ function PremiumChoice({ tkey, selected, focusable = selected, onChoose, member,
           <p className="inline-flex items-center gap-2 rounded-full bg-gold/20 px-3 py-1 text-xs font-semibold uppercase tracking-[0.2em] text-gold ring-1 ring-gold/40"><span aria-hidden>★</span> Premium · {t.occasion}{badge ? ` · ${badge}` : ""}</p>
           <p className="mt-3 font-display text-3xl">{t.title}</p>
           <p className="mt-2 max-w-md text-ivory/85">{t.description}</p>
-          <p className="mt-3 text-sm text-ivory/75">Publishing uses 1 card and 1 premium credit. {note}</p>
+          <p className="mt-3 text-sm text-ivory/75">{freeCards(member) ? <>Publishing uses 1 complimentary card. You have {freeCards(member)} left this month.</> : <>Publishing uses 1 card and 1 premium credit. {note}</>}</p>
         </div>
       </div>
     </button>
@@ -665,14 +671,16 @@ function PremiumChoice({ tkey, selected, focusable = selected, onChoose, member,
 function PremiumPublish({ member, paidForThisCard, buy, busy, confirming, recipient, onEdit, onAsk, onCancel, onPublish, onSignIn }: { member: Member; paidForThisCard: boolean; buy: React.ReactNode; busy: boolean; confirming: boolean; recipient: string; onEdit: () => void; onAsk: () => void; onCancel: () => void; onPublish: () => void; onSignIn: () => void }) {
   const source = member.state === "member" ? premiumPublishSource(member, paidForThisCard) : null;
   const none = source === "none";
-  const uses = source === "allowance" ? "1 card and 1 premium credit" : "1 premium pass";
+  const free = freeCards(member);
+  const uses = source === "complimentary" ? "1 complimentary card" : source === "allowance" ? "1 card and 1 premium credit" : "1 premium pass";
   return (
     <div id="premium-publish" className="mx-auto mt-8 max-w-md">
       <div className="rounded-[1.5rem] bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] p-5 text-left ring-1 ring-midnight/5">
         <p className="text-xs font-semibold uppercase tracking-[0.2em]" style={{ color: ink }}>Premium card</p>
         {member.state === "member" ? (
           <p className="mt-2 text-midnight">
-            {source === "this-card-pass" ? <>Publishing uses the <strong>premium pass you bought for this card</strong>.</>
+            {source === "complimentary" ? <>Publishing uses <strong>1 complimentary card</strong>. You&rsquo;ll have {free - 1} left this month.</>
+              : source === "this-card-pass" ? <>Publishing uses the <strong>premium pass you bought for this card</strong>.</>
               : source === "pass" ? <>Publishing uses <strong>1 premium pass</strong>. You&rsquo;ll have {member.passes - 1} premium pass{member.passes - 1 === 1 ? "" : "es"} left.</>
               : source === "allowance" ? <>Publishing uses <strong>1 card</strong> and <strong>1 premium credit</strong>. You&rsquo;ll have {member.premium - 1} premium credit{member.premium - 1 === 1 ? "" : "s"} and {member.cards - 1} card{member.cards - 1 === 1 ? "" : "s"} left this month.</>
               : member.premium < 1 ? "You have no premium credits or passes left, so this card can't be published yet. Your preview is free." : "You've used all your cards for this month, so this card can't be published with a premium credit. Your preview is free."}
@@ -695,7 +703,7 @@ function PremiumPublish({ member, paidForThisCard, buy, busy, confirming, recipi
         <div className="mt-6 flex flex-col items-center justify-center gap-3 sm:flex-row">
           <Button variant="secondary" onClick={onEdit} disabled={busy}>Edit</Button>
           {member.state === "member" ? (
-            none ? (buy ?? <Button disabled>No premium credit available</Button>) : <Button onClick={onAsk} disabled={busy}>{source === "allowance" ? "Publish with 1 premium credit" : "Publish with 1 premium pass"}</Button>
+            none ? (buy ?? <Button disabled>No premium credit available</Button>) : <Button onClick={onAsk} disabled={busy}>{source === "complimentary" ? "Publish with 1 complimentary card" : source === "allowance" ? "Publish with 1 premium credit" : "Publish with 1 premium pass"}</Button>
           ) : (
             <Button onClick={onSignIn}>Sign in to publish</Button>
           )}

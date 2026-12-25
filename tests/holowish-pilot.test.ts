@@ -19,6 +19,7 @@ import { completeUpload, initiateUpload, putChunk, uploadStatus } from "@/module
 import { claimNext, finaliseRendered, WORKER_POLICY } from "@/modules/holowish/worker/jobs";
 import { processNext } from "@/modules/holowish/worker/worker";
 import { getPublicSharePreview } from "@/modules/share-preview/service";
+import { grantAllowance } from "@/modules/wallet/complimentary";
 import { ensureWallet, walletSummary } from "@/modules/wallet/wallet";
 import { publishOwnedCard } from "@/modules/wallet/publish";
 import { seededUpload } from "./helpers/holowish-fixtures";
@@ -278,6 +279,21 @@ describe("every other account is denied", () => {
     await expect(publishDirect(other, media.id)).rejects.toBeInstanceOf(PilotClosedError); // the service refuses too, not only the route
   });
 
+  it("a pilot card also uses the account's complimentary allowance, once per card; the pilot limits stay, and an empty allowance changes nothing", async () => {
+    const u = await mkUser();
+    production(u);
+    await db.$transaction((tx) => ensureWallet(tx, u, new Date()));
+    await db.$transaction((tx) => grantAllowance(tx, { userId: u.id, monthlyCards: 1, includesHoloWish: true, reason: "owner allowance", operator: "ops-vitest", now: new Date() }));
+    const before = await walletSummary(u), k = key(), media = await seededReady(u);
+    const first = await publishDirect(u, media, k);
+    expect(await publishDirect(u, media, k)).toEqual({ slug: first.slug, replay: true });
+    const after = await walletSummary(u);
+    expect(after.complimentary).toMatchObject({ used: 1, remaining: 0 });
+    expect({ ...after, complimentary: null, holowishEligible: null }).toEqual({ ...before, complimentary: null, holowishEligible: null });
+    await publishDirect(u, await seededReady(u)); // allowance used up: the pilot's own rules, as before
+    expect((await walletSummary(u)).complimentary).toMatchObject({ used: 1 });
+    expect((await pilotSummary(u.id)).cardsRemaining).toBe(PILOT_LIMITS.cardsTotal - 2);
+  });
   it("the pilot grants no administrator or billing right: the code derives nothing else from it", async () => {
     const { execSync } = await import("node:child_process");
     const files = execSync("grep -rlE 'pilot-config|holowishPilotAllowed|isPilotAccount' src", { encoding: "utf8" }).trim().split("\n");

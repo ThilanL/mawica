@@ -4,7 +4,7 @@ import { resolveEntitlements } from "@/modules/wallet/resolver";
 
 export { HOLOWISH_ENTITLEMENT_MESSAGE } from "./copy";
 
-export type HoloEligibility = { eligible: boolean; via: "EARMARKED_PASS" | "UNLIMITED" | "ALLOWANCE" | "PASS" | null };
+export type HoloEligibility = { eligible: boolean; via: "COMPLIMENTARY" | "EARMARKED_PASS" | "UNLIMITED" | "ALLOWANCE" | "PASS" | null };
 
 /**
  * HW7: READ-ONLY HoloWish eligibility (never grants, reserves or consumes anything). Used before server-side video processing starts, so
@@ -13,7 +13,7 @@ export type HoloEligibility = { eligible: boolean; via: "EARMARKED_PASS" | "UNLI
  *
  * Eligible: a live paid membership with paid Premium credit and a card left this period, a live Unlimited membership, or a purchased pass
  * that is AVAILABLE (general, or still set aside for a card: either way it was paid for). Never the welcome gift, unpaid plan credit
- * or adjustments; never an expired, refunded, refund-pending, forfeited or disputed pass.
+ * or adjustments (one exception: a complimentary allowance recorded for this account that includes HoloWish); never an expired, refunded, refund-pending, forfeited or disputed pass.
  */
 export async function holoWishEligibility(tx: Prisma.TransactionClient, userId: string, now: Date): Promise<HoloEligibility> {
   const account = await tx.creditAccount.findUnique({ where: { userId }, select: { id: true, closedAt: true } });

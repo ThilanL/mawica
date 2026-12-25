@@ -13,7 +13,7 @@ export const HOLO_DRAFT_KEY = "mawica.holowish.draft";
 type Fields = { recipientName: string; senderName: string; message: string };
 export type HoloDraft = { templateKey: HoloWishTemplateKey; fields: Fields; mediaId?: string };
 /** `holowish` (HW7): display hint from the server's wallet summary that an entitlement HoloWish accepts is available. The server decides. */
-type MemberHint = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; passes: number; holowish?: boolean };
+type MemberHint = { state: "unknown" } | { state: "guest" } | { state: "member"; cards: number; premium: number; passes: number; holowish?: boolean; complimentary?: number; complimentaryHoloWish?: boolean };
 type Step = "details" | "preview";
 
 /** Reads the HoloWish draft of this tab (sessionStorage), validated. The server re-authorises any media id it names. */
@@ -54,6 +54,8 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
 }) {
   const t = holowishTemplates[templateKey];
   const premium = t.tier === "PREMIUM";
+  /** Complimentary cards that cover HoloWish (0 for everyone without that allowance). Display only: the server decides. */
+  const free = member.state === "member" && member.complimentaryHoloWish ? member.complimentary ?? 0 : 0;
   const [step, setStep] = useState<Step>("details");
   const [fields, setFields] = useState<Fields>(initial?.fields ?? { recipientName: "", senderName: "", message: t.defaultMessage });
   const [mediaId, setMediaId] = useState<string | null>(initial?.mediaId ?? null);
@@ -154,7 +156,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
         <form onSubmit={toPreview} noValidate aria-labelledby="holo-h">
           <h1 id="holo-h" className="mt-3 text-center font-display text-4xl sm:text-5xl">Make your HoloWish</h1>
           <p className="mx-auto mt-4 max-w-md rounded-2xl bg-[linear-gradient(135deg,#f7e6ef,#e9defb)] px-4 py-3 text-center text-sm text-midnight">
-            {pilot ? <>Private pilot: publishing is free for your account and uses no credits or passes.{pilot.left !== null && <> You can publish {pilot.left} more today.</>} Only you can open the finished card for now.</> : <>HoloWish is Premium. Publishing uses 1 card and 1 Premium credit from a paid membership, or 1 Premium pass. The free welcome credit can&rsquo;t be used for HoloWish. A video that can&rsquo;t be used never costs anything.</>}
+            {free > 0 && !pilot ? <>Publishing uses <strong>1 complimentary card</strong>. You have {free} left this month. A video that can&rsquo;t be used never costs anything.</> : pilot ? <>Private pilot: publishing is free for your account and uses {free > 0 ? <>1 of your {free} complimentary cards left this month</> : "no credits or passes"}.{pilot.left !== null && <> You can publish {pilot.left} more today.</>} Only you can open the finished card for now.</> : <>HoloWish is Premium. Publishing uses 1 card and 1 Premium credit from a paid membership, or 1 Premium pass. The free welcome credit can&rsquo;t be used for HoloWish. A video that can&rsquo;t be used never costs anything.</>}
           </p>
           <div className="mt-8 space-y-6">
             <TextField id="hw-to" label="Recipient's name" value={fields.recipientName} onChange={set("recipientName")} max={LIMITS.name} error={errors.recipientName} placeholder="Ava" />
@@ -188,7 +190,7 @@ export function HoloWishCreator({ templateKey, member, initial, onExit, onPublis
           <div className="mx-auto mt-6 max-w-md">
             {member.state === "member" ? (
               <>
-                {pilot ? <p className="text-sm text-ink-soft">Private pilot: nothing is charged and no credit is used.</p> : <p className="text-sm text-ink-soft">Publishing uses <strong>1 card</strong>{premium && <> and <strong>1 paid Premium membership credit</strong>, or <strong>1 Premium pass</strong></>}. {premium ? "The free welcome credit isn't used for HoloWish." : null}</p>}
+                {free > 0 ? <p className="text-sm text-ink-soft">{pilot ? "Private pilot: nothing is charged. " : ""}Publishing uses <strong>1 complimentary card</strong>.</p> : pilot ? <p className="text-sm text-ink-soft">Private pilot: nothing is charged and no credit is used.</p> : <p className="text-sm text-ink-soft">Publishing uses <strong>1 card</strong>{premium && <> and <strong>1 paid Premium membership credit</strong>, or <strong>1 Premium pass</strong></>}. {premium ? "The free welcome credit isn't used for HoloWish." : null}</p>}
                 {needsEntitlement && buy && <div className="mt-4 flex justify-center">{buy}</div>}
                 <div className="mt-4 flex flex-wrap justify-center gap-3">
                   <Button variant="secondary" onClick={() => setStep("details")} disabled={busy}>Edit</Button>

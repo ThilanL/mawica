@@ -20,6 +20,7 @@ import { HoloError } from "@/modules/holowish/errors";
 import { completeUpload, initiateUpload, putChunk } from "@/modules/holowish/upload";
 import { claimNext, finaliseRendered, WORKER_POLICY } from "@/modules/holowish/worker/jobs";
 import { publishOwnedCard } from "@/modules/wallet/publish";
+import { grantAllowance, revokeAllowance } from "@/modules/wallet/complimentary";
 import { assignPlan, ensureWallet, walletSummary } from "@/modules/wallet/wallet";
 import { beginPassRefund, completePassRefund, reconcilePasses } from "@/modules/wallet/passes";
 import { grantCredit, InsufficientCreditsError, reconcile, reserveCredits } from "@/modules/wallet/engine";
@@ -135,6 +136,36 @@ afterAll(async () => {
   expect(passDrift).toEqual([]);
   rmSync(storeRoot, { recursive: true, force: true });
   await db.$disconnect();
+});
+
+describe("complimentary allowance: a HoloWish exception for one named account", () => {
+  const allow = (u: U, includesHoloWish: boolean) => db.$transaction((tx) => grantAllowance(tx, { userId: u.id, monthlyCards: 2, includesHoloWish, reason: "owner allowance", operator: "ops-vitest", now: new Date() }));
+  it("an allowance that includes HoloWish pays for uploads and cards; used up, the paid-only rule is back", async () => {
+    const u = await mkUser();
+    const before = await buckets(u.accountId);
+    expect(await eligible(u)).toEqual({ eligible: false, via: null });
+    await allow(u, true);
+    expect(await eligible(u)).toEqual({ eligible: true, via: "COMPLIMENTARY" });
+    expect((await walletSummary(u)).holowishEligible).toBe(true);
+    await startUpload(u);
+    for (let i = 0; i < 2; i++) expect(await code(publish(u, "holowish-premium", (await readyMedia(u)).id))).toBe("OK");
+    expect(await buckets(u.accountId)).toEqual(before);
+    expect(await eligible(u)).toEqual({ eligible: false, via: null });
+    expect(await code(publish(u, "holowish-premium", (await readyMedia(u)).id))).toBe("INSUFFICIENT_PREMIUM_PAID_PREMIUM");
+  });
+  it("without HoloWish it pays for other cards only; revoked, HoloWish is paid-only again; other accounts never gain anything", async () => {
+    const u = await mkUser(), other = await mkUser();
+    await allow(u, false);
+    expect(await eligible(u)).toEqual({ eligible: false, via: null });
+    expect(await code(publish(u, "holowish-premium", (await readyMedia(u)).id))).toBe("INSUFFICIENT_PREMIUM_PAID_PREMIUM");
+    await db.$transaction((tx) => revokeAllowance(tx, { userId: u.id, reason: "change", operator: "ops-vitest", now: new Date() }));
+    await allow(u, true);
+    expect((await eligible(u)).eligible).toBe(true);
+    await db.$transaction((tx) => revokeAllowance(tx, { userId: u.id, reason: "end", operator: "ops-vitest", now: new Date() }));
+    expect((await eligible(u)).eligible).toBe(false);
+    expect(await eligible(other)).toEqual({ eligible: false, via: null });
+    expect(await code(startUpload(other))).not.toBe("OK");
+  });
 });
 
 describe("HW7 scenario matrix", () => {

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { Prisma } from "@/generated/prisma/client";
 import { loadEntitlements, type Entitlements } from "./entitlements";
 import { periodFor, type Period } from "./periods";
+import { pickComplimentary } from "./complimentary";
 import { ensureAllowances, plannedSubscriptionGrants, type Membership } from "./allowances";
 import { PLAN_ENTITLEMENTS } from "@/modules/billing/catalogue";
 
@@ -25,7 +26,7 @@ export type Unit = "TOTAL" | "PREMIUM";
  * premiumEntitlementPolicy). ANY_PREMIUM is every rule as before. PAID_PREMIUM (HoloWish) accepts only paid entitlements: premium credit of a
  * live paid subscription (source SUBSCRIPTION_PERIOD, which allowances.ts expires as soon as that membership stops being live), purchased
  * passes, and a live Unlimited membership. It never selects the welcome gift (WELCOME), internally assigned plan credit (PLAN_PERIOD) or
- * adjustments (ADJUSTMENT).
+ * adjustments (ADJUSTMENT). The one exception is a complimentary allowance whose record includes HoloWish (complimentary.ts).
  */
 export type PremiumPolicy = "ANY_PREMIUM" | "PAID_PREMIUM";
 
@@ -135,7 +136,7 @@ async function spendOne(tx: Tx, accountId: string, unit: Unit, reservationId: st
 export type ReserveResult = { reservationId: string; replay: boolean; status: "HELD" | "COMMITTED" | "RELEASED"; cardId: string | null };
 
 /**
- * Reserves 1 TOTAL credit (+ 1 PREMIUM when `premium`) atomically. Throws InsufficientCreditsError (the caller's transaction
+ * Reserves 1 TOTAL credit (+ 1 PREMIUM when `premium`), or 1 complimentary credit where the account has one, atomically. Throws InsufficientCreditsError (the caller's transaction
  * must roll back, which also removes the reservation row), or IdempotencyKeyReuseError for the same key with a different request.
  * A repeated call with the same key and request returns the original reservation without spending again.
  */
@@ -143,10 +144,13 @@ export async function reserveCredits(tx: Tx, account: AccountRef, opts: { key: s
   const hash = requestHash(opts.request);
   await assertWalletOpen(tx, account.id); // Phase 3F: a closed wallet never reserves (manual sends, schedules, revalidation)
   const info = await ensurePeriodGrants(tx, account, opts.now);
+  // A complimentary allowance (one named account, complimentary.ts) pays first: one credit for one card of any type, so no plan credit and
+  // no purchased pass is touched while it lasts. The wallet row locked above serialises concurrent sends, so a month cannot be overspent.
+  const complimentary = await pickComplimentary(tx, account, opts.now, opts.premiumPolicy === "PAID_PREMIUM");
   // Unlimited membership: no artificial balance is decremented; the reservation itself (unlimited = true) is the auditable usage
   // record. A premium send still uses a pass bought for THIS card first (approved Phase 3A rule 1); general passes are kept.
-  const earmarked = opts.premium && info.entitlements.unlimited ? await pickPass(tx, account.id, opts.now, intentRefFor(account.id, opts.key)) : null;
-  const unlimited = info.entitlements.unlimited === true && !earmarked;
+  const earmarked = !complimentary && opts.premium && info.entitlements.unlimited ? await pickPass(tx, account.id, opts.now, intentRefFor(account.id, opts.key)) : null;
+  const unlimited = !complimentary && info.entitlements.unlimited === true && !earmarked;
   const ins = await tx.$queryRaw<{ id: string }[]>`
     INSERT INTO "CreditReservation" ("accountId","idempotencyKey","requestHash",premium,"deliverAt",unlimited)
     VALUES (${account.id}::uuid, ${opts.key}, ${hash}, ${opts.premium}, ${opts.deliverAt ?? null}, ${unlimited})
@@ -156,6 +160,10 @@ export async function reserveCredits(tx: Tx, account: AccountRef, opts: { key: s
       SELECT id::text, "requestHash", status::text AS status, "cardId"::text AS "cardId" FROM "CreditReservation" WHERE "accountId" = ${account.id}::uuid AND "idempotencyKey" = ${opts.key}`;
     if (ex.requestHash !== hash) throw new IdempotencyKeyReuseError();
     return { reservationId: ex.id, replay: true, status: ex.status, cardId: ex.cardId };
+  }
+  if (complimentary) {
+    await decrementGrant(tx, account.id, complimentary, "COMPLIMENTARY", ins[0].id);
+    return { reservationId: ins[0].id, replay: false, status: "HELD", cardId: null };
   }
   if (unlimited) return { reservationId: ins[0].id, replay: false, status: "HELD", cardId: null };
   if (earmarked) {
@@ -168,6 +176,21 @@ export async function reserveCredits(tx: Tx, account: AccountRef, opts: { key: s
   }
   await spendPremium(tx, account.id, ins[0].id, opts.key, opts.now, opts.premiumPolicy ?? "ANY_PREMIUM");
   return { reservationId: ins[0].id, replay: false, status: "HELD", cardId: null };
+}
+
+/**
+ * HoloWish pilot only: spends 1 complimentary credit on a card that the pilot itself does not charge for. Null when the account has no
+ * allowance that covers HoloWish, or none left this month: the pilot's own rules then apply unchanged, and nothing was written.
+ */
+export async function spendComplimentary(tx: Tx, account: AccountRef, opts: { key: string; request: unknown; cardId: string; now: Date }): Promise<string | null> {
+  await assertWalletOpen(tx, account.id);
+  const grant = await pickComplimentary(tx, account, opts.now, true);
+  if (!grant) return null;
+  const [r] = await tx.$queryRaw<{ id: string }[]>`
+    INSERT INTO "CreditReservation" ("accountId","idempotencyKey","requestHash",premium) VALUES (${account.id}::uuid, ${opts.key}, ${requestHash(opts.request)}, true) RETURNING id::text`;
+  await decrementGrant(tx, account.id, grant, "COMPLIMENTARY", r.id);
+  await settleReservation(tx, account.id, r.id, "COMMIT", { now: opts.now, cardId: opts.cardId });
+  return r.id;
 }
 
 /** sha256(account id | Idempotency-Key): identifies "this card" for a card-specific premium pass purchase (the earmark). */
@@ -195,7 +218,7 @@ async function pickGrant(tx: Tx, accountId: string, unit: Unit, now: Date, paidO
   return rows[0]?.id ?? null;
 }
 
-async function decrementGrant(tx: Tx, accountId: string, grantId: string, unit: Unit | "PREMIUM_PASS", reservationId: string): Promise<void> {
+async function decrementGrant(tx: Tx, accountId: string, grantId: string, unit: Unit | "PREMIUM_PASS" | "COMPLIMENTARY", reservationId: string): Promise<void> {
   const updated = await tx.$executeRaw`UPDATE "CreditGrant" SET remaining = remaining - 1 WHERE id = ${grantId}::uuid AND remaining > 0`;
   if (updated !== 1) throw new InsufficientCreditsError(unit === "TOTAL" ? "TOTAL" : "PREMIUM");
   await tx.$executeRaw`INSERT INTO "LedgerEntry" ("accountId","grantId","reservationId",kind,delta) VALUES (${accountId}::uuid, ${grantId}::uuid, ${reservationId}::uuid, 'RESERVE', -1)`;

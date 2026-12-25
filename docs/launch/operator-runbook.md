@@ -18,6 +18,17 @@ PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- retention report
 
 `OPERATOR=<handle>` (letters, digits, `.`, `_`, `-`; never an email) names the operator in the audit log; the default is `owner`.
 
+## Complimentary monthly allowance
+
+One account, bound to its user id ([wallet.md](../wallet.md)). Needs the release that contains it, migration included. Each command is a dry run until repeated with the printed `--execute --confirm <token>`. Owner approval is needed for every grant.
+
+```bash
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- account lookup --email-prompt
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- allowance grant --user <user id> --cards 50 --holowish yes --reason "owner allowance"
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- allowance show --user <user id>
+PROD_SUBSCRIPTION=<id> infra/production/prod.sh ops -- allowance revoke --user <user id> --reason "no longer needed"
+```
+
 ## Weekly retention run
 
 The privacy periods assume an operator runs every retention category once a week; nothing is scheduled. For each category, run the dry run, check the counts, then execute the printed command within 24 hours:

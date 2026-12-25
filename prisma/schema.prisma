@@ -25,32 +25,32 @@ enum ReportReason {
 
 /// A published, personalised card. Template content lives in code (src/modules/templates).
 model Card {
-  id            String     @id @default(uuid()) @db.Uuid
-  slug          String     @unique @db.VarChar(16)
-  templateKey   String     @db.VarChar(40)
-  recipientName String     @db.VarChar(40)
-  senderName    String     @db.VarChar(40)
-  message       String     @db.VarChar(500)
-  status        CardStatus @default(PUBLISHED)
-  createdAt     DateTime   @default(now())
-  removedAt     DateTime?
-  removedReason String?    @db.VarChar(200)
-  reports       Report[]
+  id                String             @id @default(uuid()) @db.Uuid
+  slug              String             @unique @db.VarChar(16)
+  templateKey       String             @db.VarChar(40)
+  recipientName     String             @db.VarChar(40)
+  senderName        String             @db.VarChar(40)
+  message           String             @db.VarChar(500)
+  status            CardStatus         @default(PUBLISHED)
+  createdAt         DateTime           @default(now())
+  removedAt         DateTime?
+  removedReason     String?            @db.VarChar(200)
+  reports           Report[]
   /// Nullable on purpose: historical and guest cards have no owner and are never auto-assigned one.
   /// SetNull (not Cascade/Restrict) so deleting an account can never delete or block public cards by accident;
   /// what happens to a deleted user's cards is an open product decision (docs/accounts.md).
-  ownerId       String?    @db.Uuid
-  owner         User?      @relation(fields: [ownerId], references: [id], onDelete: SetNull)
+  ownerId           String?            @db.Uuid
+  owner             User?              @relation(fields: [ownerId], references: [id], onDelete: SetNull)
   /// Resolved on the server from the template registry at publish time (never from the client); a snapshot, so
   /// reclassifying a template later does not rewrite history. Every existing card is STANDARD.
-  tier          CardTier   @default(STANDARD)
+  tier              CardTier           @default(STANDARD)
   /// Curated soundtrack id from src/modules/music/catalogue (including "none"). Null = legacy card published before
   /// music existed; resolved at read time (Christmas → snowlight-on-the-sleigh-path). Explicit "none" is silence.
   /// Never an external URL. New publishes always store an explicit value.
-  musicTrackId  String?    @db.VarChar(40)
+  musicTrackId      String?            @db.VarChar(40)
   scheduledDelivery ScheduledDelivery?
-  media         CardMedia?
-  sharePreview  CardSharePreview?
+  media             CardMedia?
+  sharePreview      CardSharePreview?
 
   @@index([status, createdAt])
   @@index([ownerId])
@@ -123,27 +123,28 @@ model RateLimit {
 // rate-limit model is renamed AuthRateLimit so it can never merge into Mawica's own RateLimit table.
 
 model User {
-  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  name          String
-  email         String
-  emailVerified Boolean   @default(false)
-  image         String?
-  createdAt     DateTime  @default(now()) @db.Timestamptz(3)
-  updatedAt     DateTime  @updatedAt @db.Timestamptz(3)
-  sessions      Session[]
-  accounts      Account[]
-  profile       Profile?
-  settings      AccountSettings?
-  cards         Card[]
-  auditLogs     AuditLog[]
-  creditAccount CreditAccount?
-  recipients    Recipient[]
-  scheduledDeliveries ScheduledDelivery[]
-  reminderPreference ReminderPreference?
-  cardMedia     CardMedia[]
-  holoPilotUses HoloPilotUse[]
-  billingCustomers BillingCustomer[]
-  suspension    AccountSuspension?
+  id                      String                   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name                    String
+  email                   String
+  emailVerified           Boolean                  @default(false)
+  image                   String?
+  createdAt               DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime                 @updatedAt @db.Timestamptz(3)
+  sessions                Session[]
+  accounts                Account[]
+  profile                 Profile?
+  settings                AccountSettings?
+  cards                   Card[]
+  auditLogs               AuditLog[]
+  creditAccount           CreditAccount?
+  recipients              Recipient[]
+  scheduledDeliveries     ScheduledDelivery[]
+  reminderPreference      ReminderPreference?
+  cardMedia               CardMedia[]
+  holoPilotUses           HoloPilotUse[]
+  complimentaryAllowances ComplimentaryAllowance[]
+  billingCustomers        BillingCustomer[]
+  suspension              AccountSuspension?
 
   @@unique([email])
   @@map("user")
@@ -284,6 +285,8 @@ enum GrantUnit {
   PREMIUM
   /// One purchased premium card send (AUD $2.99). Self-contained: no TOTAL credit needed. Always amount 1, source PURCHASE, never expires.
   PREMIUM_PASS
+  /// One card of any type from an account's complimentary monthly allowance (ComplimentaryAllowance). Never purchased, never carried over.
+  COMPLIMENTARY
 }
 
 enum GrantSource {
@@ -293,6 +296,8 @@ enum GrantSource {
   ADJUSTMENT
   /// Recurring allowance of a live paid subscription (Phase 3B): grantKey "sub:<subscription>:<rule>:<period start>:<unit>".
   SUBSCRIPTION_PERIOD
+  /// Complimentary monthly allowance: grantKey "comp:<allowance>:<period start>", always with unit COMPLIMENTARY (CHECK).
+  COMPLIMENTARY
 }
 
 enum LedgerKind {
@@ -344,51 +349,51 @@ model PlanEntitlement {
 }
 
 model CreditAccount {
-  id           String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id                    String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   /// SetNull: deleting a user keeps the ledger, pseudonymised (linked only to this opaque wallet id; still personal information while
   /// re-identifiable through payment records); the welcome tombstone is what stops a second gift.
-  userId       String?             @unique @db.Uuid
-  user         User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
-  planKey      String              @default("free") @db.VarChar(40)
-  plan         Plan                @relation(fields: [planKey], references: [key])
+  userId                String?                @unique @db.Uuid
+  user                  User?                  @relation(fields: [userId], references: [id], onDelete: SetNull)
+  planKey               String                 @default("free") @db.VarChar(40)
+  plan                  Plan                   @relation(fields: [planKey], references: [key])
   /// Fixed instant that anchors monthly periods (the account anniversary). Never changes.
-  periodAnchor DateTime            @default(now()) @db.Timestamptz(3)
-  createdAt    DateTime            @default(now()) @db.Timestamptz(3)
-  grants       CreditGrant[]
-  reservations CreditReservation[]
-  ledger       LedgerEntry[]
-  billingCustomers     BillingCustomer[]
-  billingSubscriptions BillingSubscription[]
-  billingOrders        BillingOrder[]
+  periodAnchor          DateTime               @default(now()) @db.Timestamptz(3)
+  createdAt             DateTime               @default(now()) @db.Timestamptz(3)
+  grants                CreditGrant[]
+  reservations          CreditReservation[]
+  ledger                LedgerEntry[]
+  billingCustomers      BillingCustomer[]
+  billingSubscriptions  BillingSubscription[]
+  billingOrders         BillingOrder[]
   subscriptionCheckouts SubscriptionCheckout[]
-  billingPayments      BillingPayment[]
-  billingDisputes      BillingDispute[]
+  billingPayments       BillingPayment[]
+  billingDisputes       BillingDispute[]
   /// Phase 3F: set once when the account owner confirmed deletion. A closed wallet never reserves, sends, schedules or switches again,
   /// and delayed billing facts never recreate paid entitlements for it. Never cleared (database trigger).
-  closedAt             DateTime?            @db.Timestamptz(3)
-  refundRequests       RefundRequest[]
-  deletions            AccountDeletion[]
-  financialResolutions FinancialResolution[]
-  legalHolds           LegalHold[]
-  premiumPasses        PremiumPass[]
+  closedAt              DateTime?              @db.Timestamptz(3)
+  refundRequests        RefundRequest[]
+  deletions             AccountDeletion[]
+  financialResolutions  FinancialResolution[]
+  legalHolds            LegalHold[]
+  premiumPasses         PremiumPass[]
 }
 
 model CreditGrant {
-  id        String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  accountId String        @db.Uuid
-  account   CreditAccount @relation(fields: [accountId], references: [id])
-  unit      GrantUnit
-  source    GrantSource
+  id          String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId   String        @db.Uuid
+  account     CreditAccount @relation(fields: [accountId], references: [id])
+  unit        GrantUnit
+  source      GrantSource
   /// Deterministic per logical grant ("welcome", "period:free:<start>:TOTAL", "purchase:<order>"), unique per account:
   /// retries are idempotent and many legitimate grants of one source can coexist.
-  grantKey  String        @db.VarChar(100)
-  amount    Int
-  remaining Int
-  validFrom DateTime      @db.Timestamptz(3)
+  grantKey    String        @db.VarChar(100)
+  amount      Int
+  remaining   Int
+  validFrom   DateTime      @db.Timestamptz(3)
   /// NULL = never expires (welcome gift).
-  validTo   DateTime?     @db.Timestamptz(3)
-  createdAt DateTime      @default(now()) @db.Timestamptz(3)
-  ledger    LedgerEntry[]
+  validTo     DateTime?     @db.Timestamptz(3)
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  ledger      LedgerEntry[]
   premiumPass PremiumPass?
 
   @@unique([accountId, grantKey])
@@ -396,27 +401,47 @@ model CreditGrant {
 }
 
 model CreditReservation {
-  id             String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  accountId      String            @db.Uuid
-  account        CreditAccount     @relation(fields: [accountId], references: [id])
-  idempotencyKey String            @db.VarChar(64)
+  id                String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId         String             @db.Uuid
+  account           CreditAccount      @relation(fields: [accountId], references: [id])
+  idempotencyKey    String             @db.VarChar(64)
   /// sha256 of the canonical request: same key + different hash is a client bug, refused.
-  requestHash    String            @db.VarChar(64)
-  status         ReservationStatus @default(HELD)
-  premium        Boolean
+  requestHash       String             @db.VarChar(64)
+  status            ReservationStatus  @default(HELD)
+  premium           Boolean
   /// Plain id (no FK) on purpose: settled reservations are immutable, so a referential action must never need to update them.
-  cardId         String?           @unique @db.Uuid
-  deliverAt      DateTime?         @db.Timestamptz(3)
+  cardId            String?            @unique @db.Uuid
+  deliverAt         DateTime?          @db.Timestamptz(3)
   /// Unlimited membership send: no credit was consumed; this row is the auditable usage record. Immutable (trigger).
-  unlimited      Boolean           @default(false)
-  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
-  settledAt      DateTime?         @db.Timestamptz(3)
-  ledger         LedgerEntry[]
+  unlimited         Boolean            @default(false)
+  createdAt         DateTime           @default(now()) @db.Timestamptz(3)
+  settledAt         DateTime?          @db.Timestamptz(3)
+  ledger            LedgerEntry[]
   scheduledDelivery ScheduledDelivery?
-  premiumPasses  PremiumPass[]
+  premiumPasses     PremiumPass[]
 
   @@unique([accountId, idempotencyKey])
   @@index([accountId, createdAt])
+}
+
+/// Complimentary monthly cards for one named account, bound to its user id. Created and revoked only by the operator CLI; terms are immutable
+/// and a revocation is final (trigger); one active row per account (partial unique index). Goes only with the account itself (cascade).
+model ComplimentaryAllowance {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId           String    @db.Uuid
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  monthlyCards     Int
+  /// Lets this allowance pay for HoloWish, which otherwise accepts paid entitlements only. HoloWish must still be open to the account.
+  includesHoloWish Boolean
+  reason           String    @db.VarChar(120)
+  /// Operator reference (an opaque staff id, never an email).
+  grantedBy        String    @db.VarChar(80)
+  grantedAt        DateTime  @db.Timestamptz(3)
+  revokedAt        DateTime? @db.Timestamptz(3)
+  revokedBy        String?   @db.VarChar(80)
+  revokedReason    String?   @db.VarChar(120)
+
+  @@index([userId])
 }
 
 /// Append-only (database trigger). Internal: never returned by an API.
@@ -489,17 +514,17 @@ enum ConsentStatus {
 /// senderAttestedAt records what the SENDER says (they may contact this person). consentStatus is the RECIPIENT's own consent. They are
 /// different facts and never interchangeable: only consentStatus = GRANTED may ever enable recipient-directed email.
 model Recipient {
-  id               String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  ownerId          String         @db.Uuid
-  owner            User           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  name             String         @db.VarChar(40)
-  email            String?        @db.VarChar(254)
-  timeZone         String         @default("UTC") @db.VarChar(64)
-  senderAttestedAt DateTime?      @db.Timestamptz(3)
-  consentStatus    ConsentStatus  @default(NONE)
-  consentUpdatedAt DateTime?      @db.Timestamptz(3)
-  createdAt        DateTime       @default(now()) @db.Timestamptz(3)
-  updatedAt        DateTime       @updatedAt @db.Timestamptz(3)
+  id               String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  ownerId          String              @db.Uuid
+  owner            User                @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  name             String              @db.VarChar(40)
+  email            String?             @db.VarChar(254)
+  timeZone         String              @default("UTC") @db.VarChar(64)
+  senderAttestedAt DateTime?           @db.Timestamptz(3)
+  consentStatus    ConsentStatus       @default(NONE)
+  consentUpdatedAt DateTime?           @db.Timestamptz(3)
+  createdAt        DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime            @updatedAt @db.Timestamptz(3)
   deliveries       ScheduledDelivery[]
 
   @@unique([ownerId, email])
@@ -507,59 +532,59 @@ model Recipient {
 }
 
 model ScheduledDelivery {
-  id               String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  id                      String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   /// Cascade: deleting an account removes its schedules. Held reservations must be released first (releaseAllHeld).
-  ownerId          String            @db.Uuid
-  owner            User              @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  cardId           String            @unique @db.Uuid
-  card             Card              @relation(fields: [cardId], references: [id], onDelete: Restrict)
-  recipientId      String?           @db.Uuid
-  recipient        Recipient?        @relation(fields: [recipientId], references: [id], onDelete: SetNull)
-  channel          DeliveryChannel   @default(LINK)
-  status           ScheduleStatus    @default(SCHEDULED)
+  ownerId                 String            @db.Uuid
+  owner                   User              @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  cardId                  String            @unique @db.Uuid
+  card                    Card              @relation(fields: [cardId], references: [id], onDelete: Restrict)
+  recipientId             String?           @db.Uuid
+  recipient               Recipient?        @relation(fields: [recipientId], references: [id], onDelete: SetNull)
+  channel                 DeliveryChannel   @default(LINK)
+  status                  ScheduleStatus    @default(SCHEDULED)
   /// The actual instant (UTC).
-  deliverAtUtc     DateTime          @db.Timestamptz(3)
+  deliverAtUtc            DateTime          @db.Timestamptz(3)
   /// IANA zone the sender chose, with the local date/time they intended ("YYYY-MM-DD", "HH:mm") and the UTC offset that resolved it.
-  timeZone         String            @db.VarChar(64)
-  localDate        String            @db.VarChar(10)
-  localTime        String            @db.VarChar(5)
-  utcOffsetMinutes Int
-  reservationId    String            @unique @db.Uuid
-  reservation      CreditReservation @relation(fields: [reservationId], references: [id], onDelete: Restrict)
-  idempotencyKey   String            @db.VarChar(64)
-  requestHash      String            @db.VarChar(64)
+  timeZone                String            @db.VarChar(64)
+  localDate               String            @db.VarChar(10)
+  localTime               String            @db.VarChar(5)
+  utcOffsetMinutes        Int
+  reservationId           String            @unique @db.Uuid
+  reservation             CreditReservation @relation(fields: [reservationId], references: [id], onDelete: Restrict)
+  idempotencyKey          String            @db.VarChar(64)
+  requestHash             String            @db.VarChar(64)
   /// When a worker may next pick this up (equals deliverAtUtc until retries exist).
-  nextAttemptAt    DateTime          @db.Timestamptz(3)
-  attemptCount     Int               @default(0)
+  nextAttemptAt           DateTime          @db.Timestamptz(3)
+  attemptCount            Int               @default(0)
   /// attemptCount at the sender's last reschedule (0 = never). The retry budget counts attempts since then, capped by a lifetime maximum (docs/delivery.md).
-  attemptBase      Int               @default(0)
+  attemptBase             Int               @default(0)
   /// Optimistic concurrency token for reschedule.
-  version          Int               @default(0)
-  createdAt        DateTime          @default(now()) @db.Timestamptz(3)
-  updatedAt        DateTime          @default(now()) @db.Timestamptz(3)
-  cancelledAt      DateTime?         @db.Timestamptz(3)
-  publishedAt      DateTime?         @db.Timestamptz(3)
-  failedAt         DateTime?         @db.Timestamptz(3)
+  version                 Int               @default(0)
+  createdAt               DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime          @default(now()) @db.Timestamptz(3)
+  cancelledAt             DateTime?         @db.Timestamptz(3)
+  publishedAt             DateTime?         @db.Timestamptz(3)
+  failedAt                DateTime?         @db.Timestamptz(3)
   /// Queue lease. Set only while PROCESSING: leaseToken is the fencing token of the current claim; every worker write must match it.
-  leaseToken       String?           @db.Uuid
-  leaseOwner       String?           @db.VarChar(80)
-  leaseExpiresAt   DateTime?         @db.Timestamptz(3)
-  lastErrorCategory String?          @db.VarChar(40)
-  attempts         DeliveryAttempt[]
+  leaseToken              String?           @db.Uuid
+  leaseOwner              String?           @db.VarChar(80)
+  leaseExpiresAt          DateTime?         @db.Timestamptz(3)
+  lastErrorCategory       String?           @db.VarChar(40)
+  attempts                DeliveryAttempt[]
   /// Phase 3E hold: current reason while PAUSED / AWAITING_CONFIRMATION, NULL otherwise (CHECK).
-  holdReason       String?           @db.VarChar(30)
+  holdReason              String?           @db.VarChar(30)
   /// Last pause (kept after the hold ends): when, why, and the lifecycle episode that caused it (subscription id + episode marker).
-  pausedAt         DateTime?         @db.Timestamptz(3)
-  lastPauseReason  String?           @db.VarChar(30)
-  holdRef          String?           @db.VarChar(200)
+  pausedAt                DateTime?         @db.Timestamptz(3)
+  lastPauseReason         String?           @db.VarChar(30)
+  holdRef                 String?           @db.VarChar(200)
   /// When the last pause ended (recovery or the membership leaving the paused state).
-  resumedAt        DateTime?         @db.Timestamptz(3)
+  resumedAt               DateTime?         @db.Timestamptz(3)
   /// Last explicit customer confirmation (send now / new time) of a held card.
-  confirmedAt      DateTime?         @db.Timestamptz(3)
+  confirmedAt             DateTime?         @db.Timestamptz(3)
   /// The delivery time the customer first chose, kept when a held card is moved to a new time.
-  originalDeliverAtUtc DateTime?     @db.Timestamptz(3)
+  originalDeliverAtUtc    DateTime?         @db.Timestamptz(3)
   /// The Unlimited usage reservation this schedule replaced with a credit or pass at delivery (approved "recheck Unlimited" policy).
-  supersededReservationId String?    @db.Uuid
+  supersededReservationId String?           @db.Uuid
 
   @@unique([ownerId, idempotencyKey])
   @@index([ownerId, status, deliverAtUtc])
@@ -567,23 +592,23 @@ model ScheduledDelivery {
 
 /// Schema only in this phase: written by the future delivery worker.
 model DeliveryAttempt {
-  id                String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  deliveryId        String            @db.Uuid
-  delivery          ScheduledDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
-  attemptNo         Int
-  channel           DeliveryChannel
-  status            AttemptStatus     @default(STARTED)
-  startedAt         DateTime          @default(now()) @db.Timestamptz(3)
-  finishedAt        DateTime?         @db.Timestamptz(3)
-  errorCode         String?           @db.VarChar(60)
-  workerId          String?           @db.VarChar(80)
+  id            String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  deliveryId    String            @db.Uuid
+  delivery      ScheduledDelivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  attemptNo     Int
+  channel       DeliveryChannel
+  status        AttemptStatus     @default(STARTED)
+  startedAt     DateTime          @default(now()) @db.Timestamptz(3)
+  finishedAt    DateTime?         @db.Timestamptz(3)
+  errorCode     String?           @db.VarChar(60)
+  workerId      String?           @db.VarChar(80)
   /// Fencing token of the claim that made this attempt.
-  leaseToken        String?           @db.Uuid
-  errorCategory     String?           @db.VarChar(40)
-  retryable         Boolean?
-  retryAt           DateTime?         @db.Timestamptz(3)
+  leaseToken    String?           @db.Uuid
+  errorCategory String?           @db.VarChar(40)
+  retryable     Boolean?
+  retryAt       DateTime?         @db.Timestamptz(3)
   /// Provider reference for reconciliation (no message content, no addresses).
-  providerRef       String?           @db.VarChar(120)
+  providerRef   String?           @db.VarChar(120)
 
   @@unique([deliveryId, attemptNo])
 }
@@ -620,22 +645,22 @@ enum HoloMediaStatus {
 }
 
 model CardMedia {
-  id          String    @id @default(uuid()) @db.Uuid
-  ownerId     String    @db.Uuid
-  owner       User      @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  id          String         @id @default(uuid()) @db.Uuid
+  ownerId     String         @db.Uuid
+  owner       User           @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   /// Null until the card is created in the same transaction that spends the credit; unattached rows are purged after 24 h.
-  cardId      String?   @unique @db.Uuid
-  card        Card?     @relation(fields: [cardId], references: [id], onDelete: Cascade)
-  kind        MediaKind @default(IMAGE)
+  cardId      String?        @unique @db.Uuid
+  card        Card?          @relation(fields: [cardId], references: [id], onDelete: Cascade)
+  kind        MediaKind      @default(IMAGE)
   /// VERIFIED stored-media metadata. Always set for IMAGE (CHECK). For HOLO_VIDEO set only by the processing worker, and required once
   /// READY: the client's declared type and size live in declared* columns and are never copied here.
-  contentType String?   @db.VarChar(40)
+  contentType String?        @db.VarChar(40)
   width       Int?
   height      Int?
   byteSize    Int?
-  sha256      String?   @db.VarChar(64)
-  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
-  attachedAt  DateTime? @db.Timestamptz(3)
+  sha256      String?        @db.VarChar(64)
+  createdAt   DateTime       @default(now()) @db.Timestamptz(3)
+  attachedAt  DateTime?      @db.Timestamptz(3)
   blob        CardMediaBlob?
 
   // ---- HoloWish (HW4-B2). All NULL for IMAGE rows (CHECK); required for HOLO_VIDEO rows. ----
@@ -644,28 +669,28 @@ model CardMedia {
   /// require it to equal the template's server-side tier; it never decides a price.
   holoTier            CardTier?
   /// Immutable upload generation: the quarantine blob key is <id>/<uploadGeneration>/source.
-  uploadGeneration    String?          @unique @db.Uuid
+  uploadGeneration    String?            @unique @db.Uuid
   /// Idempotency-Key of the initiation request and sha256 of its canonical body (same key + different body is refused).
-  initKey             String?          @db.VarChar(64)
-  initRequestHash     String?          @db.VarChar(64)
+  initKey             String?            @db.VarChar(64)
+  initRequestHash     String?            @db.VarChar(64)
   /// Client CLAIMS, used only to bound and account the upload. Never trusted as media facts.
-  declaredContentType String?          @db.VarChar(40)
+  declaredContentType String?            @db.VarChar(40)
   declaredByteSize    Int?
   chunkCount          Int?
-  consentVersion      String?          @db.VarChar(40)
-  consentAt           DateTime?        @db.Timestamptz(3)
-  uploadCompletedAt   DateTime?        @db.Timestamptz(3)
-  statusChangedAt     DateTime?        @db.Timestamptz(3)
+  consentVersion      String?            @db.VarChar(40)
+  consentAt           DateTime?          @db.Timestamptz(3)
+  uploadCompletedAt   DateTime?          @db.Timestamptz(3)
+  statusChangedAt     DateTime?          @db.Timestamptz(3)
   /// Unattached media is deleted after this instant (UNCLAIMED_MEDIA rule). Attached media follows its card (no automatic expiry).
-  expiresAt           DateTime?        @db.Timestamptz(3)
+  expiresAt           DateTime?          @db.Timestamptz(3)
   /// Verified by the worker (READY only).
   durationMs          Int?
   /// The processing attempt whose renditions were verified; published blob keys are <id>/<publishedAttemptId>/<rendition>.
-  publishedAttemptId  String?          @db.Uuid
+  publishedAttemptId  String?            @db.Uuid
   /// Verified rendition metadata (READY only): { holo, holoLight, flat, poster } each { contentType, byteSize, sha256, width, height }.
   renditions          Json?
   /// User-safe failure code (FAILED / REJECTED only). Never tool output.
-  failureCode         String?          @db.VarChar(40)
+  failureCode         String?            @db.VarChar(40)
   holoChunks          HoloUploadChunk[]
   holoJob             HoloProcessingJob?
 
@@ -713,18 +738,18 @@ model HoloUploadChunk {
 /// It is also the durable outbox for queue notification: notifiedAt NULL means the wake-up was not confirmed and is re-sent.
 /// attemptId is regenerated on every claim; worker output keys include it, so a stale worker can never overwrite another attempt's output.
 model HoloProcessingJob {
-  mediaId        String    @id @db.Uuid
-  media          CardMedia @relation(fields: [mediaId], references: [id], onDelete: Cascade)
-  generation     String    @db.Uuid
-  attemptId      String?   @db.Uuid
-  attemptCount   Int       @default(0)
-  leaseOwner     String?   @db.VarChar(80)
-  leaseExpiresAt DateTime? @db.Timestamptz(3)
-  nextAttemptAt  DateTime  @default(now()) @db.Timestamptz(3)
-  notifiedAt     DateTime? @db.Timestamptz(3)
-  lastErrorCode  String?   @db.VarChar(40)
-  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+  mediaId          String    @id @db.Uuid
+  media            CardMedia @relation(fields: [mediaId], references: [id], onDelete: Cascade)
+  generation       String    @db.Uuid
+  attemptId        String?   @db.Uuid
+  attemptCount     Int       @default(0)
+  leaseOwner       String?   @db.VarChar(80)
+  leaseExpiresAt   DateTime? @db.Timestamptz(3)
+  nextAttemptAt    DateTime  @default(now()) @db.Timestamptz(3)
+  notifiedAt       DateTime? @db.Timestamptz(3)
+  lastErrorCode    String?   @db.VarChar(40)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(3)
   /// HW4-B3 fencing token: +1 on every claim. Every worker write is accepted only with the current token (SET LOCAL mawica.holo_fence)
   /// while its lease is unexpired, enforced by trigger, so an expired or stale worker can never finalise or overwrite.
   fence            BigInt    @default(0)
@@ -824,19 +849,19 @@ enum StripeEventStatus {
 
 /// Maps a Mawica wallet (and the user who owns it) to a Stripe customer. One per wallet per mode.
 model BillingCustomer {
-  id                String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  accountId         String                @db.Uuid
-  account           CreditAccount         @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  id                    String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId             String                 @db.Uuid
+  account               CreditAccount          @relation(fields: [accountId], references: [id], onDelete: Restrict)
   /// SetNull: deleting a user keeps finance records pseudonymised (opaque wallet id only, never described as anonymous), like the wallet itself.
-  userId            String?               @db.Uuid
-  user              User?                 @relation(fields: [userId], references: [id], onDelete: SetNull)
-  stripeCustomerRef String                @unique @db.VarChar(255)
-  refType           StripeCustomerRefType @default(CUSTOMER)
-  livemode          Boolean
-  createdAt         DateTime              @default(now()) @db.Timestamptz(3)
-  updatedAt         DateTime              @updatedAt @db.Timestamptz(3)
-  subscriptions     BillingSubscription[]
-  orders            BillingOrder[]
+  userId                String?                @db.Uuid
+  user                  User?                  @relation(fields: [userId], references: [id], onDelete: SetNull)
+  stripeCustomerRef     String                 @unique @db.VarChar(255)
+  refType               StripeCustomerRefType  @default(CUSTOMER)
+  livemode              Boolean
+  createdAt             DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime               @updatedAt @db.Timestamptz(3)
+  subscriptions         BillingSubscription[]
+  orders                BillingOrder[]
   subscriptionCheckouts SubscriptionCheckout[]
 
   @@unique([accountId, livemode])
@@ -844,52 +869,53 @@ model BillingCustomer {
 }
 
 model BillingSubscription {
-  id                   String                  @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  accountId            String                  @db.Uuid
-  account              CreditAccount           @relation(fields: [accountId], references: [id], onDelete: Restrict)
-  customerId           String                  @db.Uuid
-  customer             BillingCustomer         @relation(fields: [customerId], references: [id], onDelete: Restrict)
-  stripeSubscriptionId String                  @unique @db.VarChar(255)
-  stripePriceId        String                  @db.VarChar(255)
+  id                   String                       @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId            String                       @db.Uuid
+  account              CreditAccount                @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  customerId           String                       @db.Uuid
+  customer             BillingCustomer              @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  stripeSubscriptionId String                       @unique @db.VarChar(255)
+  stripePriceId        String                       @db.VarChar(255)
   /// Catalogue code (src/modules/billing/catalogue.ts), resolved on the server from the Stripe price lookup key.
-  catalogueCode        String                  @db.VarChar(40)
-  planKey              String                  @db.VarChar(40)
+  catalogueCode        String                       @db.VarChar(40)
+  planKey              String                       @db.VarChar(40)
   interval             BillingInterval
   /// Stripe's subscription status as last observed (active, past_due, unpaid, canceled, ...).
-  stripeStatus         String                  @db.VarChar(32)
-  entitlementState     BillingEntitlementState @default(PENDING)
-  billingAnchor        DateTime?               @db.Timestamptz(3)
-  currentPeriodStart   DateTime?               @db.Timestamptz(3)
-  currentPeriodEnd     DateTime?               @db.Timestamptz(3)
+  stripeStatus         String                       @db.VarChar(32)
+  entitlementState     BillingEntitlementState      @default(PENDING)
+  billingAnchor        DateTime?                    @db.Timestamptz(3)
+  currentPeriodStart   DateTime?                    @db.Timestamptz(3)
+  currentPeriodEnd     DateTime?                    @db.Timestamptz(3)
   /// End of the latest PAID period. No allowance is ever granted beyond it.
-  paidThrough          DateTime?               @db.Timestamptz(3)
+  paidThrough          DateTime?                    @db.Timestamptz(3)
   /// Fixed 72-hour deadline from the first failed renewal payment of `graceInvoiceId`; never extended by retries.
-  graceEndsAt          DateTime?               @db.Timestamptz(3)
-  graceInvoiceId       String?                 @db.VarChar(255)
+  graceEndsAt          DateTime?                    @db.Timestamptz(3)
+  graceInvoiceId       String?                      @db.VarChar(255)
   /// Phase 3C: occurredAt of the FIRST verified failed renewal of `graceInvoiceId` (Stripe's attempt time, not processing time).
   /// graceEndsAt = graceStartedAt + 72 h, fixed (CHECK).
-  graceStartedAt       DateTime?               @db.Timestamptz(3)
+  graceStartedAt       DateTime?                    @db.Timestamptz(3)
   /// Phase 3C: why an ENDED subscription ended (CANCELLED_AT_PERIOD_END, INITIAL_PAYMENT_FAILED, BILLING_ENDED, ACCOUNT_DELETED reserved for 3F).
-  endedReason          String?                 @db.VarChar(40)
-  endedAt              DateTime?               @db.Timestamptz(3)
-  cancelAtPeriodEnd    Boolean                 @default(false)
-  canceledAt           DateTime?               @db.Timestamptz(3)
-  pendingPlanKey       String?                 @db.VarChar(40)
-  pendingEffectiveAt   DateTime?               @db.Timestamptz(3)
+  endedReason          String?                      @db.VarChar(40)
+  endedAt              DateTime?                    @db.Timestamptz(3)
+  cancelAtPeriodEnd    Boolean                      @default(false)
+  canceledAt           DateTime?                    @db.Timestamptz(3)
+  pendingPlanKey       String?                      @db.VarChar(40)
+  pendingEffectiveAt   DateTime?                    @db.Timestamptz(3)
   /// Out-of-order guard: `created` of the newest Stripe event applied to this row.
-  lastStripeEventAt    DateTime?               @db.Timestamptz(3)
-  lastStripeEventId    String?                 @db.VarChar(255)
+  lastStripeEventAt    DateTime?                    @db.Timestamptz(3)
+  lastStripeEventId    String?                      @db.VarChar(255)
   livemode             Boolean
-  createdAt            DateTime                @default(now()) @db.Timestamptz(3)
-  updatedAt            DateTime                @updatedAt @db.Timestamptz(3)
+  createdAt            DateTime                     @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime                     @updatedAt @db.Timestamptz(3)
   /// P2C (D1): when the reconciliation sweep last re-checked this subscription at Stripe (success or failure). Round-robin cursor
   /// only: never used for entitlements. NULL = never swept (checked first).
-  lastSweptAt          DateTime?               @db.Timestamptz(3)
+  lastSweptAt          DateTime?                    @db.Timestamptz(3)
   payments             BillingPayment[]
   lifecycleEvents      SubscriptionLifecycleEvent[]
   changes              SubscriptionChange[]
 
-  refundRequests       RefundRequest[]
+  refundRequests RefundRequest[]
+
   @@index([accountId, entitlementState])
   @@index([customerId])
   @@index([lastSweptAt])
@@ -965,8 +991,8 @@ model BillingPayment {
   createdAt             DateTime             @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime             @updatedAt @db.Timestamptz(3)
 
-  refundRequests        RefundRequest[]
-  disputes              BillingDispute[]
+  refundRequests RefundRequest[]
+  disputes       BillingDispute[]
 
   @@index([accountId, createdAt])
   @@index([stripeInvoiceId])
@@ -1241,18 +1267,18 @@ enum NotificationIntentKind {
 /// Outbox of customer notification INTENTS. Nothing reads or sends them in Phase 3C (no email/SMS/push). Unique dedupeKey: one
 /// intent per event, however often the cause is processed. No personal data: the account id is the only reference.
 model NotificationIntent {
-  id         String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  accountId  String                 @db.Uuid
-  kind       NotificationIntentKind
-  dedupeKey  String                 @unique @db.VarChar(200)
-  subjectRef String?                @db.VarChar(255)
-  createdAt  DateTime               @default(now()) @db.Timestamptz(3)
+  id             String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId      String                 @db.Uuid
+  kind           NotificationIntentKind
+  dedupeKey      String                 @unique @db.VarChar(200)
+  subjectRef     String?                @db.VarChar(255)
+  createdAt      DateTime               @default(now()) @db.Timestamptz(3)
   /// Always NULL in Phase 3C: no channel delivers intents yet.
-  sentAt     DateTime?              @db.Timestamptz(3)
+  sentAt         DateTime?              @db.Timestamptz(3)
   /// Phase 3E: why (e.g. SUSPENDED / RENEWAL_UNVERIFIED / RECOVERED / MEMBERSHIP_ENDED), so in-app wording stays accurate.
-  reason     String?                @db.VarChar(30)
+  reason         String?                @db.VarChar(30)
   /// Phase 3E: the customer dismissed it in the in-app history. Never touches sentAt (no external delivery).
-  acknowledgedAt DateTime?          @db.Timestamptz(3)
+  acknowledgedAt DateTime?              @db.Timestamptz(3)
 
   @@index([accountId, createdAt])
 }
@@ -1365,48 +1391,48 @@ enum RefundStatus {
 }
 
 model RefundRequest {
-  id                  String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  accountId           String               @db.Uuid
-  account             CreditAccount        @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  id                  String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId           String                @db.Uuid
+  account             CreditAccount         @relation(fields: [accountId], references: [id], onDelete: Restrict)
   subject             RefundSubject
   basis               RefundBasis
-  status              RefundStatus         @default(REQUESTED)
+  status              RefundStatus          @default(REQUESTED)
   /// Idempotency key of the request (unique per wallet).
-  requestKey          String               @db.VarChar(80)
-  passId              String?              @db.Uuid
-  pass                PremiumPass?         @relation(fields: [passId], references: [id], onDelete: Restrict)
-  orderId             String?              @db.Uuid
-  order               BillingOrder?        @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  paymentId           String?              @db.Uuid
-  payment             BillingPayment?      @relation(fields: [paymentId], references: [id], onDelete: Restrict)
-  subscriptionId      String?              @db.Uuid
-  subscription        BillingSubscription? @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  requestKey          String                @db.VarChar(80)
+  passId              String?               @db.Uuid
+  pass                PremiumPass?          @relation(fields: [passId], references: [id], onDelete: Restrict)
+  orderId             String?               @db.Uuid
+  order               BillingOrder?         @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  paymentId           String?               @db.Uuid
+  payment             BillingPayment?       @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+  subscriptionId      String?               @db.Uuid
+  subscription        BillingSubscription?  @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
   /// Integer minor units, AUD. Never above the original refundable payment (database trigger).
   amountMinor         Int
-  currency            String               @default("aud") @db.Char(3)
+  currency            String                @default("aud") @db.Char(3)
   /// The VERIFIED purchase / payment time the eligibility window is measured from.
-  purchasedAt         DateTime             @db.Timestamptz(3)
+  purchasedAt         DateTime              @db.Timestamptz(3)
   /// Applicable billing coverage (subscription refunds).
-  coverageFrom        DateTime?            @db.Timestamptz(3)
-  coverageTo          DateTime?            @db.Timestamptz(3)
+  coverageFrom        DateTime?             @db.Timestamptz(3)
+  coverageTo          DateTime?             @db.Timestamptz(3)
   requestedByType     AuditActorType
-  requestedById       String               @db.VarChar(80)
-  requestReason       String?              @db.VarChar(300)
+  requestedById       String                @db.VarChar(80)
+  requestReason       String?               @db.VarChar(300)
   decidedByType       AuditActorType?
-  decidedById         String?              @db.VarChar(80)
-  decidedByRole       String?              @db.VarChar(20)
-  decisionReason      String?              @db.VarChar(300)
-  evidenceRef         String?              @db.VarChar(200)
+  decidedById         String?               @db.VarChar(80)
+  decidedByRole       String?               @db.VarChar(20)
+  decisionReason      String?               @db.VarChar(300)
+  evidenceRef         String?               @db.VarChar(200)
   /// KEEP_COVERAGE | END_COVERAGE_NOW (subscription) · PASS_WITHDRAWN (unused pass held out of balance) · NO_CHANGE.
-  entitlementDecision String?              @db.VarChar(20)
+  entitlementDecision String?               @db.VarChar(20)
   /// Simulated provider reference (no Stripe call in Phase 3F).
-  providerRefundRef   String?              @db.VarChar(255)
-  failureReason       String?              @db.VarChar(120)
-  requestedAt         DateTime             @db.Timestamptz(3)
-  decidedAt           DateTime?            @db.Timestamptz(3)
-  settledAt           DateTime?            @db.Timestamptz(3)
-  createdAt           DateTime             @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime             @default(now()) @db.Timestamptz(3)
+  providerRefundRef   String?               @db.VarChar(255)
+  failureReason       String?               @db.VarChar(120)
+  requestedAt         DateTime              @db.Timestamptz(3)
+  decidedAt           DateTime?             @db.Timestamptz(3)
+  settledAt           DateTime?             @db.Timestamptz(3)
+  createdAt           DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime              @default(now()) @db.Timestamptz(3)
   events              RefundEvent[]
   resolutions         FinancialResolution[]
   legalHolds          LegalHold[]
@@ -1481,35 +1507,35 @@ enum AccountDeletionStatus {
 /// Durable, resumable account deletion. Survives the user row (userId is an opaque id kept for the restore safeguard; never the email).
 /// `reference` is the account-independent reference given to the customer.
 model AccountDeletion {
-  id                     String                @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  accountId              String                @db.Uuid
-  account                CreditAccount         @relation(fields: [accountId], references: [id], onDelete: Restrict)
-  userId                 String                @db.Uuid
-  reference              String                @unique @db.VarChar(20)
-  status                 AccountDeletionStatus @default(REQUESTED)
+  id                     String                 @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  accountId              String                 @db.Uuid
+  account                CreditAccount          @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  userId                 String                 @db.Uuid
+  reference              String                 @unique @db.VarChar(20)
+  status                 AccountDeletionStatus  @default(REQUESTED)
   /// Where a RETRY_REQUIRED deletion resumes.
   resumeAt               AccountDeletionStatus?
-  requestKey             String                @db.VarChar(80)
-  forfeitureAcknowledged Boolean               @default(false)
+  requestKey             String                 @db.VarChar(80)
+  forfeitureAcknowledged Boolean                @default(false)
   /// Counts and values only (no names, emails or card content).
   summary                Json
-  requestedAt            DateTime              @db.Timestamptz(3)
-  identityConfirmedAt    DateTime?             @db.Timestamptz(3)
-  restrictedAt           DateTime?             @db.Timestamptz(3)
-  billingConfirmedAt     DateTime?             @db.Timestamptz(3)
-  financialRecordedAt    DateTime?             @db.Timestamptz(3)
-  dataRemovedAt          DateTime?             @db.Timestamptz(3)
-  completedAt            DateTime?             @db.Timestamptz(3)
-  attempts               Int                   @default(0)
-  lastError              String?               @db.VarChar(200)
+  requestedAt            DateTime               @db.Timestamptz(3)
+  identityConfirmedAt    DateTime?              @db.Timestamptz(3)
+  restrictedAt           DateTime?              @db.Timestamptz(3)
+  billingConfirmedAt     DateTime?              @db.Timestamptz(3)
+  financialRecordedAt    DateTime?              @db.Timestamptz(3)
+  dataRemovedAt          DateTime?              @db.Timestamptz(3)
+  completedAt            DateTime?              @db.Timestamptz(3)
+  attempts               Int                    @default(0)
+  lastError              String?                @db.VarChar(200)
   /// Phase 3G: bounded exponential backoff for retries, escalation to staff, and the independent deletion-registry record.
-  nextAttemptAt          DateTime?             @db.Timestamptz(3)
-  escalatedAt            DateTime?             @db.Timestamptz(3)
-  escalationReason       String?               @db.VarChar(60)
+  nextAttemptAt          DateTime?              @db.Timestamptz(3)
+  escalatedAt            DateTime?              @db.Timestamptz(3)
+  escalationReason       String?                @db.VarChar(60)
   /// Set when billing cancellation was never confirmed and personal data was removed anyway (bounded wait); never means "confirmed".
-  billingUnconfirmedAt   DateTime?             @db.Timestamptz(3)
-  registeredAt           DateTime?             @db.Timestamptz(3)
-  updatedAt              DateTime              @default(now()) @db.Timestamptz(3)
+  billingUnconfirmedAt   DateTime?              @db.Timestamptz(3)
+  registeredAt           DateTime?              @db.Timestamptz(3)
+  updatedAt              DateTime               @default(now()) @db.Timestamptz(3)
   resolutions            FinancialResolution[]
 
   @@unique([accountId, requestKey])
@@ -1577,20 +1603,20 @@ model LegalHold {
 
 /// Audit of every retention-cleanup decision (dry runs included).
 model RetentionRun {
-  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  mode       String    @db.VarChar(10)
-  category   String    @db.VarChar(40)
-  cutoff     DateTime  @db.Timestamptz(3)
+  id         String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  mode       String         @db.VarChar(10)
+  category   String         @db.VarChar(40)
+  cutoff     DateTime       @db.Timestamptz(3)
   candidates Int
-  deleted    Int       @default(0)
-  excluded   Int       @default(0)
-  planHash   String    @db.VarChar(64)
+  deleted    Int            @default(0)
+  excluded   Int            @default(0)
+  planHash   String         @db.VarChar(64)
   actorType  AuditActorType
-  actorId    String    @db.VarChar(80)
-  outcome    String    @db.VarChar(40)
-  detail     String?   @db.VarChar(300)
-  startedAt  DateTime  @db.Timestamptz(3)
-  finishedAt DateTime? @db.Timestamptz(3)
+  actorId    String         @db.VarChar(80)
+  outcome    String         @db.VarChar(40)
+  detail     String?        @db.VarChar(300)
+  startedAt  DateTime       @db.Timestamptz(3)
+  finishedAt DateTime?      @db.Timestamptz(3)
 
   @@index([category, startedAt])
 }
