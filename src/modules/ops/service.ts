@@ -5,6 +5,7 @@ import { normalizeEmail } from "@/modules/auth/request";
 import { deletionSummary, advanceDeletion, deletionView, DELETION_CONFIRMATION, reapplyDeletionsFromRegistry, requestAccountDeletion, type DeletionDeps, type OwnershipVerification } from "@/modules/account/deletion";
 import { configuredDeletionRegistry, RegistryUnavailableError, type DeletionRegistry, type RegistryEntry } from "@/modules/account/registry";
 import { suspendAccount, unsuspendAccount } from "@/modules/account/suspension";
+import { grantAllowance, revokeAllowance, complimentaryState } from "@/modules/wallet/complimentary";
 import { ensureWallet } from "@/modules/wallet/wallet";
 import { executeRetentionCleanup, MAX_ROWS_PER_RUN, planRetentionCleanup, storedPlan, type CleanupResult } from "@/modules/retention/cleanup";
 import type { RetentionCategory } from "@/modules/retention/policy";
@@ -203,6 +204,41 @@ export async function suspend(input: { userId: string; reason: string; confirm: 
 export async function unsuspend(input: { userId: string; confirm: string; operator: string; now: Date }) {
   if (input.confirm !== unsuspendToken(input.userId)) throw new OpsActionError("CONFIRM_MISMATCH", "The confirmation token does not match");
   return unsuspendAccount({ userId: input.userId, operator: input.operator, now: input.now });
+}
+
+// ------------------------------------------------------------------ complimentary monthly allowance (wallet/complimentary.ts)
+
+export type AllowanceView = {
+  userId: string; maskedEmail: string; emailVerified: boolean; suspended: boolean;
+  active: { monthlyCards: number; includesHoloWish: boolean; usedThisMonth: number; remaining: number; resetsAt: string } | null;
+  history: { monthlyCards: number; includesHoloWish: boolean; reason: string; grantedBy: string; grantedAt: string; revokedAt: string | null; revokedBy: string | null; revokedReason: string | null }[];
+};
+
+/** Read-only: nothing is allocated. The wallet month starts with the wallet, so an account that never opened one shows no usage. */
+export async function allowanceView(userId: string, now: Date): Promise<AllowanceView | null> {
+  const look = await lookupAccount(userId);
+  if (!look) return null;
+  const rows = await db.complimentaryAllowance.findMany({ where: { userId }, orderBy: { grantedAt: "desc" } });
+  const acc = await db.creditAccount.findUnique({ where: { userId }, select: { id: true, periodAnchor: true } });
+  const s = acc ? await db.$transaction((tx) => complimentaryState(tx, acc, now)) : null;
+  return {
+    userId, maskedEmail: look.maskedEmail, emailVerified: look.emailVerified, suspended: look.suspended,
+    active: s && { monthlyCards: s.monthlyCards, includesHoloWish: s.includesHoloWish, usedThisMonth: s.monthlyCards - s.remaining, remaining: s.remaining, resetsAt: s.period.end.toISOString() },
+    history: rows.map((r) => ({ monthlyCards: r.monthlyCards, includesHoloWish: r.includesHoloWish, reason: r.reason, grantedBy: r.grantedBy, grantedAt: r.grantedAt.toISOString(), revokedAt: iso(r.revokedAt), revokedBy: r.revokedBy, revokedReason: r.revokedReason })),
+  };
+}
+
+export const allowanceGrantToken = (userId: string, cards: number, holowish: boolean) => token("ALLOW", userId, cards, holowish);
+export const allowanceRevokeToken = (userId: string) => token("REVOKE", userId);
+
+export async function grantComplimentary(input: { userId: string; monthlyCards: number; includesHoloWish: boolean; reason: string; confirm: string; operator: string; now: Date }) {
+  if (input.confirm !== allowanceGrantToken(input.userId, input.monthlyCards, input.includesHoloWish)) throw new OpsActionError("CONFIRM_MISMATCH", "The confirmation token does not match");
+  return db.$transaction((tx) => grantAllowance(tx, input));
+}
+
+export async function revokeComplimentary(input: { userId: string; reason: string; confirm: string; operator: string; now: Date }) {
+  if (input.confirm !== allowanceRevokeToken(input.userId)) throw new OpsActionError("CONFIRM_MISMATCH", "The confirmation token does not match");
+  return db.$transaction((tx) => revokeAllowance(tx, input));
 }
 
 // ------------------------------------------------------------------ moderation

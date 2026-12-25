@@ -122,7 +122,8 @@ async function publishSignedIn(request: Request, user: { id: string; email: stri
 
 /**
  * HoloWish private production pilot (HW8-C, temporary): the one pilot account publishes without a payment. Its own module and record
- * (src/modules/holowish/pilot.ts); the wallet, credits, passes and billing are never read or written.
+ * (src/modules/holowish/pilot.ts); passes and billing are never read or written, and the only wallet credit it can use is the account's own
+ * complimentary allowance, if it has one.
  */
 async function publishPilot(request: Request, user: { id: string; email: string; emailVerified: boolean }, data: { templateKey: string; recipientName: string; senderName: string; message: string; mediaId?: string }, idempotencyKey: string) {
   const { publishPilotCard, PilotClosedError, PilotKeyReuseError, PilotLimitError } = await import("@/modules/holowish/pilot");

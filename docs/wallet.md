@@ -42,6 +42,18 @@ A purchased premium pass (AUD $2.99) is one `CreditGrant` with unit `PREMIUM_PAS
 - **Refunds:** voluntary within 14 days of purchase for unused passes; authorised statutory remedies are not limited by the window. `REFUND_HOLD` (−1) takes the pass out of the balance while a refund is pending, and `REFUND_RELEASE` (+1) restores it if the refund fails. A refund and a redemption of the same pass can never both succeed (same row locks, conditional transitions).
 - **Never wired to a route or payment** in Phase 3A (all payment gates off; E2 not authorised). Plan and report: `STRIPE-PHASE-3-ENTITLEMENTS-PLAN.md`, `STRIPE-PHASE-3A-PREMIUM-PASSES-REPORT.md`.
 
+## Complimentary monthly allowance (one named account)
+An operator can give one account a number of free cards each wallet month (`ComplimentaryAllowance`, `src/modules/wallet/complimentary.ts`). It is not a plan, a purchase or a role.
+- **Bound to the user id.** The address is used only to look the id up (`prod.sh ops -- account lookup --email-prompt`, where only a hash leaves the operator's machine). No address or id is in the code.
+- **One credit = one card of any type** (standard, Premium, 3D, video). The ledger unit is `COMPLIMENTARY`, so plan credit, the welcome gift and purchased passes are separate and untouched.
+- **Order:** complimentary first, before every other credit and before purchased passes. Then the normal rules.
+- **Month:** the wallet's own period (`periodAnchor`). The grant is created on first use, ends with the month and never carries over.
+- **HoloWish:** only if the allowance says so (`--holowish yes`), and only while HoloWish is open to the account. In the private pilot each card uses one credit as well as the pilot limits (20 in total, 5 a day); when no credit is left the pilot works as before.
+- **Scheduling:** the credit is reserved when the card is scheduled and nothing more is used at delivery. Cancelling returns it only within the same month.
+- **Revoking** withdraws unused credit at once. Published cards stay, and scheduled cards keep the credit they reserved. Granting again in the same month counts the cards already used.
+- **Audit:** the record itself (immutable terms, final revocation), `AuditLog` `wallet.complimentary_granted` / `wallet.complimentary_revoked`, and a ledger entry and reservation for every card.
+- **Commands:** `allowance show | grant | revoke` in the operator CLI, each a dry run until confirmed.
+
 ## Known limits
 - The monthly allowance and premium credits apply to every new publish and schedule; guests cannot bypass them via the HTTP API.
 - `assignPlan` is an interim mechanism: the full upgrade/downgrade/refund policy belongs to the payments phase (credits reserved by an expired old-plan grant are not restored on cancel).

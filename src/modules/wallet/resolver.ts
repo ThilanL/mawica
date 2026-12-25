@@ -3,6 +3,7 @@ import { Prisma } from "@/generated/prisma/client";
 import { PLAN_ENTITLEMENTS } from "@/modules/billing/catalogue";
 import { bucketState, freeBucket, plannedSubscriptionGrants, plannedWithCarry, resolveMembership, subscriptionPeriod, type Membership } from "./allowances";
 import { intentRefFor } from "./engine";
+import { complimentaryState } from "./complimentary";
 import { loadEntitlements } from "./entitlements";
 import { lifecycleSnapshot, type LifecycleSnapshot } from "@/modules/billing/lifecycle";
 import { openChangeView, type ChangeView } from "@/modules/billing/switching";
@@ -20,7 +21,7 @@ type Reader = Prisma.TransactionClient;
  * Period boundaries are [start, end) UTC instants (see allowances.ts).
  */
 
-export type PremiumVia = "EARMARKED_PASS" | "UNLIMITED" | "ALLOWANCE" | "PASS";
+export type PremiumVia = "COMPLIMENTARY" | "EARMARKED_PASS" | "UNLIMITED" | "ALLOWANCE" | "PASS";
 export type RejectionReason = "NO_REGULAR_ALLOWANCE" | "NO_PREMIUM_ENTITLEMENT";
 
 export type EntitlementSnapshot = {
@@ -42,6 +43,8 @@ export type EntitlementSnapshot = {
   premiumAllowance: { remaining: number | null };
   welcome: { available: number };
   passes: { general: number; earmarked: number; earmarkedForThisCard: number; refundPending: number };
+  /** Complimentary monthly allowance of a named account (complimentary.ts); null for everyone else. Used before anything below. */
+  complimentary: { perPeriod: number; remaining: number; includesHoloWish: boolean; start: string; end: string } | null;
   unlimited: { active: boolean; usageThisPeriod: number };
   reserved: { held: number; heldPremium: number };
   sends: {
@@ -139,23 +142,27 @@ export async function resolveEntitlements(tx: Reader, accountId: string, now: Da
        AND "createdAt" >= ${new Date(period.start)} AND "createdAt" < ${new Date(period.end)}`;
 
   // Premium order mirrors engine.spendPremium (approved Phase 3A order) and the Unlimited rule.
+  const comp = await complimentaryState(tx, account, now);
+  const compAny = comp?.remaining ?? 0, compHolo = comp?.includesHoloWish ? comp.remaining : 0;
   const allowancePremium = Math.min(regular, premium + welcome);
   let via: PremiumVia | null = null;
-  if (passes.earmarkedForThisCard > 0) via = "EARMARKED_PASS";
+  if (compAny > 0) via = "COMPLIMENTARY";
+  else if (passes.earmarkedForThisCard > 0) via = "EARMARKED_PASS";
   else if (unlimited) via = "UNLIMITED";
   else if (allowancePremium > 0) via = "ALLOWANCE";
   else if (passes.general > 0) via = "PASS";
-  const premiumAvailable = unlimited ? null : allowancePremium + passes.general + passes.earmarkedForThisCard;
+  const premiumAvailable = unlimited ? null : compAny + allowancePremium + passes.general + passes.earmarkedForThisCard;
 
   const paid = m.source === "SUBSCRIPTION";
   // HW7 PAID_PREMIUM: only premium credit of a live paid subscription (resolveMembership already applies the verified-subscription rules).
   const paidAllowance = paid ? Math.min(regular, premium) : 0;
   let paidVia: PremiumVia | null = null;
-  if (passes.earmarkedForThisCard > 0) paidVia = "EARMARKED_PASS";
+  if (compHolo > 0) paidVia = "COMPLIMENTARY";
+  else if (passes.earmarkedForThisCard > 0) paidVia = "EARMARKED_PASS";
   else if (unlimited) paidVia = "UNLIMITED";
   else if (paidAllowance > 0) paidVia = "ALLOWANCE";
   else if (passes.general > 0) paidVia = "PASS";
-  const paidAvailable = unlimited ? null : paidAllowance + passes.general + passes.earmarkedForThisCard;
+  const paidAvailable = unlimited ? null : compHolo + paidAllowance + passes.general + passes.earmarkedForThisCard;
   const lifecycle = await lifecycleSnapshot(tx, accountId, now);
   const planName = paid ? PLAN_ENTITLEMENTS[m.planKey].name : (await loadEntitlements(tx, account.planKey)).name;
   return {
@@ -171,10 +178,11 @@ export async function resolveEntitlements(tx: Reader, accountId: string, now: Da
     premiumAllowance: { remaining: unlimited ? null : premium },
     welcome: { available: welcome },
     passes,
+    complimentary: comp && { perPeriod: comp.monthlyCards, remaining: comp.remaining, includesHoloWish: comp.includesHoloWish, start: comp.period.start.toISOString(), end: comp.period.end.toISOString() },
     unlimited: { active: unlimited, usageThisPeriod: sumBig(usageRow?.n) },
     reserved: { held: sumBig(heldRow?.held), heldPremium: sumBig(heldRow?.premium) },
     sends: {
-      regular: unlimited ? { allowed: true, available: null, reason: null } : { allowed: regular > 0, available: regular, reason: regular > 0 ? null : "NO_REGULAR_ALLOWANCE" },
+      regular: unlimited ? { allowed: true, available: null, reason: null } : { allowed: compAny + regular > 0, available: compAny + regular, reason: compAny + regular > 0 ? null : "NO_REGULAR_ALLOWANCE" },
       premium: { allowed: via !== null, available: premiumAvailable, via, reason: via ? null : regular > 0 || passes.general > 0 ? "NO_PREMIUM_ENTITLEMENT" : "NO_REGULAR_ALLOWANCE" },
       paidPremium: { allowed: paidVia !== null, available: paidAvailable, via: paidVia, reason: paidVia ? null : regular > 0 || passes.general > 0 ? "NO_PREMIUM_ENTITLEMENT" : "NO_REGULAR_ALLOWANCE" },
     },

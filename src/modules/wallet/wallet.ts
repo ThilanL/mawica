@@ -4,6 +4,7 @@ import { db } from "@/lib/db";
 import { env } from "@/lib/env";
 import { normalizeEmail } from "@/modules/auth/request";
 import { cardTitle } from "@/modules/templates/registry";
+import { ensureComplimentary } from "./complimentary";
 import { balances, ensurePeriodGrants, expireGrants, grantCredit, type Tx } from "./engine";
 import { loadEntitlements, UnsupportedPlanError } from "./entitlements";
 import { periodFor } from "./periods";
@@ -86,6 +87,8 @@ export type WalletSummary = {
    * `passesForAnyCard` is the part not currently set aside (earmarked) for one specific card. Display only: the engine decides spending.
    */
   premium: { perPeriodLimit: number; remaining: number; welcomeCredit: number; periodCredit: number; passes: number; passesForAnyCard: number; paidMembershipCredit: number };
+  /** Complimentary monthly allowance of a named account: used before everything above. Null for everyone else. */
+  complimentary: { limit: number; used: number; remaining: number; nextReset: string; includesHoloWish: boolean } | null;
   /** HW7 display hint only (the server re-decides at upload and at publication): an entitlement HoloWish accepts appears to be available. */
   holowishEligible: boolean;
   schedulingMonthsAhead: number | null;
@@ -99,6 +102,7 @@ export async function walletSummary(user: { id: string; email: string; emailVeri
     const account = await ensureWallet(tx, user, now);
     await expireGrants(tx, account.id, now);
     const { period, entitlements } = await ensurePeriodGrants(tx, account, now);
+    const comp = await ensureComplimentary(tx, account, now);
     const b = await balances(tx, account.id, now);
     const remaining = Math.max(0, Math.min(b.total, entitlements.sendsTotal));
     // Same conditions as the engine's general-pass pick: available, unspent, valid, and not earmarked (or the earmark has ended).
@@ -112,7 +116,8 @@ export async function walletSummary(user: { id: string; email: string; emailVeri
       period: { start: period.start.toISOString(), end: period.end.toISOString(), nextReset: period.end.toISOString() },
       sends: { limit: entitlements.sendsTotal, used: Math.max(0, entitlements.sendsTotal - remaining), remaining },
       premium: { perPeriodLimit: entitlements.sendsPremium, remaining: b.premium, welcomeCredit: b.premiumFromWelcome, periodCredit: b.premiumFromPeriod, passes: b.passes, passesForAnyCard: Math.min(b.passes, general?.n ?? 0), paidMembershipCredit: b.premiumFromPaidMembership },
-      holowishEligible: entitlements.unlimited === true || b.passes > 0 || (b.premiumFromPaidMembership > 0 && remaining > 0),
+      complimentary: comp && { limit: comp.monthlyCards, used: comp.monthlyCards - comp.remaining, remaining: comp.remaining, nextReset: comp.period.end.toISOString(), includesHoloWish: comp.includesHoloWish },
+      holowishEligible: (comp !== null && comp.includesHoloWish && comp.remaining > 0) || entitlements.unlimited === true || b.passes > 0 || (b.premiumFromPaidMembership > 0 && remaining > 0),
       schedulingMonthsAhead: entitlements.scheduleMonthsAhead,
       unlimited: entitlements.unlimited === true,
     };

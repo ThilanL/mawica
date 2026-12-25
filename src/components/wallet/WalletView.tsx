@@ -14,6 +14,7 @@ type Wallet = {
   sends: { limit: number; used: number; remaining: number };
   premium: { perPeriodLimit: number; remaining: number; welcomeCredit: number; periodCredit: number; passes?: number; passesForAnyCard?: number };
   schedulingMonthsAhead: number | null;
+  complimentary?: { limit: number; used: number; remaining: number; nextReset: string } | null;
 };
 type Activity = { at: string; type: "card_published" | "card_scheduled" | "card_cancelled" | "welcome_gift"; premium: boolean; card: { title: string; slug: string } | null };
 type State = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ok"; wallet: Wallet; activity: Activity[]; sharePreviews: boolean; nextBefore: string | null };
@@ -80,6 +81,8 @@ export function WalletView({ purchaseEnabled = false, plusAvailable = false, pur
         </div>
       </section>
 
+      {w.complimentary && <ComplimentaryCards c={w.complimentary} />}
+
       <div className="grid gap-6 sm:grid-cols-2">
         <section aria-labelledby="w-premium" className={card}>
           <h2 id="w-premium" className={eyebrow}>Premium credits</h2>
@@ -140,6 +143,20 @@ export function WalletView({ purchaseEnabled = false, plusAvailable = false, pur
 
       <PlusOffer plusAvailable={plusAvailable} />
     </div>
+  );
+}
+
+/** The complimentary monthly allowance of a named account (wallet/complimentary.ts). Rendered only when the server reports one. */
+export function ComplimentaryCards({ c }: { c: { limit: number; used: number; remaining: number; nextReset: string } }) {
+  return (
+    <section aria-labelledby="w-complimentary" className={card}>
+      <h2 id="w-complimentary" className={eyebrow}>Complimentary cards</h2>
+      <p className="mt-4 font-display text-5xl leading-none">{c.remaining}<span className="text-2xl text-ink-soft"> of {c.limit} left</span></p>
+      <p className="mt-3 text-ink-soft">
+        {c.remaining > 0 ? "Each card you publish or schedule, of any type, uses one of these first. Your plan and purchased credits stay untouched." : "You've used them all this month, so new cards use your plan and purchased credits."}
+        {" "}Resets on {date(c.nextReset)}. Unused cards don&rsquo;t carry over.
+      </p>
+    </section>
   );
 }
 

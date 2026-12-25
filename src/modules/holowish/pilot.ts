@@ -10,6 +10,7 @@ import { HOLOWISH_OFFERED_KEYS, isOfferedHoloWishKey, templateTier } from "@/mod
 import { attachHoloMedia } from "./attach";
 import { HoloError } from "./errors";
 import { holowishPilotAllowed } from "./flags";
+import { accountRef, spendComplimentary } from "@/modules/wallet/engine";
 import { isPilotAccount, type PilotUser } from "./pilot-config";
 
 /**
@@ -17,6 +18,9 @@ import { isPilotAccount, type PilotUser } from "./pilot-config";
  * module never reads or writes a wallet, credit, pass, reservation, ledger entry, order or payment; its only record is HoloPilotUse
  * (append-only) plus the audit log. The commercial entitlement (an AUD 2.99 Premium pass or an eligible paid membership credit) is
  * unchanged and stays the only way to publish HoloWish outside the pilot.
+ * One exception: if the pilot account also has a complimentary monthly allowance that covers HoloWish (wallet/complimentary.ts), a pilot card
+ * uses one of those credits too, so the monthly total covers every card. The pilot limits below apply either way, and once that allowance is
+ * used up the pilot works exactly as without it.
  */
 export const PILOT_LIMITS = Object.freeze({ cardsTotal: 20, cardsPerDay: 5, uploadsTotal: 40 });
 
@@ -89,7 +93,9 @@ export async function publishPilotCard(input: PilotCardInput, user: PilotOwner, 
         });
         await attachHoloMedia(tx, { mediaId, ownerId: user.id, cardId: card.id, templateKey: input.templateKey, now });
         await tx.holoPilotUse.create({ data: { userId: user.id, kind: "CARD", mediaId, cardId: card.id, requestKey: o.idempotencyKey, requestHash, createdAt: now } });
-        await tx.auditLog.create({ data: { actorId: user.id, action: "holowish.pilot_card_published", meta: { cardId: card.id, mediaId }, ipHash: o.ipHash ?? null } });
+        const account = await tx.creditAccount.findUnique({ where: { userId: user.id }, select: { id: true } });
+        const complimentary = account ? await spendComplimentary(tx, await accountRef(tx, account.id), { key: `pilot_${sha(o.idempotencyKey).slice(0, 48)}`, request: { pilot: requestHash }, cardId: card.id, now }) : null;
+        await tx.auditLog.create({ data: { actorId: user.id, action: "holowish.pilot_card_published", meta: { cardId: card.id, mediaId, ...(complimentary ? { complimentary: true } : {}) }, ipHash: o.ipHash ?? null } });
         return { slug: card.slug, replay: false };
       }, { timeout: 15_000, maxWait: 15_000 });
     } catch (e) {

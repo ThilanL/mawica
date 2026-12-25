@@ -12,14 +12,14 @@ import { useBrowserZone } from "./useTimeZones";
 import { premiumPublishSource } from "@/components/billing/premium-source";
 
 type CardInput = { templateKey: string; recipientName: string; senderName: string; message: string; musicTrackId: string; mediaId?: string; sharePreview?: SharePreviewInput };
-type Done = { deliverAtUtc: string; timeZone: string; premium: boolean; usedPass: boolean; cardsRemaining: number; premiumRemaining: number; passesRemaining: number };
+type Done = { deliverAtUtc: string; timeZone: string; premium: boolean; usedPass: boolean; cardsRemaining: number; premiumRemaining: number; passesRemaining: number; complimentaryRemaining?: number };
 
 /** Schedule-for-later form for the creation flow (signed-in users). All rules are enforced again on the server. */
 /**
  * `passes`: bought premium passes usable for any card. `reservedKey`: the publish key of a pass bought for THIS card (only while the
  * card is unchanged since purchase); it is sent as the Idempotency-Key so the engine uses that earmarked pass, as for publishing.
  */
-export function SchedulePanel({ card, premium, cards, premiumCredits, passes = 0, reservedKey = null, monthsAhead, ready, onEditCard }: { card: CardInput; premium: boolean; cards: number | null; premiumCredits: number | null; passes?: number; reservedKey?: string | null; monthsAhead: number; /** Asked before confirming: false when something else on the page still needs the sender. */ ready?: () => boolean; onEditCard: () => void }) {
+export function SchedulePanel({ card, premium, cards, premiumCredits, passes = 0, complimentary = 0, reservedKey = null, monthsAhead, ready, onEditCard }: { card: CardInput; premium: boolean; cards: number | null; premiumCredits: number | null; passes?: number; complimentary?: number; reservedKey?: string | null; monthsAhead: number; /** Asked before confirming: false when something else on the page still needs the sender. */ ready?: () => boolean; onEditCard: () => void }) {
   const zone = useBrowserZone();
   const [now] = useState(() => new Date());
   const [when, setWhen] = useState<When>({ localDate: "", localTime: "09:00", timeZone: "" });
@@ -33,10 +33,10 @@ export function SchedulePanel({ card, premium, cards, premiumCredits, passes = 0
   const idem = useRef<string | null>(null);
 
   // Unknown balances (null) never block: the server decides. Premium follows the engine's spend order (passes included).
-  const source = premium ? premiumPublishSource({ cards: cards ?? 1, premium: premiumCredits ?? 1, passes }, !!reservedKey) : null;
-  const noCredit = premium ? source === "none" : cards !== null && cards < 1;
+  const source = premium ? premiumPublishSource({ cards: cards ?? 1, premium: premiumCredits ?? 1, passes, complimentary }, !!reservedKey) : null;
+  const noCredit = premium ? source === "none" : cards !== null && cards < 1 && complimentary < 1;
   const usesPass = source === "this-card-pass" || source === "pass";
-  const reserves = !premium ? "1 card" : source === "this-card-pass" ? "the premium pass you bought for this card" : usesPass ? "1 premium pass" : "1 card and 1 premium credit";
+  const reserves = complimentary > 0 ? "1 complimentary card" : !premium ? "1 card" : source === "this-card-pass" ? "the premium pass you bought for this card" : usesPass ? "1 premium pass" : "1 card and 1 premium credit";
   const change = (next: When) => { idem.current = null; setError(null); setConfirming(false); setWhen(next); };
 
   async function submit() {
@@ -50,7 +50,7 @@ export function SchedulePanel({ card, premium, cards, premiumCredits, passes = 0
         body: JSON.stringify({ ...card, saveRecipient: true, schedule: { localDate: w.localDate, localTime: w.localTime, timeZone: w.timeZone, ...(w.ambiguity ? { ambiguity: w.ambiguity } : {}) } }),
       });
       const j = await res.json().catch(() => ({}));
-      if (res.ok) { setDone({ deliverAtUtc: j.schedule.deliverAtUtc, timeZone: j.schedule.timeZone, premium, usedPass: usesPass, cardsRemaining: j.wallet.cardsRemaining, premiumRemaining: j.wallet.premiumRemaining, passesRemaining: j.wallet.passesRemaining ?? 0 }); return; }
+      if (res.ok) { setDone({ deliverAtUtc: j.schedule.deliverAtUtc, timeZone: j.schedule.timeZone, premium, usedPass: usesPass, cardsRemaining: j.wallet.cardsRemaining, premiumRemaining: j.wallet.premiumRemaining, passesRemaining: j.wallet.passesRemaining ?? 0, ...(complimentary > 0 ? { complimentaryRemaining: j.wallet.complimentaryRemaining ?? 0 } : {}) }); return; }
       setConfirming(false);
       if (res.status === 401) setError("Please sign in again to schedule this card.");
       else if (res.status === 402) setError(j.code === "INSUFFICIENT_PREMIUM_CREDITS" ? "You don't have a premium credit available, so nothing was scheduled or used." : "You've used all your cards for this month, so nothing was scheduled or used.");
@@ -68,7 +68,7 @@ export function SchedulePanel({ card, premium, cards, premiumCredits, passes = 0
         <h2 className="mt-2 font-display text-3xl">It&rsquo;s on its way</h2>
         <p className="mt-3 text-ivory/90">Your card for {card.recipientName} will be delivered on {describeInstant(new Date(done.deliverAtUtc), done.timeZone)}.</p>
         <p className="mt-3 text-sm text-ivory/90">{LINK_DELIVERY_NOTICE}</p>
-        <p className="mt-3 text-sm text-ivory/75">Its link stays private until then. You have {done.cardsRemaining} card{done.cardsRemaining === 1 ? "" : "s"}{done.premium && !done.usedPass ? ` and ${done.premiumRemaining} premium credit${done.premiumRemaining === 1 ? "" : "s"}` : ""} left this month{done.usedPass ? `, and ${done.passesRemaining} premium pass${done.passesRemaining === 1 ? "" : "es"}` : ""}.</p>
+        <p className="mt-3 text-sm text-ivory/75">Its link stays private until then. {done.complimentaryRemaining !== undefined ? <>You have {done.complimentaryRemaining} complimentary card{done.complimentaryRemaining === 1 ? "" : "s"} left this month.</> : <>You have {done.cardsRemaining} card{done.cardsRemaining === 1 ? "" : "s"}{done.premium && !done.usedPass ? ` and ${done.premiumRemaining} premium credit${done.premiumRemaining === 1 ? "" : "s"}` : ""} left this month{done.usedPass ? `, and ${done.passesRemaining} premium pass${done.passesRemaining === 1 ? "" : "es"}` : ""}.</>}</p>
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
           <Link href="/account/scheduled" className="inline-flex items-center justify-center rounded-full bg-ivory px-6 py-3 text-sm font-semibold text-midnight transition hover:bg-white focus-visible:outline-offset-4">View scheduled cards</Link>
           <a href="/create" className="inline-flex items-center justify-center rounded-full border border-white/30 px-6 py-3 text-sm font-semibold text-ivory transition hover:bg-white/10 focus-visible:outline-offset-4">Make another card</a>

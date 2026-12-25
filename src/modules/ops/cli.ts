@@ -19,6 +19,9 @@ export const USAGE = `Mawica operator CLI (dry run unless --execute --confirm <t
   account resume --reference <MWC-XXXX-XXXX> [--execute --confirm <reference>]
   account suspend --user <id> --reason <text> [--execute --confirm <token>]
   account unsuspend --user <id> [--execute --confirm <token>]
+  allowance show --user <id>                                                         read-only
+  allowance grant --user <id> --cards <1-100 per month> --holowish yes|no --reason <text> [--execute --confirm <token>]
+  allowance revoke --user <id> --reason <text> [--execute --confirm <token>]
   reports list [--status open|resolved|all] [--limit <n>]                            read-only
   reports show --card <slug> [--show-content]                                        read-only (content: review only)
   reports resolve --card <slug> --decision REMOVED|NO_ACTION|ACCOUNT_SUSPENDED|ESCALATED [--execute --confirm <slug>]
@@ -160,6 +163,46 @@ export async function runOps(rawArgv: string[], env: Record<string, string | und
         }
         const r = suspend ? await S.suspend({ userId, reason: why, confirm: confirm(), operator: operator(), now: now() }) : await S.unsuspend({ userId, confirm: confirm(), operator: operator(), now: now() });
         out(r);
+        break;
+      }
+      case "allowance show": {
+        if (execute) throw new OpsRefusal("Refusing: allowance show is read-only");
+        const v = await S.allowanceView(str("user", UUID, "<user id from account lookup>"), now());
+        if (!v) { out("No such account."); code = 4; break; }
+        out(v);
+        break;
+      }
+      case "allowance grant": {
+        const userId = str("user", UUID, "<user id from account lookup>");
+        const monthlyCards = Number(str("cards", /^([1-9][0-9]?|100)$/, "<1-100>"));
+        const includesHoloWish = str("holowish", /^(yes|no)$/, "yes|no") === "yes";
+        const why = reason();
+        if (!execute) {
+          const v = await S.allowanceView(userId, now());
+          if (!v) { out("No such account."); code = 4; break; }
+          out({ ...v, proposed: { monthlyCards, includesHoloWish, effect: "complimentary cards of any type each wallet month, used before plan credits and purchased passes; no rollover; no payment, order, plan or administrator right" } });
+          const blocked = !v.emailVerified ? "the address is not verified" : v.history.some((h) => !h.revokedAt) ? "an allowance is already active (revoke it first)" : null;
+          if (blocked) { out(`BLOCKED: ${blocked}`); code = 4; break; }
+          out(`To execute: allowance grant --user ${userId} --cards ${monthlyCards} --holowish ${includesHoloWish ? "yes" : "no"} --reason "${why}" --execute --confirm ${S.allowanceGrantToken(userId, monthlyCards, includesHoloWish)}`);
+          break;
+        }
+        await S.grantComplimentary({ userId, monthlyCards, includesHoloWish, reason: why, confirm: confirm(), operator: operator(), now: now() });
+        out((await S.allowanceView(userId, now()))!);
+        break;
+      }
+      case "allowance revoke": {
+        const userId = str("user", UUID, "<user id from account lookup>");
+        const why = reason();
+        if (!execute) {
+          const v = await S.allowanceView(userId, now());
+          if (!v) { out("No such account."); code = 4; break; }
+          out({ ...v, effect: "withdraws the unused cards now; normal entitlement rules apply to the next card; published and scheduled cards are kept" });
+          if (!v.history.some((h) => !h.revokedAt)) { out("BLOCKED: no active allowance"); code = 4; break; }
+          out(`To execute: allowance revoke --user ${userId} --reason "${why}" --execute --confirm ${S.allowanceRevokeToken(userId)}`);
+          break;
+        }
+        out({ withdrawn: (await S.revokeComplimentary({ userId, reason: why, confirm: confirm(), operator: operator(), now: now() })).withdrawn });
+        out((await S.allowanceView(userId, now()))!);
         break;
       }
       case "reports list": {
