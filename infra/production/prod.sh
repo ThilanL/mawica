@@ -606,7 +606,7 @@ PY
     echo "stored beta-tester-allowlist (the addresses were not printed). The next APPROVED web deployment wires it. BETA=yes is a separate later run." ;;
   holowish-pilot-account)
     # HoloWish private pilot (TEMPORARY): stores the ONE account, "<user id>:<email>". Personal data: hidden prompts, never printed, never on
-    # a command line or in a file. The user id is "user.id" at https://www.mawica.com/api/auth/get-session while signed in to that account.
+    # a command line or in a file. The user id comes from the read-only lookup: prod.sh ops -- account lookup --email-prompt.
     [[ -t 0 || "${HOLOWISH_PILOT_STDIN:-}" == yes ]] || { echo "STOP: run interactively (the account is asked for)" >&2; exit 1; }
     [[ -n "$(kv)" ]] || { echo "STOP: no Key Vault in $RG (create first)" >&2; exit 1; }
     read -r -s -p "Pilot account email (hidden): " pe; echo; read -r -s -p "Pilot account user id (hidden): " pi; echo

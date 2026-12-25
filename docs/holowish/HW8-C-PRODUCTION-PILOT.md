@@ -87,7 +87,7 @@ Run locally on 25 Dec 2026:
 | 9 | Check the public site and that HoloWish answers 404 | Smoke tests | No |
 | 10 | Turn the pilot on | `HOLOWISH_PILOT=on HOLOWISH_PILOT_UNTIL=<date>` on `web` and `promote`; `PILOT=on PROCESSING=on SCHEDULES=yes HOLOWISH_PILOT_UNTIL=<date>` on `holowish-worker-deploy` | Opens the pilot |
 
-- Step 5 needs the account's user id: while signed in to that account, open `https://www.mawica.com/api/auth/get-session` and copy `user.id`. Don't paste it or the session token into chat or GitHub.
+- Step 5 needs the account's user id. Get it with the read-only operator lookup, `prod.sh ops -- account lookup --email-prompt`, and check that it says `emailVerified: true`. (`/api/auth/get-session` answers 404 on purpose and must stay closed.) Never commit the id or the address.
 - Production is on the public release, so every `web` run needs `PUBLIC=yes ALERTS=yes`. Without `PUBLIC=yes` the site would go back to the beta release. The web preview (`app-what-if`) asks for the alert address, so the owner runs it before step 8.
 - On the first run of step 6 new permissions can take a few minutes to apply. Running it again is safe.
 
