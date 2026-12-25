@@ -1,6 +1,6 @@
 # HW9: recipient sharing and personalised AR
 
-Branch `feat/holowish-hw9-sharing-ar`, from `main` (`7ef953c`). Prepared 25 Dec 2026. **Nothing here is deployed.** Production still runs `ca-mawica-prd--0000009` with sharing off.
+Branch `feat/holowish-hw9-sharing-ar`, from `main` (`7ef953c`). Prepared 25 Dec 2026. **Nothing here is deployed.** Production still runs `ca-mawica-prd--0000009` with sharing off. Superseded in part: see [HW9-RELEASE-WITH-PREVIEWS.md](HW9-RELEASE-WITH-PREVIEWS.md).
 
 ## 1. HW9-A: recipient sharing
 
